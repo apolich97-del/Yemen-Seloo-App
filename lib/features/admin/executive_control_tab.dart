@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
-import '../../core/models/currency.dart';
 import '../../core/models/manager_ops.dart';
 import '../../core/models/order.dart';
 import '../../core/services/auth_service.dart';
