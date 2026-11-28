@@ -319,6 +319,10 @@ service cloud.firestore {
       allow read, create, update: if staff();
       allow delete: if isManager();
     }
+    match /delivery_notes/{n} {
+      allow read, create, update: if staff();
+      allow delete: if isManager();
+    }
     match /delivery_collections/{d} {
       allow read, create, update: if staff();
       allow delete: if isManager();

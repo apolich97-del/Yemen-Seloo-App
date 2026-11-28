@@ -385,6 +385,10 @@ class ManagerOpsService extends GetxService {
       _db.collection('sorting_records');
   CollectionReference<Map<String, dynamic>> get _deliveryCol =>
       _db.collection('delivery_collections');
+  CollectionReference<Map<String, dynamic>> get _deliveryNotesCol =>
+      _db.collection('delivery_notes');
+  CollectionReference<Map<String, dynamic>> get _staffAlertsCol =>
+      _db.collection('staff_alerts');
 
   Stream<List<ManagerCard>> watchCards() => _cardsCol.snapshots().map((snap) {
         final list = snap.docs
@@ -857,4 +861,79 @@ class ManagerOpsService extends GetxService {
       'updatedAt': FieldValue.serverTimestamp(),
     });
   }
+
+  // ════════════════ المرحلة 3: تعليق الشحنات، ملاحظات التوصيل، التنبيهات ════════════════
+
+  Future<void> toggleShipmentHold({
+    required SheinShipment shipment,
+    required bool hold,
+    String reason = '',
+  }) async {
+    final now = DateTime.now();
+    final dateStr = '${now.day}/${now.month}/${now.year}';
+    await _shipmentsCol.doc(shipment.id).update({
+      'isHeld': hold,
+      'holdReason': hold ? reason.trim() : '',
+      'holdDateLabel': hold ? dateStr : '',
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Future<void> toggleShipmentUrgentYemen({
+    required SheinShipment shipment,
+    required bool urgent,
+  }) async {
+    await _shipmentsCol.doc(shipment.id).update({
+      'isUrgentYemen': urgent,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Stream<List<DeliveryNoteRecord>> watchDeliveryNotes() =>
+      _deliveryNotesCol.snapshots().map((snap) {
+        final list = snap.docs
+            .map((d) => DeliveryNoteRecord.fromDoc(d.id, d.data()))
+            .toList();
+        list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        return list;
+      });
+
+  Future<void> saveDeliveryNote(DeliveryNoteRecord rec) async {
+    final doc =
+        rec.id.isEmpty ? _deliveryNotesCol.doc() : _deliveryNotesCol.doc(rec.id);
+    final map = rec.toMap();
+    if (rec.id.isEmpty) {
+      map['createdAt'] = FieldValue.serverTimestamp();
+      if ((map['createdBy'] ?? '').toString().isEmpty) {
+        map['createdBy'] = _email;
+      }
+    }
+    map['updatedAt'] = FieldValue.serverTimestamp();
+    await doc.set(map, SetOptions(merge: true));
+  }
+
+  Future<void> toggleDeliveryNoteConfirmed(String id, bool confirmed) async {
+    await _deliveryNotesCol.doc(id).update({
+      'confirmed': confirmed,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Future<void> deleteDeliveryNote(String id) async {
+    await _deliveryNotesCol.doc(id).delete();
+  }
+
+  Stream<List<StaffAlertRecord>> watchStaffAlerts() =>
+      _staffAlertsCol.snapshots().map((snap) {
+        final list = snap.docs
+            .map((d) => StaffAlertRecord.fromDoc(d.id, d.data()))
+            .toList();
+        list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return list;
+      });
+
+  Future<void> markStaffAlertRead(String id) async {
+    await _staffAlertsCol.doc(id).update({'read': true, 'seen': true});
+  }
+
 }

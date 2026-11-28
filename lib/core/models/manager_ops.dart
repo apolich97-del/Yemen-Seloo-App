@@ -397,6 +397,10 @@ class SheinShipment {
   final String assignedSorterName;
   final String sortingStage; // none | ready | assigned | sorted | consolidated
   final String saudiReceivedDate;
+  final bool isHeld;
+  final String holdReason;
+  final String holdDateLabel;
+  final bool isUrgentYemen;
   final String note;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -432,6 +436,10 @@ class SheinShipment {
     this.assignedSorterName = '',
     this.sortingStage = 'none',
     this.saudiReceivedDate = '',
+    this.isHeld = false,
+    this.holdReason = '',
+    this.holdDateLabel = '',
+    this.isUrgentYemen = false,
     this.note = '',
     required this.createdAt,
     required this.updatedAt,
@@ -461,13 +469,16 @@ class SheinShipment {
     return revYer - costYer - commYer - shippingCostYer;
   }
 
-  String get statusStageAr => switch (statusStage) {
+  String get statusStageAr {
+    if (isHeld) return 'معلّقة (${holdReason.isEmpty ? "تعليق شحنة" : holdReason})';
+    return switch (statusStage) {
         'division_prep' => 'تم التجهيز والتقسيم',
         'ordered' => 'تم الطلب في شي إن',
         'tracking' => 'متابعة الشحن',
         'saudi_received' => 'تم الاستلام في السعودية',
         _ => 'تم التجهيز',
       };
+  }
 
   factory SheinShipment.fromDoc(String id, Map<String, dynamic> m) {
     final rawLinks = (m['linkedItems'] as List?) ?? const [];
@@ -505,6 +516,10 @@ class SheinShipment {
       assignedSorterName: (m['assignedSorterName'] ?? '').toString(),
       sortingStage: (m['sortingStage'] ?? 'none').toString(),
       saudiReceivedDate: (m['saudiReceivedDate'] ?? '').toString(),
+      isHeld: (m['isHeld'] as bool?) ?? false,
+      holdReason: (m['holdReason'] ?? '').toString(),
+      holdDateLabel: (m['holdDateLabel'] ?? '').toString(),
+      isUrgentYemen: (m['isUrgentYemen'] as bool?) ?? false,
       note: (m['note'] ?? '').toString(),
       createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
       updatedAt: _parseTs(m['updatedAt']) ?? DateTime.now(),
@@ -541,6 +556,10 @@ class SheinShipment {
         'assignedSorterName': assignedSorterName,
         'sortingStage': sortingStage,
         'saudiReceivedDate': saudiReceivedDate,
+        'isHeld': isHeld,
+        'holdReason': holdReason,
+        'holdDateLabel': holdDateLabel,
+        'isUrgentYemen': isUrgentYemen,
         'note': note,
         'createdBy': createdBy,
       };
@@ -759,6 +778,107 @@ class DeliveryCollectionRecord {
         'accountingApproved': accountingApproved,
         'note': note,
       };
+}
+
+
+/// ملاحظات التوصيل وتأكيدات مندوبة المناديب وعاجل اليمن (المرحلة 3).
+class DeliveryNoteRecord {
+  final String id;
+  final String orderId;
+  final String orderNo;
+  final String customerName;
+  final String courierName;
+  final String noteType; // delivery_note | courier_confirm | urgent_yemen | governorate_office
+  final String noteText;
+  final bool confirmed;
+  final String createdBy;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  const DeliveryNoteRecord({
+    required this.id,
+    this.orderId = '',
+    this.orderNo = '',
+    this.customerName = '',
+    this.courierName = '',
+    this.noteType = 'delivery_note',
+    this.noteText = '',
+    this.confirmed = false,
+    this.createdBy = '',
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  String get noteTypeAr => switch (noteType) {
+        'courier_confirm' => 'تأكيد مندوبة المناديب',
+        'urgent_yemen' => '⚡🔴 عاجل اليمن',
+        'governorate_office' => 'مكتب نقل المحافظات',
+        _ => 'ملاحظة توصيل',
+      };
+
+  factory DeliveryNoteRecord.fromDoc(String id, Map<String, dynamic> m) =>
+      DeliveryNoteRecord(
+        id: id,
+        orderId: (m['orderId'] ?? '').toString(),
+        orderNo: (m['orderNo'] ?? '').toString(),
+        customerName: (m['customerName'] ?? '').toString(),
+        courierName: (m['courierName'] ?? '').toString(),
+        noteType: (m['noteType'] ?? 'delivery_note').toString(),
+        noteText: (m['noteText'] ?? '').toString(),
+        confirmed: (m['confirmed'] as bool?) ?? false,
+        createdBy: (m['createdBy'] ?? '').toString(),
+        createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
+        updatedAt: _parseTs(m['updatedAt']) ?? DateTime.now(),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'orderId': orderId,
+        'orderNo': orderNo,
+        'customerName': customerName,
+        'courierName': courierName,
+        'noteType': noteType,
+        'noteText': noteText,
+        'confirmed': confirmed,
+        'createdBy': createdBy,
+      };
+}
+
+/// تنبيه داخلي للموظفين (قطع ناقصة / بدائل / استثناءات).
+class StaffAlertRecord {
+  final String id;
+  final String target;
+  final String orderId;
+  final String orderNo;
+  final String title;
+  final String body;
+  final String type;
+  final bool read;
+  final DateTime createdAt;
+
+  const StaffAlertRecord({
+    required this.id,
+    this.target = '',
+    this.orderId = '',
+    this.orderNo = '',
+    this.title = '',
+    this.body = '',
+    this.type = '',
+    this.read = false,
+    required this.createdAt,
+  });
+
+  factory StaffAlertRecord.fromDoc(String id, Map<String, dynamic> m) =>
+      StaffAlertRecord(
+        id: id,
+        target: (m['target'] ?? '').toString(),
+        orderId: (m['orderId'] ?? '').toString(),
+        orderNo: (m['orderNo'] ?? '').toString(),
+        title: (m['title'] ?? '').toString(),
+        body: (m['body'] ?? '').toString(),
+        type: (m['type'] ?? '').toString(),
+        read: (m['read'] as bool?) ?? (m['seen'] as bool?) ?? false,
+        createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
+      );
 }
 
 DateTime? _parseTs(dynamic v) {
