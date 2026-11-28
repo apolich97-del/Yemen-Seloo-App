@@ -97,6 +97,9 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
     final auth = Get.find<AuthService>();
     final isManager = auth.isManager;
     final canAccounting = isManager || auth.role == 'accounting';
+    final staffName = (auth.user.value?.displayName ?? '').trim().isNotEmpty
+        ? auth.user.value!.displayName
+        : (auth.user.value?.email ?? '');
 
     return RoleGuard(
       allow: const ['manager', 'shipping', 'support', 'courier', 'accounting'],
@@ -182,7 +185,7 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
                                   records: records,
                                   orders: orders,
                                   isManager: isManager,
-                                  staffName: auth.displayName,
+                                  staffName: staffName,
                                   onCopy: _copy,
                                 ),
                                 _Stage7ConsolidatorView(
@@ -205,7 +208,7 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
                                   collections: collections,
                                   orders: orders,
                                   canAccounting: canAccounting,
-                                  staffName: auth.displayName,
+                                  staffName: staffName,
                                   pickImage: _pickCompressedImage,
                                   onCopy: _copy,
                                   onZoom: _zoomImage,

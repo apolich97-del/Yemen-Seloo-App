@@ -81,9 +81,6 @@ class ManagerCard {
   final String last4;
   final String accountNo;
   final String regionKey; // south (تعز/عدن) | north (صنعاء)
-  final String assignedSorterName;
-  final String sortingStage; // none | ready | assigned | sorted | consolidated
-  final String saudiReceivedDate;
   final String note;
   final DateTime createdAt;
 
@@ -93,9 +90,6 @@ class ManagerCard {
     required this.last4,
     this.accountNo = '',
     this.regionKey = 'south',
-    this.assignedSorterName = '',
-    this.sortingStage = 'none',
-    this.saudiReceivedDate = '',
     this.note = '',
     required this.createdAt,
   });
@@ -400,6 +394,9 @@ class SheinShipment {
   final String trackingDateLabel;
   final String statusStage; // division_prep | ordered | tracking | saudi_received
   final List<ShipmentItemLink> linkedItems;
+  final String assignedSorterName;
+  final String sortingStage; // none | ready | assigned | sorted | consolidated
+  final String saudiReceivedDate;
   final String note;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -432,6 +429,9 @@ class SheinShipment {
     this.trackingDateLabel = '',
     this.statusStage = 'division_prep',
     this.linkedItems = const [],
+    this.assignedSorterName = '',
+    this.sortingStage = 'none',
+    this.saudiReceivedDate = '',
     this.note = '',
     required this.createdAt,
     required this.updatedAt,
