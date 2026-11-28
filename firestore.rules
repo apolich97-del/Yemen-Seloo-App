@@ -305,6 +305,20 @@ service cloud.firestore {
       allow read, update: if staff();
       allow delete: if isManager();
     }
+    match /manager_cards/{c} {
+      allow read, write: if isManager();
+    }
+    match /manager_card_tx/{t} {
+      allow read, write: if isManager();
+    }
+    match /shein_account_coupons/{c} {
+      allow read, create, update: if staff();
+      allow delete: if isManager();
+    }
+    match /shein_shipments/{s} {
+      allow read, create, update: if staff();
+      allow delete: if isManager();
+    }
     match /{document=**} { allow read, write: if false; }
   }
 }

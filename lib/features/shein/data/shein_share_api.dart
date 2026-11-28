@@ -371,7 +371,7 @@ class SheinShareApi {
           : <String, String>{'تفاصيل': extra.join(' · ')},
       'rawAttr': attributes,
       'sourceStore': 'SHEIN',
-      'sku': '${it['sku_code'] ?? it['itemSku'] ?? ''}'.trim(),
+      'sku': '${it['goods_sn'] ?? it['sku_code'] ?? it['skuCode'] ?? it['itemSku'] ?? ''}'.trim(),
       'variantId': '',
       'source': 'shared-cart',
     };

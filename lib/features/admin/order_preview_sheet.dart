@@ -512,6 +512,26 @@ class _OrderPreview extends StatelessWidget {
                   ' · ${it.lineTotalSar.toStringAsFixed(2)} ر.س',
                   style: TextStyle(fontSize: 10.5, color: T.muted),
                 ),
+                if (it.sku.trim().isNotEmpty && !it.sku.contains('|'))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: T.primary.withOpacity(.1),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        it.sku.trim().length >= 4
+                            ? 'SKU: ${it.sku.trim()} (آخر ٤: ${it.sku.trim().substring(it.sku.trim().length - 4)})'
+                            : 'SKU: ${it.sku.trim()}',
+                        style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w800,
+                            color: T.primary),
+                      ),
+                    ),
+                  ),
                 if (sheinUrl.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),

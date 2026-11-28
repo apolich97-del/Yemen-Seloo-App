@@ -18,12 +18,15 @@ class CartLine {
     required this.size,
     required this.qty,
     required this.unitPriceSar,
+    this.sku = '',
     this.nonRefundable = false,
     this.nonRefundableReason = '',
   });
 
   final String goodsId;
   final String variantKey;
+  String sku;
+  final String sku;
   final String titleAr;
   final String imageUrl;
   final String color;
@@ -54,6 +57,7 @@ class CartLine {
   Map<String, dynamic> toJson() => <String, dynamic>{
         'goodsId': goodsId,
         'variantKey': variantKey,
+        'sku': sku,
         'titleAr': titleAr,
         'imageUrl': imageUrl,
         'color': color,
@@ -121,6 +125,7 @@ class CartRepository {
         merged[key] = _Acc(
           goodsId: goodsId,
           variantKey: key,
+          sku: item.sku.trim(),
           titleAr: item.title.trim(),
           imageUrl: item.imageUrl.trim(),
           color: color,
@@ -137,6 +142,7 @@ class CartRepository {
       if (price > 0) existing.unitPriceSar = price;
       if (existing.titleAr.isEmpty) existing.titleAr = item.title.trim();
       if (existing.imageUrl.isEmpty) existing.imageUrl = item.imageUrl.trim();
+      if (existing.sku.isEmpty && item.sku.trim().isNotEmpty) existing.sku = item.sku.trim();
       if (nr) existing.nonRefundable = true;
       if (existing.nonRefundableReason.isEmpty && nrReason.isNotEmpty) {
         existing.nonRefundableReason = nrReason;
@@ -149,6 +155,7 @@ class CartRepository {
           (_Acc a) => CartLine(
             goodsId: a.goodsId,
             variantKey: a.variantKey,
+            sku: a.sku,
             titleAr: a.titleAr,
             imageUrl: a.imageUrl,
             color: a.color,
@@ -236,6 +243,7 @@ class _Acc {
   _Acc({
     required this.goodsId,
     required this.variantKey,
+    this.sku = '',
     required this.titleAr,
     required this.imageUrl,
     required this.color,

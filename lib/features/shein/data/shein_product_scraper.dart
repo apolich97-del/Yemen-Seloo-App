@@ -12,6 +12,7 @@ class SheinScrapedProduct {
     required this.priceSar,
     this.colors = const <String>[],
     this.sizes = const <String>[],
+    this.sku = '',
   });
   final String goodsId;
   final String productUrl;
@@ -20,6 +21,7 @@ class SheinScrapedProduct {
   final double priceSar;
   final List<String> colors;
   final List<String> sizes;
+  final String sku;
 }
 
 class _OnelinkMeta {
@@ -279,6 +281,7 @@ class SheinProductScraper {
     double priceSar = 0;
     final List<String> colors = <String>[];
     final List<String> sizes = <String>[];
+    String sku = '';
 
     for (final String url in urls) {
       final String? html = await _fetchHtml(url, timeout);
@@ -288,9 +291,10 @@ class SheinProductScraper {
       final String i2 = _extractImage(html);
       if (i2.isNotEmpty && imageUrl.isEmpty) imageUrl = i2;
       if (priceSar <= 0.05) priceSar = _extractPrice(html);
+      if (sku.isEmpty) sku = _extractSku(html);
       if (colors.isEmpty) colors.addAll(_extractColors(html));
       if (sizes.isEmpty) sizes.addAll(_extractSizes(html));
-      if (title.isNotEmpty && imageUrl.isNotEmpty && priceSar > 0.05) break;
+      if (title.isNotEmpty && imageUrl.isNotEmpty && priceSar > 0.05 && sku.isNotEmpty) break;
     }
 
     if (imageUrl.isEmpty) {
@@ -307,6 +311,7 @@ class SheinProductScraper {
       priceSar: priceSar,
       colors: colors,
       sizes: sizes,
+      sku: sku,
     );
   }
 
@@ -343,6 +348,19 @@ class SheinProductScraper {
       .replaceAll('&gt;', '>')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
+
+  static String _extractSku(String html) {
+    final List<RegExp> patterns = <RegExp>[
+      RegExp(r'"(?:goods_sn|sku_code|skuCode|product_sn)"\s*:\s*"([A-Za-z0-9_-]{6,})"'),
+      RegExp(r'\b(sk\d{10,})\b', caseSensitive: false),
+    ];
+    for (final RegExp re in patterns) {
+      final RegExpMatch? m = re.firstMatch(html);
+      final String val = (m?.group(1) ?? '').trim();
+      if (val.isNotEmpty) return val;
+    }
+    return '';
+  }
 
   static String _extractTitle(String html) {
     final List<RegExp> patterns = <RegExp>[

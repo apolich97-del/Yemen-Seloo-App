@@ -250,7 +250,7 @@
     return Boolean(window.__selooMarketerMode);
   }
   function readProductFromState(goodsId) {
-    var out = { title: '', price: null, imageUrl: '', color: '', size: '', colors: [], sizes: [], sizePrices: {} };
+    var out = { title: '', price: null, imageUrl: '', color: '', size: '', sku: '', colors: [], sizes: [], sizePrices: {} };
     try {
       var visited = [];
       function pushUnique(arr, val) {
@@ -299,6 +299,10 @@
           }
           if (node.goods_color) pushUnique(out.colors, node.goods_color);
           if (node.colorName) pushUnique(out.colors, node.colorName);
+          if (!out.sku) {
+            var skCand = node.goods_sn || node.sku_code || node.skuCode || node.skc || node.itemSku || '';
+            if (typeof skCand === 'string' && skCand.trim().length >= 5) out.sku = skCand.trim();
+          }
         }
         if (node.attr_value_name && isSizeToken(node.attr_value_name)) {
           var sTok = String(node.attr_value_name).trim();
@@ -496,7 +500,22 @@
       sourceStore: 'SHEIN',
       colors: allColors,
       sizes: allSizes,
-      sku: '',
+      sku: (function () {
+        var sk = (stateData.sku || '').trim();
+        if (!sk) {
+          try {
+            var h = document.documentElement ? document.documentElement.innerHTML : '';
+            var sm = h.match(/"(?:goods_sn|sku_code|skuCode|product_sn)"\s*:\s*"([A-Za-z0-9_-]{6,})"/);
+            if (sm && sm[1]) sk = sm[1].trim();
+            if (!sk) {
+              var dt = (document.body ? document.body.innerText : '') || '';
+              var dm = dt.match(/\bsk\d{10,}\b/i);
+              if (dm && dm[0]) sk = dm[0].trim();
+            }
+          } catch (e) {}
+        }
+        return sk;
+      })(),
       variantId: '',
       source: 'webview-product'
     };
@@ -1131,7 +1150,7 @@
           size: vvWin.size,
           options: {},
           sourceStore: 'SHEIN',
-          sku: '',
+          sku: String((p && (p.goods_sn || p.sku_code || p.skuCode || p.itemSku)) || '').trim(),
           variantId: '',
           source: 'webview-cart'
         });
@@ -1195,7 +1214,10 @@
         size: v.size,
         options: {},
         sourceStore: 'SHEIN',
-        sku: '',
+        sku: (function () {
+          var sm = html.match(/"(?:goods_sn|sku_code|skuCode)"\s*:\s*"([A-Za-z0-9_-]{6,})"/) || html.match(/\b(sk\d{10,})\b/i);
+          return sm && sm[1] ? sm[1].trim() : '';
+        })(),
         variantId: '',
         source: 'webview-cart'
       });
@@ -1264,7 +1286,13 @@
         size: size,
         options: {},
         sourceStore: 'SHEIN',
-        sku: '',
+        sku: (function () {
+          try {
+            var h = card.innerHTML || '';
+            var sm = h.match(/\b(sk\d{10,})\b/i);
+            return sm && sm[1] ? sm[1].trim() : '';
+          } catch (e) { return ''; }
+        })(),
         variantId: '',
         source: 'webview-cart'
       });
@@ -1431,7 +1459,7 @@
             size: vvNode.size,
             options: {},
             sourceStore: 'SHEIN',
-            sku: '',
+            sku: String(node.goods_sn || node.sku_code || node.skuCode || node.itemSku || '').trim(),
             variantId: '',
             source: 'webview-cart'
           });

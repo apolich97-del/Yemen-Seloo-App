@@ -1,0 +1,545 @@
+import 'order.dart';
+
+/// نوع حركة دفتر بطاقة الدفع والتسوية الشخصية للمدير.
+enum CardTxType {
+  topupBusiness,
+  topupPersonalRepay,
+  personalBankDeposit,
+  sheinPurchase,
+  bankRefundDeposit,
+  personalWithdrawal,
+}
+
+extension CardTxTypeX on CardTxType {
+  String get key => switch (this) {
+        CardTxType.topupBusiness => 'topup_business',
+        CardTxType.topupPersonalRepay => 'topup_personal_repay',
+        CardTxType.personalBankDeposit => 'personal_bank_deposit',
+        CardTxType.sheinPurchase => 'shein_purchase',
+        CardTxType.bankRefundDeposit => 'bank_refund_deposit',
+        CardTxType.personalWithdrawal => 'personal_withdrawal',
+      };
+
+  String get labelAr => switch (this) {
+        CardTxType.topupBusiness => 'تغذية البطاقة من أموال العمل (+)',
+        CardTxType.topupPersonalRepay => 'تغذية البطاقة كسداد شخصي (+)',
+        CardTxType.personalBankDeposit => 'إيداع سداد لحساب البطاقة (شخصي)',
+        CardTxType.sheinPurchase => 'شراء شحنة SHEIN.COM (-)',
+        CardTxType.bankRefundDeposit => 'إيداع/استرداد من البطاقة للحساب (-)',
+        CardTxType.personalWithdrawal => 'مسحوبات شخصية من البطاقة (-)',
+      };
+
+  String get shortAr => switch (this) {
+        CardTxType.topupBusiness => 'تغذية عمل',
+        CardTxType.topupPersonalRepay => 'تغذية سداد',
+        CardTxType.personalBankDeposit => 'إيداع سداد',
+        CardTxType.sheinPurchase => 'شراء شي إن',
+        CardTxType.bankRefundDeposit => 'استرداد للحساب',
+        CardTxType.personalWithdrawal => 'سحب شخصي',
+      };
+
+  /// أثر الحركة على رصيد البطاقة بالدولار (+1 يزيد الرصيد، -1 يخصمه، 0 لا يمس البطاقة مباشرة).
+  int get cardUsdSign => switch (this) {
+        CardTxType.topupBusiness || CardTxType.topupPersonalRepay => 1,
+        CardTxType.sheinPurchase ||
+        CardTxType.bankRefundDeposit ||
+        CardTxType.personalWithdrawal =>
+          -1,
+        CardTxType.personalBankDeposit => 0,
+      };
+
+  bool get isTopup =>
+      this == CardTxType.topupBusiness || this == CardTxType.topupPersonalRepay;
+
+  bool get isPersonalDebtIncrease => this == CardTxType.personalWithdrawal;
+
+  bool get isPersonalRepayment =>
+      this == CardTxType.topupPersonalRepay ||
+      this == CardTxType.personalBankDeposit;
+
+  int get colorValue => switch (this) {
+        CardTxType.topupBusiness => 0xFF15803D,
+        CardTxType.topupPersonalRepay => 0xFF0E7490,
+        CardTxType.personalBankDeposit => 0xFF1A56DB,
+        CardTxType.sheinPurchase => 0xFF6B21A8,
+        CardTxType.bankRefundDeposit => 0xFFB26A00,
+        CardTxType.personalWithdrawal => 0xFFB3261E,
+      };
+
+  static CardTxType fromKey(String? key) {
+    for (final t in CardTxType.values) {
+      if (t.key == key) return t;
+    }
+    return CardTxType.sheinPurchase;
+  }
+}
+
+/// بطاقة دفع إلكترونية (مثل ***4588 - جاري تعز).
+class ManagerCard {
+  final String id;
+  final String label;
+  final String last4;
+  final String accountNo;
+  final String regionKey; // south (تعز/عدن) | north (صنعاء)
+  final String note;
+  final DateTime createdAt;
+
+  const ManagerCard({
+    required this.id,
+    required this.label,
+    required this.last4,
+    this.accountNo = '',
+    this.regionKey = 'south',
+    this.note = '',
+    required this.createdAt,
+  });
+
+  String get displayTitle =>
+      last4.isEmpty ? label : '$label (***$last4)';
+
+  factory ManagerCard.fromDoc(String id, Map<String, dynamic> m) => ManagerCard(
+        id: id,
+        label: (m['label'] ?? 'بطاقة الدفع').toString(),
+        last4: (m['last4'] ?? '').toString(),
+        accountNo: (m['accountNo'] ?? '').toString(),
+        regionKey: (m['regionKey'] ?? 'south').toString(),
+        note: (m['note'] ?? '').toString(),
+        createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'label': label,
+        'last4': last4,
+        'accountNo': accountNo,
+        'regionKey': regionKey,
+        'note': note,
+      };
+}
+
+/// حركة في دفتر البطاقة والتسوية الشخصية.
+class CardTransaction {
+  final String id;
+  final String cardId;
+  final CardTxType type;
+  final double amountUsd;
+  final double feeUsd;
+  final double amountYer;
+  final double effectiveRateYerPerUsd;
+  final double bankCommission;
+  final bool countsAsPersonalDebt;
+  final String refNo;
+  final String shipmentId;
+  final String sheinOrderNo;
+  final String accountCode;
+  final String proofImageUrl;
+  final String rawText;
+  final String note;
+  final DateTime occurredAt;
+  final DateTime createdAt;
+  final String createdBy;
+
+  const CardTransaction({
+    required this.id,
+    required this.cardId,
+    required this.type,
+    required this.amountUsd,
+    this.feeUsd = 0,
+    this.amountYer = 0,
+    this.effectiveRateYerPerUsd = 0,
+    this.bankCommission = 0,
+    this.countsAsPersonalDebt = false,
+    this.refNo = '',
+    this.shipmentId = '',
+    this.sheinOrderNo = '',
+    this.accountCode = '',
+    this.proofImageUrl = '',
+    this.rawText = '',
+    this.note = '',
+    required this.occurredAt,
+    required this.createdAt,
+    this.createdBy = '',
+  });
+
+  double get netCardUsdDelta => amountUsd * type.cardUsdSign;
+
+  double get computedRateYerPerUsd {
+    if (effectiveRateYerPerUsd > 0) return effectiveRateYerPerUsd;
+    if (amountUsd > 0 && amountYer > 0) return amountYer / amountUsd;
+    return 0;
+  }
+
+  factory CardTransaction.fromDoc(String id, Map<String, dynamic> m) =>
+      CardTransaction(
+        id: id,
+        cardId: (m['cardId'] ?? '').toString(),
+        type: CardTxTypeX.fromKey(m['type'] as String?),
+        amountUsd: (m['amountUsd'] as num?)?.toDouble() ?? 0,
+        feeUsd: (m['feeUsd'] as num?)?.toDouble() ?? 0,
+        amountYer: (m['amountYer'] as num?)?.toDouble() ?? 0,
+        effectiveRateYerPerUsd:
+            (m['effectiveRateYerPerUsd'] as num?)?.toDouble() ?? 0,
+        bankCommission: (m['bankCommission'] as num?)?.toDouble() ?? 0,
+        countsAsPersonalDebt: (m['countsAsPersonalDebt'] as bool?) ?? false,
+        refNo: (m['refNo'] ?? '').toString(),
+        shipmentId: (m['shipmentId'] ?? '').toString(),
+        sheinOrderNo: (m['sheinOrderNo'] ?? '').toString(),
+        accountCode: (m['accountCode'] ?? '').toString(),
+        proofImageUrl: (m['proofImageUrl'] ?? '').toString(),
+        rawText: (m['rawText'] ?? '').toString(),
+        note: (m['note'] ?? '').toString(),
+        occurredAt: _parseTs(m['occurredAt']) ?? DateTime.now(),
+        createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
+        createdBy: (m['createdBy'] ?? '').toString(),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'cardId': cardId,
+        'type': type.key,
+        'amountUsd': amountUsd,
+        'feeUsd': feeUsd,
+        'amountYer': amountYer,
+        'effectiveRateYerPerUsd': computedRateYerPerUsd,
+        'bankCommission': bankCommission,
+        'countsAsPersonalDebt': countsAsPersonalDebt,
+        'refNo': refNo,
+        'shipmentId': shipmentId,
+        'sheinOrderNo': sheinOrderNo,
+        'accountCode': accountCode,
+        'proofImageUrl': proofImageUrl,
+        'rawText': rawText,
+        'note': note,
+        'occurredAt': occurredAt,
+        'createdBy': createdBy,
+      };
+}
+
+/// رموز تقسيم الطلب المعتمدة لدى الإدارة.
+enum DivisionSymbol {
+  full,
+  partA,
+  partB,
+  partC,
+  partD,
+  partE,
+  replacement,
+  urgent,
+}
+
+extension DivisionSymbolX on DivisionSymbol {
+  String get key => switch (this) {
+        DivisionSymbol.full => 'full',
+        DivisionSymbol.partA => 'A',
+        DivisionSymbol.partB => 'B',
+        DivisionSymbol.partC => 'C',
+        DivisionSymbol.partD => 'D',
+        DivisionSymbol.partE => 'E',
+        DivisionSymbol.replacement => 'replacement',
+        DivisionSymbol.urgent => 'urgent',
+      };
+
+  String get emoji => switch (this) {
+        DivisionSymbol.full => '💢',
+        DivisionSymbol.partA => '🅰️',
+        DivisionSymbol.partB => '🅱️',
+        DivisionSymbol.partC => '©️',
+        DivisionSymbol.partD => '🆎',
+        DivisionSymbol.partE => '🆑',
+        DivisionSymbol.replacement => '♻️',
+        DivisionSymbol.urgent => '🚫',
+      };
+
+  String get labelAr => switch (this) {
+        DivisionSymbol.full => '💢 كامل',
+        DivisionSymbol.partA => '🅰️ قسم 1',
+        DivisionSymbol.partB => '🅱️ قسم 2',
+        DivisionSymbol.partC => '©️ قسم 3',
+        DivisionSymbol.partD => '🆎 قسم 4',
+        DivisionSymbol.partE => '🆑 قسم 5',
+        DivisionSymbol.replacement => '♻️ بديل',
+        DivisionSymbol.urgent => '🚫 عاجل',
+      };
+
+  static DivisionSymbol fromKey(String? key) {
+    for (final d in DivisionSymbol.values) {
+      if (d.key == key) return d;
+    }
+    return DivisionSymbol.partA;
+  }
+}
+
+/// كوبون متوفر في حساب شي إن (مجموعة كوبوناتي).
+class SheinCouponEntry {
+  final String id;
+  final String accountCode;
+  final String discountLabel;
+  final double minSpendSar;
+  final String note;
+  final String screenshotUrl;
+  final bool active;
+  final DateTime createdAt;
+  final String createdBy;
+
+  const SheinCouponEntry({
+    required this.id,
+    required this.accountCode,
+    required this.discountLabel,
+    this.minSpendSar = 0,
+    this.note = '',
+    this.screenshotUrl = '',
+    this.active = true,
+    required this.createdAt,
+    this.createdBy = '',
+  });
+
+  factory SheinCouponEntry.fromDoc(String id, Map<String, dynamic> m) =>
+      SheinCouponEntry(
+        id: id,
+        accountCode: (m['accountCode'] ?? '').toString(),
+        discountLabel: (m['discountLabel'] ?? '').toString(),
+        minSpendSar: (m['minSpendSar'] as num?)?.toDouble() ?? 0,
+        note: (m['note'] ?? '').toString(),
+        screenshotUrl: (m['screenshotUrl'] ?? '').toString(),
+        active: (m['active'] as bool?) ?? true,
+        createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
+        createdBy: (m['createdBy'] ?? '').toString(),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'accountCode': accountCode,
+        'discountLabel': discountLabel,
+        'minSpendSar': minSpendSar,
+        'note': note,
+        'screenshotUrl': screenshotUrl,
+        'active': active,
+        'createdBy': createdBy,
+      };
+}
+
+/// ربط قطعة محددة من طلب عميل داخل قسم/شحنة شي إن.
+class ShipmentItemLink {
+  final String orderId;
+  final String orderNo;
+  final String customerName;
+  final int itemIndex;
+  final String title;
+  final String goodsId;
+  final String sku;
+  final int qty;
+  final double unitPriceSar;
+
+  const ShipmentItemLink({
+    required this.orderId,
+    required this.orderNo,
+    required this.customerName,
+    required this.itemIndex,
+    required this.title,
+    this.goodsId = '',
+    this.sku = '',
+    this.qty = 1,
+    this.unitPriceSar = 0,
+  });
+
+  double get lineTotalSar => unitPriceSar * qty;
+
+  factory ShipmentItemLink.fromMap(Map<String, dynamic> m) => ShipmentItemLink(
+        orderId: (m['orderId'] ?? '').toString(),
+        orderNo: (m['orderNo'] ?? '').toString(),
+        customerName: (m['customerName'] ?? '').toString(),
+        itemIndex: (m['itemIndex'] as num?)?.toInt() ?? 0,
+        title: (m['title'] ?? '').toString(),
+        goodsId: (m['goodsId'] ?? '').toString(),
+        sku: (m['sku'] ?? '').toString(),
+        qty: (m['qty'] as num?)?.toInt() ?? 1,
+        unitPriceSar: (m['unitPriceSar'] as num?)?.toDouble() ?? 0,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'orderId': orderId,
+        'orderNo': orderNo,
+        'customerName': customerName,
+        'itemIndex': itemIndex,
+        'title': title,
+        'goodsId': goodsId,
+        'sku': sku,
+        'qty': qty,
+        'unitPriceSar': unitPriceSar,
+      };
+}
+
+/// قسم / شحنة شي إن في غرفة العمليات (التقسيم ← تم الطلب ← متابعة الشحن والفرز).
+class SheinShipment {
+  final String id;
+  final DivisionSymbol divisionType;
+  final String customerLabel;
+  final int sectionPieces;
+  final int orderTotalPieces;
+  final int repeatCount;
+  final String couponLabel;
+  final double afterCouponSar;
+  final double collectedSar;
+  final String accountCode;
+  final String cartUrl;
+  final String backupScreenshotUrl; // 👁️‍🗨️
+  final String invoiceImageUrl;
+  final String trackingImageUrl;
+  final String sheinOrderNo; // 🟢 GSH...
+  final String trackingNo; // 🟡 IMILE...
+  final double bankCommission; // 💱
+  final String cardId;
+  final double cardChargedUsd;
+  final double cardUnitRateYer;
+  final double shippingCostYer;
+  final ShippingMilestone milestone;
+  final String shipmentDateLabel;
+  final String trackingDateLabel;
+  final String statusStage; // division_prep | ordered | tracking | saudi_received
+  final List<ShipmentItemLink> linkedItems;
+  final String note;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+  final String createdBy;
+
+  const SheinShipment({
+    required this.id,
+    this.divisionType = DivisionSymbol.partA,
+    required this.customerLabel,
+    this.sectionPieces = 1,
+    this.orderTotalPieces = 1,
+    this.repeatCount = 0,
+    this.couponLabel = '',
+    this.afterCouponSar = 0,
+    this.collectedSar = 0,
+    this.accountCode = '',
+    this.cartUrl = '',
+    this.backupScreenshotUrl = '',
+    this.invoiceImageUrl = '',
+    this.trackingImageUrl = '',
+    this.sheinOrderNo = '',
+    this.trackingNo = '',
+    this.bankCommission = 0,
+    this.cardId = '',
+    this.cardChargedUsd = 0,
+    this.cardUnitRateYer = 0,
+    this.shippingCostYer = 0,
+    this.milestone = ShippingMilestone.preparing,
+    this.shipmentDateLabel = '',
+    this.trackingDateLabel = '',
+    this.statusStage = 'division_prep',
+    this.linkedItems = const [],
+    this.note = '',
+    required this.createdAt,
+    required this.updatedAt,
+    this.createdBy = '',
+  });
+
+  double get linkedRevenueSar =>
+      linkedItems.fold<double>(0, (s, i) => s + i.lineTotalSar);
+
+  double get effectiveRevenueSar =>
+      collectedSar > 0 ? collectedSar : linkedRevenueSar;
+
+  double cardCostYer(double fallbackRateYerPerUsd) {
+    if (cardChargedUsd <= 0) return 0;
+    final r = cardUnitRateYer > 0 ? cardUnitRateYer : fallbackRateYerPerUsd;
+    return cardChargedUsd * r;
+  }
+
+  /// صافي الربح التقديري باليمني للشحنة.
+  double netProfitYer({
+    required double sarToYer,
+    required double fallbackUsdToYer,
+  }) {
+    final revYer = effectiveRevenueSar * sarToYer;
+    final costYer = cardCostYer(fallbackUsdToYer);
+    final commYer = bankCommission * sarToYer;
+    return revYer - costYer - commYer - shippingCostYer;
+  }
+
+  String get statusStageAr => switch (statusStage) {
+        'division_prep' => 'تم التجهيز والتقسيم',
+        'ordered' => 'تم الطلب في شي إن',
+        'tracking' => 'متابعة الشحن',
+        'saudi_received' => 'تم الاستلام في السعودية',
+        _ => 'تم التجهيز',
+      };
+
+  factory SheinShipment.fromDoc(String id, Map<String, dynamic> m) {
+    final rawLinks = (m['linkedItems'] as List?) ?? const [];
+    final links = rawLinks
+        .whereType<Map>()
+        .map((e) => ShipmentItemLink.fromMap(Map<String, dynamic>.from(e)))
+        .toList();
+    return SheinShipment(
+      id: id,
+      divisionType: DivisionSymbolX.fromKey(m['divisionType'] as String?),
+      customerLabel: (m['customerLabel'] ?? '').toString(),
+      sectionPieces: (m['sectionPieces'] as num?)?.toInt() ?? 1,
+      orderTotalPieces: (m['orderTotalPieces'] as num?)?.toInt() ?? 1,
+      repeatCount: (m['repeatCount'] as num?)?.toInt() ?? 0,
+      couponLabel: (m['couponLabel'] ?? '').toString(),
+      afterCouponSar: (m['afterCouponSar'] as num?)?.toDouble() ?? 0,
+      collectedSar: (m['collectedSar'] as num?)?.toDouble() ?? 0,
+      accountCode: (m['accountCode'] ?? '').toString(),
+      cartUrl: (m['cartUrl'] ?? '').toString(),
+      backupScreenshotUrl: (m['backupScreenshotUrl'] ?? '').toString(),
+      invoiceImageUrl: (m['invoiceImageUrl'] ?? '').toString(),
+      trackingImageUrl: (m['trackingImageUrl'] ?? '').toString(),
+      sheinOrderNo: (m['sheinOrderNo'] ?? '').toString(),
+      trackingNo: (m['trackingNo'] ?? '').toString(),
+      bankCommission: (m['bankCommission'] as num?)?.toDouble() ?? 0,
+      cardId: (m['cardId'] ?? '').toString(),
+      cardChargedUsd: (m['cardChargedUsd'] as num?)?.toDouble() ?? 0,
+      cardUnitRateYer: (m['cardUnitRateYer'] as num?)?.toDouble() ?? 0,
+      shippingCostYer: (m['shippingCostYer'] as num?)?.toDouble() ?? 0,
+      milestone: ShippingMilestoneX.fromKey(m['milestone'] as String?),
+      shipmentDateLabel: (m['shipmentDateLabel'] ?? '').toString(),
+      trackingDateLabel: (m['trackingDateLabel'] ?? '').toString(),
+      statusStage: (m['statusStage'] ?? 'division_prep').toString(),
+      linkedItems: links,
+      note: (m['note'] ?? '').toString(),
+      createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
+      updatedAt: _parseTs(m['updatedAt']) ?? DateTime.now(),
+      createdBy: (m['createdBy'] ?? '').toString(),
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'divisionType': divisionType.key,
+        'customerLabel': customerLabel,
+        'sectionPieces': sectionPieces,
+        'orderTotalPieces': orderTotalPieces,
+        'repeatCount': repeatCount,
+        'couponLabel': couponLabel,
+        'afterCouponSar': afterCouponSar,
+        'collectedSar': collectedSar,
+        'accountCode': accountCode,
+        'cartUrl': cartUrl,
+        'backupScreenshotUrl': backupScreenshotUrl,
+        'invoiceImageUrl': invoiceImageUrl,
+        'trackingImageUrl': trackingImageUrl,
+        'sheinOrderNo': sheinOrderNo,
+        'trackingNo': trackingNo,
+        'bankCommission': bankCommission,
+        'cardId': cardId,
+        'cardChargedUsd': cardChargedUsd,
+        'cardUnitRateYer': cardUnitRateYer,
+        'shippingCostYer': shippingCostYer,
+        'milestone': milestone.key,
+        'shipmentDateLabel': shipmentDateLabel,
+        'trackingDateLabel': trackingDateLabel,
+        'statusStage': statusStage,
+        'linkedItems': linkedItems.map((e) => e.toMap()).toList(),
+        'note': note,
+        'createdBy': createdBy,
+      };
+}
+
+DateTime? _parseTs(dynamic v) {
+  if (v == null) return null;
+  if (v is DateTime) return v;
+  try {
+    return (v as dynamic).toDate() as DateTime;
+  } catch (_) {
+    return null;
+  }
+}

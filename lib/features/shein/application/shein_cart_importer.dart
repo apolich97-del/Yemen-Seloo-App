@@ -84,6 +84,9 @@ class SheinCartImporter {
                   scraped.title.isNotEmpty) {
                 enriched['title'] = scraped.title;
               }
+              if ('${enriched['sku'] ?? ''}'.trim().isEmpty && scraped.sku.isNotEmpty) {
+                enriched['sku'] = scraped.sku;
+              }
             } else if (curImg.isEmpty) {
               final String? resolvedImg = await SheinImageResolver.byGoodsId(gid);
               if (resolvedImg != null && resolvedImg.isNotEmpty) {
