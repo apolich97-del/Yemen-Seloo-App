@@ -81,6 +81,9 @@ class ManagerCard {
   final String last4;
   final String accountNo;
   final String regionKey; // south (تعز/عدن) | north (صنعاء)
+  final String assignedSorterName;
+  final String sortingStage; // none | ready | assigned | sorted | consolidated
+  final String saudiReceivedDate;
   final String note;
   final DateTime createdAt;
 
@@ -90,6 +93,9 @@ class ManagerCard {
     required this.last4,
     this.accountNo = '',
     this.regionKey = 'south',
+    this.assignedSorterName = '',
+    this.sortingStage = 'none',
+    this.saudiReceivedDate = '',
     this.note = '',
     required this.createdAt,
   });
@@ -496,6 +502,9 @@ class SheinShipment {
       trackingDateLabel: (m['trackingDateLabel'] ?? '').toString(),
       statusStage: (m['statusStage'] ?? 'division_prep').toString(),
       linkedItems: links,
+      assignedSorterName: (m['assignedSorterName'] ?? '').toString(),
+      sortingStage: (m['sortingStage'] ?? 'none').toString(),
+      saudiReceivedDate: (m['saudiReceivedDate'] ?? '').toString(),
       note: (m['note'] ?? '').toString(),
       createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
       updatedAt: _parseTs(m['updatedAt']) ?? DateTime.now(),
@@ -529,8 +538,226 @@ class SheinShipment {
         'trackingDateLabel': trackingDateLabel,
         'statusStage': statusStage,
         'linkedItems': linkedItems.map((e) => e.toMap()).toList(),
+        'assignedSorterName': assignedSorterName,
+        'sortingStage': sortingStage,
+        'saudiReceivedDate': saudiReceivedDate,
         'note': note,
         'createdBy': createdBy,
+      };
+}
+
+/// كشف الفرز + البيان + كرت الفرز + بلاغ القطعة الناقصة (المرحلة 7 و 8).
+class SortingRecord {
+  final String id;
+  final String shipmentId;
+  final String sheinOrderNo;
+  final String trackingNo;
+  final String trackingLast4;
+  final String accountCode;
+  final String orderId;
+  final String orderNo;
+  final String customerName;
+  final String customerPhone;
+  final String userId;
+  final String divisionLabel;
+  final int itemIndex;
+  final int qty;
+  final double unitPriceSar;
+  final String productCode; // sk2509...
+  final String skuLast4;
+  final String size;
+  final String ageLabel;
+  final String color;
+  final String description;
+  final String itemNotes;
+  final String sorterName;
+  final String status; // assigned | sorted | consolidated | ready_notify | missing_reported
+  final String missingPhotoUrl;
+  final String missingReason;
+  final double missingRefundedSar;
+  final bool customerNotified;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  const SortingRecord({
+    required this.id,
+    this.shipmentId = '',
+    this.sheinOrderNo = '',
+    this.trackingNo = '',
+    this.trackingLast4 = '',
+    this.accountCode = '',
+    this.orderId = '',
+    this.orderNo = '',
+    this.customerName = '',
+    this.customerPhone = '',
+    this.userId = '',
+    this.divisionLabel = '',
+    this.itemIndex = 0,
+    this.qty = 1,
+    this.unitPriceSar = 0,
+    this.productCode = '',
+    this.skuLast4 = '',
+    this.size = '',
+    this.ageLabel = '',
+    this.color = '',
+    this.description = '',
+    this.itemNotes = '',
+    this.sorterName = '',
+    this.status = 'sorted',
+    this.missingPhotoUrl = '',
+    this.missingReason = '',
+    this.missingRefundedSar = 0,
+    this.customerNotified = false,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  String get sortingCardText => [
+        '🏷️ كرت فرز — يمن سيلو',
+        'العميل: $customerName',
+        'رقم الطلب: ${orderNo.isEmpty ? "—" : orderNo}',
+        'القسم: ${divisionLabel.isEmpty ? "—" : divisionLabel}',
+        'عدد القطع: $qty',
+        if (productCode.isNotEmpty) 'الكود: $productCode',
+        if (size.isNotEmpty || color.isNotEmpty)
+          'المواصفات: ${[color, size, ageLabel].where((e) => e.isNotEmpty).join(" · ")}',
+      ].join('\n');
+
+  factory SortingRecord.fromDoc(String id, Map<String, dynamic> m) =>
+      SortingRecord(
+        id: id,
+        shipmentId: (m['shipmentId'] ?? '').toString(),
+        sheinOrderNo: (m['sheinOrderNo'] ?? '').toString(),
+        trackingNo: (m['trackingNo'] ?? '').toString(),
+        trackingLast4: (m['trackingLast4'] ?? '').toString(),
+        accountCode: (m['accountCode'] ?? '').toString(),
+        orderId: (m['orderId'] ?? '').toString(),
+        orderNo: (m['orderNo'] ?? '').toString(),
+        customerName: (m['customerName'] ?? '').toString(),
+        customerPhone: (m['customerPhone'] ?? '').toString(),
+        userId: (m['userId'] ?? '').toString(),
+        divisionLabel: (m['divisionLabel'] ?? '').toString(),
+        itemIndex: (m['itemIndex'] as num?)?.toInt() ?? 0,
+        qty: (m['qty'] as num?)?.toInt() ?? 1,
+        unitPriceSar: (m['unitPriceSar'] as num?)?.toDouble() ?? 0,
+        productCode: (m['productCode'] ?? '').toString(),
+        skuLast4: (m['skuLast4'] ?? '').toString(),
+        size: (m['size'] ?? '').toString(),
+        ageLabel: (m['ageLabel'] ?? '').toString(),
+        color: (m['color'] ?? '').toString(),
+        description: (m['description'] ?? '').toString(),
+        itemNotes: (m['itemNotes'] ?? '').toString(),
+        sorterName: (m['sorterName'] ?? '').toString(),
+        status: (m['status'] ?? 'sorted').toString(),
+        missingPhotoUrl: (m['missingPhotoUrl'] ?? '').toString(),
+        missingReason: (m['missingReason'] ?? '').toString(),
+        missingRefundedSar: (m['missingRefundedSar'] as num?)?.toDouble() ?? 0,
+        customerNotified: (m['customerNotified'] as bool?) ?? false,
+        createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
+        updatedAt: _parseTs(m['updatedAt']) ?? DateTime.now(),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'shipmentId': shipmentId,
+        'sheinOrderNo': sheinOrderNo,
+        'trackingNo': trackingNo,
+        'trackingLast4': trackingLast4,
+        'accountCode': accountCode,
+        'orderId': orderId,
+        'orderNo': orderNo,
+        'customerName': customerName,
+        'customerPhone': customerPhone,
+        'userId': userId,
+        'divisionLabel': divisionLabel,
+        'itemIndex': itemIndex,
+        'qty': qty,
+        'unitPriceSar': unitPriceSar,
+        'productCode': productCode,
+        'skuLast4': skuLast4,
+        'size': size,
+        'ageLabel': ageLabel,
+        'color': color,
+        'description': description,
+        'itemNotes': itemNotes,
+        'sorterName': sorterName,
+        'status': status,
+        'missingPhotoUrl': missingPhotoUrl,
+        'missingReason': missingReason,
+        'missingRefundedSar': missingRefundedSar,
+        'customerNotified': customerNotified,
+      };
+}
+
+/// كشف تسليم وتحصيل المندوب (المرحلة 9 — تم التوصيل).
+class DeliveryCollectionRecord {
+  final String id;
+  final String orderId;
+  final String orderNo;
+  final String customerName;
+  final String customerPhone;
+  final String courierName;
+  final String method; // cash | transfer
+  final double collectedAmount;
+  final String currencyKey;
+  final String refNo;
+  final String receiptImageUrl;
+  final String signatureUrl;
+  final bool accountingApproved;
+  final String note;
+  final DateTime deliveredAt;
+
+  const DeliveryCollectionRecord({
+    required this.id,
+    this.orderId = '',
+    this.orderNo = '',
+    this.customerName = '',
+    this.customerPhone = '',
+    this.courierName = '',
+    this.method = 'cash',
+    this.collectedAmount = 0,
+    this.currencyKey = 'north',
+    this.refNo = '',
+    this.receiptImageUrl = '',
+    this.signatureUrl = '',
+    this.accountingApproved = false,
+    this.note = '',
+    required this.deliveredAt,
+  });
+
+  factory DeliveryCollectionRecord.fromDoc(
+          String id, Map<String, dynamic> m) =>
+      DeliveryCollectionRecord(
+        id: id,
+        orderId: (m['orderId'] ?? '').toString(),
+        orderNo: (m['orderNo'] ?? '').toString(),
+        customerName: (m['customerName'] ?? '').toString(),
+        customerPhone: (m['customerPhone'] ?? '').toString(),
+        courierName: (m['courierName'] ?? '').toString(),
+        method: (m['method'] ?? 'cash').toString(),
+        collectedAmount: (m['collectedAmount'] as num?)?.toDouble() ?? 0,
+        currencyKey: (m['currencyKey'] ?? 'north').toString(),
+        refNo: (m['refNo'] ?? '').toString(),
+        receiptImageUrl: (m['receiptImageUrl'] ?? '').toString(),
+        signatureUrl: (m['signatureUrl'] ?? '').toString(),
+        accountingApproved: (m['accountingApproved'] as bool?) ?? false,
+        note: (m['note'] ?? '').toString(),
+        deliveredAt: _parseTs(m['deliveredAt']) ?? DateTime.now(),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'orderId': orderId,
+        'orderNo': orderNo,
+        'customerName': customerName,
+        'customerPhone': customerPhone,
+        'courierName': courierName,
+        'method': method,
+        'collectedAmount': collectedAmount,
+        'currencyKey': currencyKey,
+        'refNo': refNo,
+        'receiptImageUrl': receiptImageUrl,
+        'signatureUrl': signatureUrl,
+        'accountingApproved': accountingApproved,
+        'note': note,
       };
 }
 

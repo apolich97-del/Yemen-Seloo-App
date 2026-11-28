@@ -226,7 +226,7 @@ class _ManagerFinanceTabState extends State<ManagerFinanceTab> {
                             icon: Icons.credit_card_outlined,
                           ),
                           _KpiBox(
-                            title: 'تكلفة 1$ الفعلية بالبطاقة',
+                            title: 'تكلفة 1\$ الفعلية بالبطاقة',
                             value: '${_fmtNum(avgRateYerPerUsd)} YER',
                             sub: topupFeesUsd > 0
                                 ? 'شامل رسوم تغذية ${_fmtNum(topupFeesUsd)}\$'

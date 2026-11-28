@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import '../models/manager_ops.dart';
 import '../models/order.dart';
 import 'notification_service.dart';
+import 'wallet_service.dart';
 
 class ParsedBankMovement {
   final CardTxType type;
@@ -380,6 +381,10 @@ class ManagerOpsService extends GetxService {
       _db.collection('shein_account_coupons');
   CollectionReference<Map<String, dynamic>> get _shipmentsCol =>
       _db.collection('shein_shipments');
+  CollectionReference<Map<String, dynamic>> get _sortingCol =>
+      _db.collection('sorting_records');
+  CollectionReference<Map<String, dynamic>> get _deliveryCol =>
+      _db.collection('delivery_collections');
 
   Stream<List<ManagerCard>> watchCards() => _cardsCol.snapshots().map((snap) {
         final list = snap.docs
@@ -611,5 +616,245 @@ class ManagerOpsService extends GetxService {
       } catch (_) {}
     }
     return syncedCount;
+  }
+
+  // ════════════════ المرحلة 6، 7، 8: الفرز والتجميع والناقص والتبليغ ════════════════
+
+  Stream<List<SortingRecord>> watchSortingRecords() =>
+      _sortingCol.snapshots().map((snap) {
+        final list = snap.docs
+            .map((d) => SortingRecord.fromDoc(d.id, d.data()))
+            .toList();
+        list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        return list;
+      });
+
+  Future<void> assignShipmentToSorter({
+    required SheinShipment shipment,
+    required String sorterName,
+  }) async {
+    await _shipmentsCol.doc(shipment.id).update({
+      'assignedSorterName': sorterName.trim(),
+      'sortingStage': 'assigned',
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Future<String> saveSortingRecord(SortingRecord rec) async {
+    final doc = rec.id.isEmpty ? _sortingCol.doc() : _sortingCol.doc(rec.id);
+    final map = rec.toMap();
+    if (rec.id.isEmpty) map['createdAt'] = FieldValue.serverTimestamp();
+    map['updatedAt'] = FieldValue.serverTimestamp();
+    await doc.set(map, SetOptions(merge: true));
+
+    if (rec.shipmentId.isNotEmpty) {
+      await _shipmentsCol.doc(rec.shipmentId).update({
+        'sortingStage': rec.status == 'consolidated' || rec.status == 'ready_notify'
+            ? 'consolidated'
+            : 'sorted',
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+    return doc.id;
+  }
+
+  Future<void> deleteSortingRecord(String id) async {
+    await _sortingCol.doc(id).delete();
+  }
+
+  /// ترحيل جميع سجلات الفرز للطلب من المفرز إلى «تم التجهيز» بواسطة المُجمّع.
+  Future<void> consolidateCustomerOrder({
+    required String orderId,
+    required List<SortingRecord> recordsForOrder,
+  }) async {
+    for (final r in recordsForOrder) {
+      if (r.status == 'missing_reported') continue;
+      await _sortingCol.doc(r.id).update({
+        'status': 'ready_notify',
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+    if (orderId.trim().isNotEmpty) {
+      try {
+        final orderRef = _db.collection('orders').doc(orderId);
+        final doc = await orderRef.get();
+        if (doc.exists) {
+          final o = Order.fromDoc(doc.id, doc.data()!);
+          if (!o.status.isTerminal &&
+              o.milestone.stepIndex < ShippingMilestone.yemenArrival.stepIndex) {
+            await orderRef.update({
+              'shippingStage': ShippingMilestone.yemenArrival.key,
+              'shippingStageNote': 'تم تجميع وتجهيز الطلب للتسليم في مقر الشركة',
+              'shippingStageUpdatedAt': FieldValue.serverTimestamp(),
+              'status': OrderStatus.shipped.key,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+            await orderRef.collection('events').add({
+              'status': OrderStatus.shipped.key,
+              'at': Timestamp.now(),
+              'byName': _email,
+              'note': '🧺 تم فرز وتجميع أقسام الطلب في كيس واحد — جاهز للتسليم',
+            });
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  /// إبلاغ المُجمّع عن قطعة ناقصة -> تنبيه فوري لخدمة العملاء والمحاسب.
+  Future<void> reportMissingSortingItem(SortingRecord rec) async {
+    await saveSortingRecord(rec);
+    try {
+      await _db.collection('staff_alerts').add({
+        'target': 'accounting',
+        'orderId': rec.orderId,
+        'orderNo': rec.orderNo,
+        'title': 'قطعة ناقصة في طلب ${rec.orderNo}',
+        'body': '${rec.description.isNotEmpty ? rec.description : rec.productCode} — ${rec.missingReason}',
+        'createdAt': FieldValue.serverTimestamp(),
+        'read': false,
+      });
+    } catch (_) {}
+  }
+
+  /// خصم قيمة القطعة الناقصة لصالح العميل (المحاسب / المدير) وإضافتها لمحفظته.
+  Future<void> deductMissingItemForCustomer(SortingRecord rec) async {
+    final amountSar = rec.unitPriceSar * (rec.qty > 0 ? rec.qty : 1);
+    if (amountSar <= 0) return;
+
+    String targetUid = rec.userId.trim();
+    double rate = 140.0;
+    if (rec.orderId.trim().isNotEmpty) {
+      final orderRef = _db.collection('orders').doc(rec.orderId.trim());
+      final snap = await orderRef.get();
+      if (snap.exists) {
+        final o = Order.fromDoc(snap.id, snap.data()!);
+        if (targetUid.isEmpty) targetUid = o.userId;
+        if (o.exchangeRate > 0) rate = o.exchangeRate;
+        final amountLocal = amountSar * rate;
+        final newRem = (o.remainingLocal - amountLocal).clamp(0.0, 999999999.0);
+        await orderRef.update({
+          'refundedTotalSar': o.refundedTotalSar + amountSar,
+          'remainingLocal': newRem,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        await orderRef.collection('events').add({
+          'status': o.status.key,
+          'at': Timestamp.now(),
+          'byName': _email,
+          'note': 'خصم قيمة قطعة ناقصة: ${rec.description} (${amountSar.toStringAsFixed(2)} ر.س) وإضافتها لرصيد العميل',
+        });
+      }
+    }
+
+    if (targetUid.isNotEmpty && Get.isRegistered<WalletService>()) {
+      await Get.find<WalletService>().credit(
+        uid: targetUid,
+        amountSar: amountSar,
+        amountLocal: amountSar * rate,
+        note: 'تعويض قطعة ناقصة — طلب ${rec.orderNo}: ${rec.description}',
+      );
+    }
+
+    if (targetUid.isNotEmpty && Get.isRegistered<NotificationService>()) {
+      await Get.find<NotificationService>().pushUserNotification(
+        targetUid: targetUid,
+        title: 'خصم قيمة قطعة ناقصة — ${rec.orderNo}',
+        body: 'تمت إضافة ${amountSar.toStringAsFixed(2)} ر.س لمحفظتك عن القطعة الناقصة (${rec.description}).',
+        type: 'refund',
+        orderId: rec.orderId,
+      );
+    }
+
+    await _sortingCol.doc(rec.id).update({
+      'missingRefundedSar': amountSar,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// تبليغ العميل من خدمة العملاء بأن طلبه جاهز للتسليم.
+  Future<void> markOrderReadyAndNotified({
+    required String orderId,
+    required String orderNo,
+    required String userId,
+    required List<SortingRecord> recordsForOrder,
+    String customNote = '',
+  }) async {
+    for (final r in recordsForOrder) {
+      await _sortingCol.doc(r.id).update({
+        'customerNotified': true,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+    if (userId.trim().isNotEmpty && Get.isRegistered<NotificationService>()) {
+      await Get.find<NotificationService>().pushUserNotification(
+        targetUid: userId.trim(),
+        title: 'طلبك $orderNo جاهز للتسليم 🟢',
+        body: customNote.trim().isNotEmpty
+            ? customNote.trim()
+            : 'تم تجهيز طلبك بالكامل وهو جاهز الآن للاستلام أو التوصيل.',
+        type: 'order',
+        orderId: orderId,
+      );
+    }
+    if (orderId.trim().isNotEmpty) {
+      try {
+        await _db.collection('orders').doc(orderId).collection('events').add({
+          'status': OrderStatus.shipped.key,
+          'at': Timestamp.now(),
+          'byName': _email,
+          'note': '📣 تم تبليغ العميل بجاهزية الطلب للتسليم',
+        });
+      } catch (_) {}
+    }
+  }
+
+  // ════════════════ المرحلة 9: تم التوصيل وكشف تحصيل المندوب ════════════════
+
+  Stream<List<DeliveryCollectionRecord>> watchDeliveryCollections() =>
+      _deliveryCol.snapshots().map((snap) {
+        final list = snap.docs
+            .map((d) => DeliveryCollectionRecord.fromDoc(d.id, d.data()))
+            .toList();
+        list.sort((a, b) => b.deliveredAt.compareTo(a.deliveredAt));
+        return list;
+      });
+
+  Future<void> saveDeliveryCollection(DeliveryCollectionRecord rec) async {
+    final doc = rec.id.isEmpty ? _deliveryCol.doc() : _deliveryCol.doc(rec.id);
+    final map = rec.toMap();
+    map['deliveredAt'] = Timestamp.fromDate(rec.deliveredAt);
+    map['createdAt'] = FieldValue.serverTimestamp();
+    await doc.set(map, SetOptions(merge: true));
+
+    if (rec.orderId.trim().isNotEmpty) {
+      try {
+        final orderRef = _db.collection('orders').doc(rec.orderId.trim());
+        await orderRef.update({
+          'status': OrderStatus.delivered.key,
+          'shippingStage': ShippingMilestone.delivered.key,
+          'courierName': rec.courierName,
+          if (rec.receiptImageUrl.isNotEmpty) 'proofImageUrl': rec.receiptImageUrl,
+          if (rec.signatureUrl.isNotEmpty) 'customerSignatureUrl': rec.signatureUrl,
+          if (rec.signatureUrl.isNotEmpty) 'deliverySigned': true,
+          'shippingStageUpdatedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        await orderRef.collection('events').add({
+          'status': OrderStatus.delivered.key,
+          'at': Timestamp.now(),
+          'byName': rec.courierName.isNotEmpty ? rec.courierName : _email,
+          'note':
+              '✅ تم التوصيل والتحصيل (${rec.method == "cash" ? "نقدي" : "حوالة"}: ${rec.collectedAmount.toStringAsFixed(0)})',
+        });
+      } catch (_) {}
+    }
+  }
+
+  Future<void> approveDeliveryCollection(String id, bool approved) async {
+    await _deliveryCol.doc(id).update({
+      'accountingApproved': approved,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
   }
 }

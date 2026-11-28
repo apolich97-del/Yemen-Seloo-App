@@ -25,7 +25,6 @@ class CartLine {
 
   final String goodsId;
   final String variantKey;
-  String sku;
   final String sku;
   final String titleAr;
   final String imageUrl;
@@ -256,6 +255,7 @@ class _Acc {
 
   final String goodsId;
   final String variantKey;
+  String sku;
   String titleAr;
   String imageUrl;
   final String color;

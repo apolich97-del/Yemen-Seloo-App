@@ -8,6 +8,7 @@ import 'dashboard_tab.dart';
 import 'financial_reports_tab.dart';
 import 'manager_finance_tab.dart';
 import 'purchasing_ops_tab.dart';
+import 'sorting_fulfillment_tab.dart';
 import 'orders_tab.dart';
 import 'payments_tab.dart';
 import 'receipts_tab.dart';
@@ -46,6 +47,7 @@ class _AdminShellState extends State<AdminShell> {
     const orders = _TabDef('الطلبات', Icons.receipt_long_outlined);
     const pays = _TabDef('المدفوعات', Icons.account_balance_wallet_outlined);
     const ops = _TabDef('غرفة المشتريات', Icons.hub_outlined);
+    const sorting = _TabDef('الفرز والتوصيل', Icons.qr_code_scanner);
     const cardLedger = _TabDef('دفتر البطاقة والأرباح', Icons.credit_card_outlined);
     const reports = _TabDef('التقارير المالية', Icons.analytics_outlined);
     const receipts = _TabDef('إيصال', Icons.qr_code_2_outlined);
@@ -59,18 +61,18 @@ class _AdminShellState extends State<AdminShell> {
     const audit = _TabDef('سجل المحذوفات', Icons.history_edu_outlined);
     switch (role) {
       case 'accounting':
-        return [pays, reports, receipts, orders, customers];
+        return [pays, sorting, reports, receipts, orders, customers];
       case 'shipping':
-        return [ship, ops, orders, alerts];
+        return [ship, ops, sorting, orders, alerts];
       case 'courier':
-        return [ship, orders];
+        return [sorting, ship, orders];
       case 'support':
-        return [support, ops, orders, alerts, receipts, customers];
+        return [support, sorting, ops, orders, alerts, receipts, customers];
       case 'marketer':
         // مسوّق الكتالوج: الاستوديو والطلبات فقط — بلا مدفوعات أو إعدادات أو فريق.
         return [catalog, orders];
       default:
-        return [dash, ops, cardLedger, orders, customers, catalog, pays, reports, receipts, withdrawals, reviews, support, alerts, ship, audit, settings];
+        return [dash, ops, sorting, cardLedger, orders, customers, catalog, pays, reports, receipts, withdrawals, reviews, support, alerts, ship, audit, settings];
     }
   }
 
@@ -98,6 +100,7 @@ class _AdminShellState extends State<AdminShell> {
         'الطلبات' => const OrdersTab(),
         'المدفوعات' => const PaymentsTab(),
         'غرفة المشتريات' => const PurchasingOpsTab(),
+        'الفرز والتوصيل' => const SortingFulfillmentTab(),
         'دفتر البطاقة والأرباح' => const ManagerFinanceTab(),
         'التقارير المالية' => const FinancialReportsTab(),
         'إيصال' => const ReceiptsTab(),
