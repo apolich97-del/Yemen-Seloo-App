@@ -178,11 +178,9 @@ class OrderService extends GetxService {
             'productUrl': l.goodsId.trim().isNotEmpty ? 'https://m.shein.com/ar/pdsearch/${l.goodsId.trim()}/' : '',
             'nonRefundable': l.isNonRefundable,
             'nonRefundableReason': l.effectiveNonRefundableReason,
-            'isFlashOrExcluded': l.options['flashOrExcluded'] == '1' ||
-                l.options['flashOrExcluded'] == 'true',
-            'isPreorder': l.options['isPreorder'] == '1' ||
-                l.options['isPreorder'] == 'true',
-            'sellerType': l.options['sellerType'] ?? '',
+            'isFlashOrExcluded': l.isFlashOrExcluded,
+            'isPreorder': l.isPreorder,
+            'sellerType': l.sellerType,
           }).toList(),
       'shippingMode': shipping['mode'] ?? 'home',
       'shippingGovernorate': shipping['governorate'] ?? '',

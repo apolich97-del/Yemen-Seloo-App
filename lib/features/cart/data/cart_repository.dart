@@ -21,6 +21,9 @@ class CartLine {
     this.sku = '',
     this.nonRefundable = false,
     this.nonRefundableReason = '',
+    this.isFlashOrExcluded = false,
+    this.isPreorder = false,
+    this.sellerType = '',
   });
 
   final String goodsId;
@@ -34,6 +37,9 @@ class CartLine {
   final double unitPriceSar;
   final bool nonRefundable;
   final String nonRefundableReason;
+  final bool isFlashOrExcluded;
+  final bool isPreorder;
+  final String sellerType;
 
   bool get isNonRefundable =>
       nonRefundable || SelooRefundPolicy.detectNonRefundable(titleAr);
@@ -118,6 +124,11 @@ class CartRepository {
       final String key = variantKey(goodsId, color, size);
       final bool nr = item.isNonRefundable;
       final String nrReason = item.effectiveNonRefundableReason;
+      final bool isFlash = item.options['flashOrExcluded'] == '1' ||
+          item.options['flashOrExcluded'] == 'true';
+      final bool isPre = item.options['isPreorder'] == '1' ||
+          item.options['isPreorder'] == 'true';
+      final String sType = (item.options['sellerType'] ?? '').trim();
 
       final _Acc? existing = merged[key];
       if (existing == null) {
@@ -133,6 +144,9 @@ class CartRepository {
           unitPriceSar: price,
           nonRefundable: nr,
           nonRefundableReason: nrReason,
+          isFlashOrExcluded: isFlash,
+          isPreorder: isPre,
+          sellerType: sType,
         );
         continue;
       }
@@ -143,6 +157,9 @@ class CartRepository {
       if (existing.imageUrl.isEmpty) existing.imageUrl = item.imageUrl.trim();
       if (existing.sku.isEmpty && item.sku.trim().isNotEmpty) existing.sku = item.sku.trim();
       if (nr) existing.nonRefundable = true;
+      if (isFlash) existing.isFlashOrExcluded = true;
+      if (isPre) existing.isPreorder = true;
+      if (existing.sellerType.isEmpty && sType.isNotEmpty) existing.sellerType = sType;
       if (existing.nonRefundableReason.isEmpty && nrReason.isNotEmpty) {
         existing.nonRefundableReason = nrReason;
       }
@@ -163,6 +180,9 @@ class CartRepository {
             unitPriceSar: a.unitPriceSar,
             nonRefundable: a.nonRefundable,
             nonRefundableReason: a.nonRefundableReason,
+            isFlashOrExcluded: a.isFlashOrExcluded,
+            isPreorder: a.isPreorder,
+            sellerType: a.sellerType,
           ),
         )
         .toList(growable: false);
@@ -251,6 +271,9 @@ class _Acc {
     required this.unitPriceSar,
     this.nonRefundable = false,
     this.nonRefundableReason = '',
+    this.isFlashOrExcluded = false,
+    this.isPreorder = false,
+    this.sellerType = '',
   });
 
   final String goodsId;
@@ -264,4 +287,7 @@ class _Acc {
   double unitPriceSar;
   bool nonRefundable;
   String nonRefundableReason;
+  bool isFlashOrExcluded;
+  bool isPreorder;
+  String sellerType;
 }

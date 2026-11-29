@@ -42,12 +42,16 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
   void initState() {
     super.initState();
     _syncNavSubTab();
-    _navWorker = ever<int>(AdminNav.navNonce, (_) => _syncNavSubTab());
+    if (Get.isRegistered<AdminNav>()) {
+      _navWorker = ever<int>(Get.find<AdminNav>().navNonce, (_) => _syncNavSubTab());
+    }
   }
 
   void _syncNavSubTab() {
-    if (AdminNav.current.value != 'الفرز والتوصيل') return;
-    final sub = AdminNav.subTab.value;
+    if (!Get.isRegistered<AdminNav>()) return;
+    final nav = Get.find<AdminNav>();
+    if (nav.label.value != 'الفرز والتوصيل') return;
+    final sub = nav.subTab.value;
     if (sub >= 0 && sub < _tabs.length && _tabs.index != sub) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _tabs.index != sub) _tabs.animateTo(sub);
@@ -104,7 +108,7 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
               child: InteractiveViewer(
                 minScale: 0.7,
                 maxScale: 5.0,
-                child: SelooCachedImage(imageUrl: url, fit: BoxFit.contain),
+                child: SelooCachedImage(url: url, fit: BoxFit.contain),
               ),
             ),
           ],
@@ -697,7 +701,7 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
                           await widget.ops.revertShipmentStage(
                             shipment: s,
                             targetStage: 'tracking',
-                            targetMilestone: ShippingMilestone.inTransitSaudi,
+                            targetMilestone: ShippingMilestone.uaeTransit,
                             reason: reason,
                           );
                           Get.snackbar('تم الإرجاع ✓', 'أُعيدت الشحنة إلى مرحلة المتابعة');
@@ -1885,7 +1889,7 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                           child: SizedBox(
                             width: 48,
                             height: 48,
-                            child: SelooCachedImage(imageUrl: m.missingPhotoUrl),
+                            child: SelooCachedImage(url: m.missingPhotoUrl),
                           ),
                         ),
                       ),
@@ -2629,7 +2633,7 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                             child: SizedBox(
                               width: 56,
                               height: 56,
-                              child: SelooCachedImage(imageUrl: c.receiptImageUrl),
+                              child: SelooCachedImage(url: c.receiptImageUrl),
                             ),
                           ),
                         ),
@@ -2649,7 +2653,7 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                               border: Border.all(color: T.border),
                             ),
                             child: SelooCachedImage(
-                                imageUrl: c.signatureUrl, fit: BoxFit.contain),
+                                url: c.signatureUrl, fit: BoxFit.contain),
                           ),
                         ),
                     ],

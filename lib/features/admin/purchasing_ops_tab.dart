@@ -2530,9 +2530,9 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: AppColors.warning.withOpacity(.14),
+                color: const Color(0xFFB26A00).withOpacity(.14),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.warning),
+                border: Border.all(color: const Color(0xFFB26A00)),
               ),
               child: Text(warnings.join('\n'),
                   style: const TextStyle(
