@@ -30,8 +30,8 @@ abstract final class SelooConfig {
 
   // -------- حدود المنطق --------
   static const int maxQuantityPerLine = 99; // ⭐ تم التعديل إلى 99
-  static const int maxLinesPerCart = 40;
-  static const int maxPayloadBytes = 20000;
+  static const int maxLinesPerCart = 120;
+  static const int maxPayloadBytes = 80000;
 
   // -------- مصدر المنتجات --------
   static const String sourceStoreShein = 'SHEIN';

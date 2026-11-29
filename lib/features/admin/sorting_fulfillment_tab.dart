@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/models/currency.dart';
@@ -840,7 +841,8 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
         if (o != null && link.itemIndex >= 0 && link.itemIndex < o.items.length) {
           ordItem = o.items[link.itemIndex];
         }
-        final sku = link.sku.isNotEmpty ? link.sku : (ordItem?.sku ?? '');
+        final rawSku = link.sku.isNotEmpty ? link.sku : (ordItem?.sku ?? '');
+        final sku = rawSku.contains('|') ? '' : rawSku.trim();
         final phone = o == null
             ? ''
             : (o.receiverPhone.isNotEmpty ? o.receiverPhone : o.address.phone);
@@ -884,19 +886,48 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
             o.receiverName.isNotEmpty ? o.receiverName : o.address.receiverName;
         final phone =
             o.receiverPhone.isNotEmpty ? o.receiverPhone : o.address.phone;
+        // بحث شحنة مرتبطة بالطلب لإثراء رقم طلب شي إن والتتبع في الكرت الاحتياطي
+        SheinShipment? orderShip;
+        for (final s in widget.shipments) {
+          if (s.linkedOrderIds.contains(o.id) ||
+              s.linkedItems.any((l) => l.orderId == o.id)) {
+            orderShip = s;
+            break;
+          }
+        }
         for (int i = 0; i < o.items.length; i++) {
           final it = o.items[i];
+          SheinShipment? itemShip = orderShip;
+          for (final s in widget.shipments) {
+            if (s.linkedItems.any((l) =>
+                l.orderId == o.id &&
+                (l.itemIndex == i ||
+                    (it.goodsId.isNotEmpty && l.goodsId == it.goodsId)))) {
+              itemShip = s;
+              break;
+            }
+          }
+          final cleanSku = it.sku.contains('|') ? '' : it.sku.trim();
           final cand = _SearchCandidate(
+            shipmentId: itemShip?.id ?? '',
+            sheinOrderNo: itemShip?.sheinOrderNo ?? '',
+            trackingNo: (itemShip?.trackingNo ?? '').isNotEmpty
+                ? itemShip!.trackingNo
+                : o.trackingNo,
+            accountCode: itemShip?.accountCode ?? '',
+            sorterName: itemShip?.assignedSorterName ?? '',
             orderId: o.id,
             orderNo: o.orderNo,
             customerName: cust,
             customerPhone: phone,
             userId: o.userId,
-            divisionLabel: '💢 طلب العميل',
+            divisionLabel: itemShip != null
+                ? itemShip.divisionType.labelAr
+                : '💢 طلب العميل',
             itemIndex: i,
             qty: it.qty,
-            unitPriceSar: it.unitPriceSar,
-            productCode: it.sku.isNotEmpty ? it.sku : it.goodsId,
+            unitPriceSar: it.unitPriceSar > 0.02 ? it.unitPriceSar : 0,
+            productCode: cleanSku.isNotEmpty ? cleanSku : it.goodsId,
             size: it.size,
             color: it.color,
             description: it.title,
@@ -932,6 +963,116 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
     return false;
   }
 
+  Future<void> _openBarcodeScannerSheet() async {
+    final controller = MobileScannerController(
+      detectionSpeed: DetectionSpeed.noDuplicates,
+    );
+    bool handled = false;
+    final scanned = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.black,
+      builder: (sctx) {
+        bool torchOn = false;
+        return StatefulBuilder(
+          builder: (ctx, setLocal) => SafeArea(
+            child: SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.72,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            '📷 وجّه الكاميرا نحو باركود القطعة أو ملصق SKU',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'تشغيل/إطفاء الفلاش',
+                          icon: Icon(
+                            torchOn ? Icons.flash_on : Icons.flash_off,
+                            color: Colors.amber,
+                          ),
+                          onPressed: () {
+                            controller.toggleTorch();
+                            setLocal(() => torchOn = !torchOn);
+                          },
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, color: Colors.white),
+                          onPressed: () => Navigator.of(sctx).pop(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        MobileScanner(
+                          controller: controller,
+                          onDetect: (capture) {
+                            if (handled) return;
+                            final codes = capture.barcodes;
+                            for (final b in codes) {
+                              final raw = (b.rawValue ?? '').trim();
+                              if (raw.isNotEmpty) {
+                                handled = true;
+                                Navigator.of(sctx).pop(raw);
+                                return;
+                              }
+                            }
+                          },
+                        ),
+                        Container(
+                          width: 240,
+                          height: 130,
+                          decoration: BoxDecoration(
+                            border: Border.all(color: AppColors.accent, width: 2.5),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Text(
+                      'يدعم قراءة Barcode و QR Code (آخر 4 أرقام SKU أو كود شي إن أو رقم التتبع)',
+                      style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    await controller.dispose();
+    if (!mounted || scanned == null || scanned.trim().isEmpty) return;
+    final clean = ManagerOpsParser.extractSkuCode(scanned).isNotEmpty
+        ? ManagerOpsParser.extractSkuCode(scanned)
+        : scanned.trim();
+    _searchCtrl.text = clean;
+    setState(() {});
+    final matches = _buildCandidates(clean);
+    if (matches.length == 1) {
+      await _openSortingSheet(cand: matches.first);
+    } else if (matches.isEmpty) {
+      Get.snackbar('تم مسح الباركود: $clean', 'لم تُطابق أي قطعة تلقائياً — يمكنك الفرز اليدوي');
+    } else {
+      Get.snackbar('تم مسح الباركود: $clean', 'عُثر على ${matches.length} قطع مطابقة بالأسفل');
+    }
+  }
+
   Future<void> _openSortingSheet({
     _SearchCandidate? cand,
     SortingRecord? existing,
@@ -953,14 +1094,13 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
         text: existing?.divisionLabel ?? cand?.divisionLabel ?? '🅰️ قسم 1');
     final qtyCtrl = TextEditingController(
         text: '${existing?.qty ?? cand?.qty ?? 1}');
+    final initPrice = existing?.unitPriceSar ?? cand?.unitPriceSar ?? 0;
     final priceCtrl = TextEditingController(
-      text: (existing?.unitPriceSar ?? cand?.unitPriceSar ?? 0) > 0
-          ? (existing?.unitPriceSar ?? cand?.unitPriceSar ?? 0)
-              .toStringAsFixed(2)
-          : '',
+      text: initPrice > 0.02 ? initPrice.toStringAsFixed(2) : '',
     );
+    final rawInitCode = existing?.productCode ?? cand?.productCode ?? '';
     final codeCtrl = TextEditingController(
-        text: existing?.productCode ?? cand?.productCode ?? '');
+        text: rawInitCode.contains('|') ? '' : rawInitCode);
     final sizeCtrl = TextEditingController(
         text: existing?.size ?? cand?.size ?? '');
     final ageCtrl = TextEditingController(text: existing?.ageLabel ?? '');
@@ -1286,7 +1426,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
           const SizedBox(height: 12),
         ],
 
-        // ── شريط البحث السريع بالباركود (آخر 4 أرقام SKU)
+        // ── شريط البحث السريع بالباركود والكاميرا (آخر 4 أرقام SKU)
         Row(
           children: [
             Expanded(
@@ -1294,8 +1434,13 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                 controller: _searchCtrl,
                 onChanged: (_) => setState(() {}),
                 decoration: InputDecoration(
-                  prefixIcon: const Icon(Icons.qr_code_scanner, size: 20),
-                  hintText: 'ابحث بآخر 4 أرقام SKU (se/sk/sg...) أو العميل / الطلب...',
+                  prefixIcon: IconButton(
+                    tooltip: 'مسح باركود بالكاميرا',
+                    icon: const Icon(Icons.qr_code_scanner,
+                        size: 21, color: AppColors.primary),
+                    onPressed: _openBarcodeScannerSheet,
+                  ),
+                  hintText: 'ابحث أو امسح باركود SKU / التتبع / العميل...',
                   suffixIcon: _searchCtrl.text.isNotEmpty
                       ? IconButton(
                           icon: const Icon(Icons.clear, size: 18),
@@ -1308,7 +1453,13 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                 ),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
+            IconButton.filledTonal(
+              tooltip: 'كاميرا الباركود',
+              onPressed: _openBarcodeScannerSheet,
+              icon: const Icon(Icons.camera_alt_outlined, size: 20),
+            ),
+            const SizedBox(width: 6),
             ElevatedButton.icon(
               icon: const Icon(Icons.add, size: 18),
               label: const Text('فرز يدوي'),

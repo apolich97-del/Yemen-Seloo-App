@@ -580,8 +580,8 @@ export const registerImportedProducts = onCall(baseOpts, async (request) => {
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new HttpsError("invalid-argument", "لا توجد منتجات للتسجيل");
   }
-  if (raw.length > 60) {
-    throw new HttpsError("invalid-argument", "الحد الأعلى 60 منتجاً في الدفعة");
+  if (raw.length > 120) {
+    throw new HttpsError("invalid-argument", "الحد الأعلى 120 منتجاً في الدفعة");
   }
 
   const maxPrice = await loadMaxManualPriceSar();

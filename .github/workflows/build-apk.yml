@@ -114,6 +114,18 @@ jobs:
           sed -i 's|android:label="[^"]*"|android:label="يمن سيلو"|' "$F"
           grep "android:label" "$F"
 
+      - name: إضافة إذن الكاميرا (باركود الفرز)
+        run: |
+          python3 << 'PYEOF'
+          from pathlib import Path
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          if 'android.permission.CAMERA' not in s:
+              s = s.replace('<application', '    <uses-permission android:name="android.permission.CAMERA"/>\n    <application', 1)
+              p.write_text(s)
+              print('✓ CAMERA permission added')
+          PYEOF
+
       - name: استقبال روابط ومشاركات شي إن (intent-filter)
         run: |
           python3 << 'PYEOF'

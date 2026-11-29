@@ -1147,7 +1147,7 @@
           return fromPairs;
         })();
         var qm = win.match(/"(?:goods_num|goodsNum|cart_num|cartNum|num|quantity|qty)"\s*:\s*"?(\d{1,2})"?/);
-        var qty = qm ? Math.min(50, Math.max(1, parseInt(qm[1], 10))) : 1;
+        var qty = qm ? Math.min(99, Math.max(1, parseInt(qm[1], 10))) : 1;
         seen[id] = true;
         out.push({
           goodsId: id,
@@ -1176,8 +1176,9 @@
   function scrapeCartCards() {
     var out = [];
     var seen = {};
-    var marks = qa('[class*="delete"],[class*="Delete"],[class*="remove"],[class*="trash"],[aria-label*="حذف"],[aria-label*="delete"],[class*="checkbox"],[class*="j-checkbox"]');
-    for (var m = 0; m < marks.length && out.length < 60; m++) {
+    var isSharedPage = /cart\/share|group_?[Ii]d=/i.test(window.location.href) || (txt(document.body).indexOf('التي تمت مشاركتها') !== -1);
+    var marks = qa('[class*="delete"],[class*="Delete"],[class*="remove"],[class*="trash"],[aria-label*="حذف"],[aria-label*="delete"],[class*="checkbox"],[class*="j-checkbox"]' + (isSharedPage ? ',[class*="cart"],[class*="bag"],[class*="goods"],[data-goods-id]' : ''));
+    for (var m = 0; m < marks.length && out.length < 150; m++) {
       var card = marks[m];
       for (var up = 0; up < 6 && card && card.parentNode; up++) {
         var t = txt(card);
@@ -1260,12 +1261,13 @@
 
       // السعر: نفضّل عنصر السعر ثم أي رقم بجانب رمز عملة
       // علامة أن البطاقة سطر سلة فعلي وليست منتجاً مقترحاً
+      var isSharedDom = /cart\/share|group_?[Ii]d=/i.test(window.location.href) || (txt(document.body).indexOf('التي تمت مشاركتها') !== -1);
       var cartMark = card.querySelector(
         '[class*="delete"],[class*="Delete"],[class*="remove"],[class*="Remove"],' +
         '[class*="trash"],[class*="checkbox"],[class*="check-box"],[class*="stepper"],' +
         '[class*="quantity"],[class*="counter"],[aria-label*="حذف"],[aria-label*="delete"]'
       );
-      if (!cartMark) continue;
+      if (!cartMark && !isSharedDom) continue;
 
       var price = null;
       var pEl = card.querySelector('[class*="price"], [class*="Price"]');
@@ -1331,7 +1333,7 @@
         body: JSON.stringify({ groupId: gid, localCountry: 'SA', userLocalSizeCountry: '' })
       }).then(function (r) { return r.json(); }).then(function (data) {
         var info = data && data.info;
-        var list = info && info.normalProducts;
+        var list = (info && (info.normalProducts || info.goodsList || info.productList || info.shareGoods || info.groupGoods || info.cartList || (info.shareInfo && info.shareInfo.normalProducts))) || [];
         if (!list || !list.length) return attempt();
         return list.map(mapProduct).filter(Boolean);
       }).catch(function () { return attempt(); });
@@ -1374,7 +1376,7 @@
     for (var i = 0; i < ks.length; i++) {
       if (node[ks[i]] !== undefined) {
         var n = numOf(node[ks[i]]);
-        if (n >= 1) return Math.min(50, Math.max(1, Math.round(n)));
+        if (n >= 1) return Math.min(99, Math.max(1, Math.round(n)));
       }
     }
     return 1;
@@ -1413,7 +1415,7 @@
     var m = String(t).match(/[-−]\s*(\d{1,2})\s*\+/);
     if (m) {
       var n = parseInt(m[1], 10);
-      if (n >= 1) return Math.min(50, n);
+      if (n >= 1) return Math.min(99, n);
     }
     return 1;
   }
@@ -1432,7 +1434,7 @@
   // مفاتيح أقسام ليست سلة: منتجات مقترحة أو مشابهة أو شوهدت حديثاً
   var NOT_CART = /recommend|similar|guess|like|interest|history|browse|recent|suggest|ranking|feed|discover/i;
   // مفاتيح السلة الفعلية
-  var IS_CART = /cart|goodslist|goods_list|productlist|product_list|normalproducts|normal_products|sku|orderitem/i;
+  var IS_CART = /cart|shareinfo|share_info|sharegoods|share_goods|groupgoods|group_goods|cartshare|cart_share|goodslist|goods_list|productlist|product_list|normalproducts|normal_products|sku|orderitem/i;
 
   function scrapeCapturedJson() {
     var out = [];
@@ -1440,7 +1442,7 @@
     var store = window.__selooApi || [];
 
     function walk(node, depth, path) {
-      if (!node || depth > 14 || out.length > 120) return;
+      if (!node || depth > 14 || out.length > 200) return;
       var pth = path || '';
       if (Array.isArray(node)) {
         for (var i = 0; i < node.length; i++) walk(node[i], depth + 1, pth);
@@ -1521,7 +1523,7 @@
     return Promise.all(tasks).then(function (texts) {
       var keep = texts.filter(function (t) { return !!t; });
       if (keep.length) {
-        window.__selooApi = (window.__selooApi || []).concat(keep).slice(-10);
+        window.__selooApi = (window.__selooApi || []).concat(keep).slice(-24);
       }
       return keep;
     });
@@ -1570,21 +1572,21 @@
       return Promise.resolve(merged);
     }
 
-    // 4) إعادة طلب واجهات السلة من الشبكة ثم إعادة القراءة
-    return refetchCartApis().then(function (kept) {
-      if (!kept.length) return [];
-      var again = scrapeCapturedJson();
-      if (again.length) {
-        cache.products = again;
+    // 4) للسلة المشتركة أو إذا فشلت استجابات الشبكة: نجلب السلة عبر POST مباشرة ثم refetch
+    return fetchPageCart().then(function (sharedList) {
+      if (sharedList && sharedList.length) {
+        cache.products = sharedList;
         cache.url = window.location.href;
+        return sharedList;
       }
-      return again;
-    }).then(function (list) {
-      if (list && list.length) return list;
-      return fetchPageCart().then(function (fallback) {
-        cache.products = fallback;
-        cache.url = window.location.href;
-        return fallback;
+      return refetchCartApis().then(function (kept) {
+        if (!kept.length) return [];
+        var again = scrapeCapturedJson();
+        if (again.length) {
+          cache.products = again;
+          cache.url = window.location.href;
+        }
+        return again;
       });
     });
 
@@ -1674,25 +1676,36 @@
       }
 
       var total = products.length;
-      var added = 0;
-      var failed = 0;
-
-      function step(i) {
-        if (i >= total) {
+      updateBulkLabel('جارٍ إضافة ' + total + ' منتج دفعة واحدة...');
+      callBridge('addBatchToCart', { items: products }).then(function (batchRes) {
+        if (batchRes && (batchRes.status === 'ok' || batchRes.status === 'success')) {
           importing = false;
           updateBulkLabel(null);
-          toast('✓ اكتمل: أُضيف ' + added + ' من ' + total + ' منتج إلى سلة يمن سيلو'
-            + (failed ? ' — تعذر ' + failed : ''));
+          var addedCnt = batchRes.added || total;
+          var failCnt = batchRes.failed || 0;
+          toast('✓ اكتمل: أُضيف ' + addedCnt + ' من ' + total + ' منتج إلى سلة يمن سيلو'
+            + (failCnt ? ' — تعذر ' + failCnt : ''));
           return;
         }
-        updateBulkLabel('جارٍ الإضافة ' + (i + 1) + '/' + total);
-        callBridge('addToCart', products[i]).then(function (r) {
-          var st = r && r.status ? r.status : 'ok';
-          if (st === 'ok' || st === 'success') { added++; } else { failed++; }
-          setTimeout(function () { step(i + 1); }, 250);
-        });
-      }
-      step(0);
+        var added = 0;
+        var failed = 0;
+        function step(i) {
+          if (i >= total) {
+            importing = false;
+            updateBulkLabel(null);
+            toast('✓ اكتمل: أُضيف ' + added + ' من ' + total + ' منتج إلى سلة يمن سيلو'
+              + (failed ? ' — تعذر ' + failed : ''));
+            return;
+          }
+          updateBulkLabel('جارٍ الإضافة ' + (i + 1) + '/' + total);
+          callBridge('addToCart', products[i]).then(function (r) {
+            var st = r && r.status ? r.status : 'ok';
+            if (st === 'ok' || st === 'success') { added++; } else { failed++; }
+            setTimeout(function () { step(i + 1); }, 60);
+          });
+        }
+        step(0);
+      });
     }).catch(function () {
       importing = false;
       updateBulkLabel(null);

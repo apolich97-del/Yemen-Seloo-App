@@ -118,6 +118,7 @@ class SelooCartService {
             sourcePrice: draft.sourcePrice > 0 ? draft.sourcePrice : oldItem.sourcePrice,
             options: draft.options.isNotEmpty ? draft.options : oldItem.options,
             imageUrl: oldItem.imageUrl.trim().isEmpty ? _cleanImage(draft.imageUrl) : oldItem.imageUrl,
+            sku: oldItem.sku.trim().isEmpty && draft.sku.trim().isNotEmpty ? draft.sku.trim() : oldItem.sku,
           );
         } else {
           final CartItem newItem = CartItem(
@@ -148,6 +149,81 @@ class SelooCartService {
       return const BridgeResult(status: 'ok', message: 'تمت الإضافة بنجاح');
     } catch (e) {
       return BridgeResult.failure('error', 'حدث خطأ أثناء الإضافة: $e');
+    }
+  }
+
+
+  Future<BridgeResult> addBatchToCart(List<SheinDraft> drafts) async {
+    if (drafts.isEmpty) {
+      return BridgeResult.failure('empty', 'لا توجد منتجات للإضافة');
+    }
+    try {
+      final List<CartItem> currentItems = loadItems();
+      int addedOrMerged = 0;
+
+      for (final SheinDraft draft in drafts) {
+        final int existingIndex = currentItems.indexWhere(
+          (CartItem item) =>
+              item.goodsId == draft.goodsId &&
+              item.color.trim() == draft.color.trim() &&
+              item.size.trim() == draft.size.trim(),
+        );
+
+        if (existingIndex != -1) {
+          final CartItem oldItem = currentItems[existingIndex];
+          int newQuantity = oldItem.quantity + draft.quantity;
+          if (newQuantity > SelooConfig.maxQuantityPerLine) {
+            newQuantity = SelooConfig.maxQuantityPerLine;
+          }
+          currentItems[existingIndex] = oldItem.copyWith(
+            quantity: newQuantity,
+            sourcePrice: draft.sourcePrice > 0 ? draft.sourcePrice : oldItem.sourcePrice,
+            options: draft.options.isNotEmpty ? draft.options : oldItem.options,
+            imageUrl: oldItem.imageUrl.trim().isEmpty ? _cleanImage(draft.imageUrl) : oldItem.imageUrl,
+            sku: oldItem.sku.trim().isEmpty && draft.sku.trim().isNotEmpty ? draft.sku.trim() : oldItem.sku,
+          );
+          addedOrMerged++;
+        } else {
+          if (currentItems.length >= SelooConfig.maxLinesPerCart) {
+            continue;
+          }
+          final CartItem newItem = CartItem(
+            lineId: '${_generateLineId()}_$addedOrMerged',
+            goodsId: draft.goodsId,
+            title: draft.title,
+            imageUrl: _cleanImage(draft.imageUrl),
+            sourceUrl: draft.productUrl,
+            sourcePrice: draft.sourcePrice,
+            sourceCurrency: draft.sourceCurrency,
+            exchangeRate: _liveSettings().rateNorth,
+            nonRefundable: SelooRefundPolicy.detectNonRefundable(draft.title),
+            nonRefundableReason: SelooRefundPolicy.reasonFor(draft.title),
+            quantity: draft.quantity,
+            color: draft.color,
+            size: draft.size,
+            options: draft.options,
+            sourceStore: draft.sourceStore,
+            deliveryLocal: 0.0,
+            sku: draft.sku,
+            variantId: draft.variantId,
+          );
+          currentItems.add(newItem);
+          addedOrMerged++;
+        }
+      }
+
+      if (addedOrMerged == 0) {
+        return BridgeResult.failure('limit', 'تم بلوغ الحد الأقصى للسطور في السلة.');
+      }
+
+      await _saveItems(currentItems);
+      return BridgeResult(
+        status: 'ok',
+        message: 'تمت إضافة $addedOrMerged منتجاً بنجاح',
+        cartCount: currentItems.length,
+      );
+    } catch (e) {
+      return BridgeResult.failure('error', 'حدث خطأ أثناء الإضافة المجمعة: $e');
     }
   }
 

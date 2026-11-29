@@ -158,6 +158,7 @@ class OrderService extends GetxService {
       'customerEmail': _email,
       'customerName': address.receiverName,
       'customerPhone': address.phone,
+      'customerPhoneNormalized': normalizeYemenPhone(address.phone),
       'currency': currency.key,
       'exchangeRate': e.rate,
       'usdRateNorth': Get.isRegistered<SettingsService>() ? Get.find<SettingsService>().usdRateNorth : 533.0,
@@ -168,7 +169,8 @@ class OrderService extends GetxService {
       'deliverySigned': false,
       'items': lines.map((l) => {
             'goodsId': l.goodsId,
-            'sku': l.sku.trim().isNotEmpty ? l.sku.trim() : l.variantKey,
+            'sku': l.sku.trim(),
+            'variantKey': l.variantKey,
             'title': l.titleAr,
             'imageUrl': l.imageUrl,
             'color': l.color,
@@ -238,6 +240,7 @@ class OrderService extends GetxService {
         if (address.district.trim().isNotEmpty) 'district': address.district.trim(),
         if (address.line.trim().isNotEmpty) 'addressLine': address.line.trim(),
         if (address.phone.trim().isNotEmpty) 'phone': address.phone.trim(),
+        if (normalizeYemenPhone(address.phone).isNotEmpty) 'phoneNormalized': normalizeYemenPhone(address.phone),
         'lastOrderAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
@@ -256,6 +259,187 @@ class OrderService extends GetxService {
     return SubmittedOrderRef(ref.id, orderNo);
   }
 
+
+
+  /// توحيد رقم الجوال اليمني/الدولي للمطابقة بين الطلبات الخارجية وحساب العميل لاحقاً.
+  static String normalizeYemenPhone(String raw) {
+    var d = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    if (d.startsWith('00967')) d = d.substring(5);
+    if (d.startsWith('967') && d.length >= 12) d = d.substring(3);
+    if (d.startsWith('0') && d.length >= 10 && d.substring(1).startsWith('7')) {
+      d = d.substring(1);
+    }
+    return d;
+  }
+
+  /// إنشاء طلب خارجي بواسطة خدمة العملاء أو الإدارة لعميل غير مسجل بعد في التطبيق.
+  Future<SubmittedOrderRef> submitExternalOrder({
+    required String customerName,
+    required String customerPhone,
+    required String city,
+    String district = '',
+    String addressLine = '',
+    required AppCurrency currency,
+    required List<OrderItem> items,
+    String paymentStatus = 'unpaid', // unpaid | verifying | processing
+    String paymentRefNo = '',
+    String paymentSenderName = '',
+    double? paymentAmountLocal,
+    String paymentProofUrl = '',
+    String externalSource = 'whatsapp',
+    String shippingMode = 'governorate',
+    String shippingGovernorate = '',
+    String shippingOffice = '',
+    String couponCode = '',
+    double discountSar = 0,
+    String note = '',
+  }) async {
+    if (items.isEmpty) throw 'أضف قطعة واحدة على الأقل للطلب الخارجي';
+    final staffUid = _uid;
+    final staffName = _email.isNotEmpty ? _email : 'خدمة العملاء';
+    final normPhone = normalizeYemenPhone(customerPhone);
+    if (normPhone.length < 9) throw 'أدخل رقم جوال صحيح للعميل (9 أرقام على الأقل)';
+
+    final settingsSvc = Get.isRegistered<SettingsService>() ? Get.find<SettingsService>() : null;
+    final settings = settingsSvc?.settings.value ?? const AppSettings();
+    final rate = settings.rateFor(currency.key);
+    final subtotalSar = items.fold<double>(0, (s, i) => s + i.lineTotalSar);
+    final pieces = items.fold<int>(0, (s, i) => s + i.qty);
+    final shippingFeeSar = subtotalSar >= settings.freeShippingThresholdSar
+        ? 0.0
+        : pieces * settings.shippingPerPieceSar;
+    final serviceFeeSar = settings.serviceFeeSar;
+    final totalSar = max(0.0, subtotalSar + shippingFeeSar + serviceFeeSar - discountSar);
+    final totalLocal = roundMoney(totalSar * rate, currency);
+
+    final ref = _db.collection('orders').doc();
+    final orderNo = await _nextOrderNo(staffUid);
+    final addr = Address(
+      id: 'ext_${DateTime.now().millisecondsSinceEpoch}',
+      label: 'عنوان خارجي',
+      city: city.trim().isNotEmpty ? city.trim() : (shippingGovernorate.trim().isNotEmpty ? shippingGovernorate.trim() : 'تعز'),
+      district: district.trim(),
+      line: addressLine.trim().isNotEmpty ? addressLine.trim() : 'تسجيل بواسطة خدمة العملاء',
+      phone: customerPhone.trim(),
+      receiverName: customerName.trim(),
+    );
+
+    final paidAmount = paymentStatus == 'processing'
+        ? (paymentAmountLocal ?? totalLocal)
+        : (paymentStatus == 'verifying' ? (paymentAmountLocal ?? totalLocal) : 0.0);
+    final remainingLocal = paymentStatus == 'processing' ? max(0.0, totalLocal - paidAmount) : totalLocal;
+
+    final Map<String, dynamic>? paymentMap = (paymentStatus == 'verifying' || paymentStatus == 'processing')
+        ? {
+            'accountTitleAr': 'طلب خارجي (خدمة العملاء)',
+            'amount': paidAmount,
+            'senderName': paymentSenderName.trim().isNotEmpty ? paymentSenderName.trim() : customerName.trim(),
+            'refNo': paymentRefNo.trim(),
+            'note': note.trim(),
+            'proofUrl': paymentProofUrl.trim(),
+            'submittedAt': Timestamp.now(),
+            if (paymentStatus == 'processing') 'confirmedAt': Timestamp.now(),
+            if (paymentStatus == 'processing') 'confirmedByName': staffName,
+          }
+        : null;
+
+    await ref.set({
+      'orderNo': orderNo,
+      'userId': 'external_$normPhone',
+      'isExternalOrder': true,
+      'externalSource': externalSource,
+      'createdByStaffUid': staffUid,
+      'createdByStaffName': staffName,
+      'customerEmail': '',
+      'customerName': customerName.trim(),
+      'customerPhone': customerPhone.trim(),
+      'customerPhoneNormalized': normPhone,
+      'currency': currency.key,
+      'exchangeRate': rate,
+      'usdRateNorth': settings.usdRateNorth,
+      'usdRateSouth': settings.usdRateSouth,
+      'sarPerUsd': settings.sarPerUsd,
+      'shippingStage': 'preparing',
+      'deliveryPin': (1000 + Random.secure().nextInt(9000)).toString(),
+      'deliverySigned': false,
+      'items': items.map((it) => it.toMap()).toList(),
+      'shippingMode': shippingMode,
+      'shippingGovernorate': shippingGovernorate.trim().isNotEmpty ? shippingGovernorate.trim() : addr.city,
+      'shippingOffice': shippingOffice.trim(),
+      'shippingOfficeChoice': 'seloo',
+      'receiverName': customerName.trim(),
+      'receiverPhone': customerPhone.trim(),
+      'transportFeeLocal': 0,
+      'transportFeeCollect': 'office',
+      'deliveryMinDays': 15,
+      'deliveryMaxDays': 20,
+      'subtotalSar': subtotalSar,
+      'shippingFeeSar': shippingFeeSar,
+      'serviceFeeSar': serviceFeeSar,
+      'deliveryFeeSar': 0.0,
+      'discountSar': discountSar,
+      'totalSar': totalSar,
+      'totalLocal': totalLocal,
+      'paymentPlan': 'full',
+      'upfrontDueLocal': totalLocal,
+      'paidTotalLocal': paymentStatus == 'processing' ? paidAmount : 0.0,
+      'remainingLocal': remainingLocal,
+      'couponCode': couponCode.trim().toUpperCase(),
+      'address': addr.toMap(),
+      'status': paymentStatus,
+      'payment': paymentMap,
+      'supportNotes': note.trim(),
+      'timeline': [
+        {
+          'status': paymentStatus,
+          'at': Timestamp.now(),
+          'byName': staffName,
+          'note': 'طلب خارجي مسجل بواسطة خدمة العملاء ($externalSource)',
+        }
+      ],
+      'revision': 1,
+      'editingLocked': paymentStatus == 'processing',
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+
+    await AuditService.log(
+      action: 'create_external_order',
+      orderId: ref.id,
+      orderNo: orderNo,
+      note: 'طلب خارجي للعميل ${customerName.trim()} ($normPhone)',
+    );
+    return SubmittedOrderRef(ref.id, orderNo);
+  }
+
+  /// ربط أي طلبات خارجية مطابقة لرقم جوال العميل المسجل تلقائياً بحسابه.
+  Future<int> claimExternalOrdersForPhone(String rawPhone) async {
+    final u = _auth.currentUser;
+    if (u == null) return 0;
+    final norm = normalizeYemenPhone(rawPhone);
+    if (norm.length < 9) return 0;
+    int claimed = 0;
+    try {
+      final snap = await _db
+          .collection('orders')
+          .where('isExternalOrder', isEqualTo: true)
+          .where('customerPhoneNormalized', isEqualTo: norm)
+          .limit(30)
+          .get();
+      for (final d in snap.docs) {
+        final uidVal = (d.data()['userId'] ?? '').toString();
+        if (!uidVal.startsWith('external_')) continue;
+        await d.reference.update({
+          'userId': u.uid,
+          'customerEmail': (u.email ?? '').trim().toLowerCase(),
+          'claimedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        claimed++;
+      }
+    } catch (_) {}
+    return claimed;
+  }
 
   /// يسجّل إرسال استمارة الطلب إلى واتساب بانتظار اعتماد الإدارة.
   Future<void> recordWhatsAppSent(String orderId, String targetLabel) async {

@@ -8,6 +8,7 @@ import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
 import 'order_preview_sheet.dart';
 import '../orders/order_detail_screen.dart';
+import '../shein/data/shein_share_api.dart';
 import 'admin_shell.dart';
 import 'role_guard.dart';
 
@@ -66,12 +67,32 @@ class _OrdersTabState extends State<OrdersTab> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: TextField(
-              decoration: const InputDecoration(
-                hintText: 'ابحث برقم الطلب أو الهاتف',
-                prefixIcon: Icon(Icons.search, size: 18),
-              ),
-              onChanged: (v) => setState(() => _query = v.trim()),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    decoration: const InputDecoration(
+                      hintText: 'ابحث برقم الطلب أو الهاتف',
+                      prefixIcon: Icon(Icons.search, size: 18),
+                    ),
+                    onChanged: (v) => setState(() => _query = v.trim()),
+                  ),
+                ),
+                if (Get.find<AuthService>().isManager ||
+                    Get.find<AuthService>()
+                        .hasAnyRole(const ['support', 'accounting'])) ...[
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    onPressed: _openCreateExternalOrderSheet,
+                    icon: const Icon(Icons.person_add_alt_1_outlined, size: 17),
+                    label: const Text('طلب خارجي',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           SizedBox(
@@ -228,6 +249,22 @@ class _OrdersTabState extends State<OrdersTab> {
                       ),
                       child: Text('+24س',
                           style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: T.warning)),
+                    ),
+                  ],
+                  if (o.isExternalOrder) ...[
+                    const SizedBox(width: 5),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withOpacity(.14),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: AppColors.primary.withOpacity(.35)),
+                      ),
+                      child: const Text('🎧 خارجي',
+                          style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.primary)),
                     ),
                   ],
                   if (o.isDeferred) ...[
@@ -710,4 +747,477 @@ extension _StaffOrderEditor on _OrdersTabState {
       ),
     );
   }
+
+  Future<void> _openCreateExternalOrderSheet() async {
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final cityCtrl = TextEditingController(text: 'تعز');
+    final addrCtrl = TextEditingController();
+    final linkCtrl = TextEditingController();
+    final itemTitleCtrl = TextEditingController();
+    final itemSkuCtrl = TextEditingController();
+    final itemQtyCtrl = TextEditingController(text: '1');
+    final itemPriceCtrl = TextEditingController();
+    final itemSizeCtrl = TextEditingController();
+    final itemColorCtrl = TextEditingController();
+    final payRefCtrl = TextEditingController();
+    final paySenderCtrl = TextEditingController();
+    final payAmountCtrl = TextEditingController();
+    final noteCtrl = TextEditingController();
+
+    AppCurrency currency = AppCurrency.south;
+    String externalSource = 'whatsapp';
+    String shippingMode = 'governorate';
+    String paymentStatus = 'unpaid';
+    bool pullingCart = false;
+    bool saving = false;
+    String cartStatus = '';
+    final items = <OrderItem>[];
+
+    await Get.bottomSheet(
+      StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final totalSar = items.fold<double>(0, (s, it) => s + it.lineTotalSar);
+          final totalPcs = items.fold<int>(0, (s, it) => s + it.qty);
+          return Container(
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.92),
+            decoration: BoxDecoration(
+              color: T.surface,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            ),
+            padding: EdgeInsets.fromLTRB(
+                16, 12, 16, MediaQuery.of(ctx).viewInsets.bottom + 18),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          '🎧 تسجيل طلب خارجي (عميل بدون تطبيق)',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    'يُربط هذا الطلب تلقائياً بحساب العميل فور تسجيله بنفس رقم الجوال.',
+                    style: TextStyle(fontSize: 11.5, color: T.muted),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: nameCtrl,
+                          decoration: const InputDecoration(labelText: 'اسم العميل *', isDense: true),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: phoneCtrl,
+                          keyboardType: TextInputType.phone,
+                          decoration: const InputDecoration(labelText: 'رقم الجوال *', isDense: true),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: cityCtrl,
+                          decoration: const InputDecoration(labelText: 'المحافظة / المدينة', isDense: true),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: externalSource,
+                          decoration: const InputDecoration(labelText: 'مصدر الطلب', isDense: true),
+                          items: const [
+                            DropdownMenuItem(value: 'whatsapp', child: Text('واتساب')),
+                            DropdownMenuItem(value: 'phone', child: Text('اتصال هاتفي')),
+                            DropdownMenuItem(value: 'office', child: Text('مكتب / حضورياً')),
+                          ],
+                          onChanged: (v) => setLocal(() => externalSource = v ?? 'whatsapp'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: addrCtrl,
+                    decoration: const InputDecoration(labelText: 'العنوان / مكتب النقل (اختياري)', isDense: true),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<AppCurrency>(
+                          value: currency,
+                          decoration: const InputDecoration(labelText: 'العملة', isDense: true),
+                          items: AppCurrency.values
+                              .map((c) => DropdownMenuItem(value: c, child: Text(c.labelAr)))
+                              .toList(),
+                          onChanged: (v) => setLocal(() => currency = v ?? AppCurrency.south),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: shippingMode,
+                          decoration: const InputDecoration(labelText: 'طريقة التسليم', isDense: true),
+                          items: const [
+                            DropdownMenuItem(value: 'governorate', child: Text('شحن للمحافظات')),
+                            DropdownMenuItem(value: 'home', child: Text('توصيل للمنزل')),
+                            DropdownMenuItem(value: 'driver', child: Text('سائق خاص')),
+                          ],
+                          onChanged: (v) => setLocal(() => shippingMode = v ?? 'governorate'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withOpacity(.06),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.primary.withOpacity(.22)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Text('🛒 سحب تلقائي من رابط سلة شي إن (حتى 99 قطعة)',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900)),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: linkCtrl,
+                          maxLines: 2,
+                          decoration: const InputDecoration(
+                            hintText: 'الصق رابط سلة شي إن المشتركة هنا...',
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: pullingCart
+                                    ? null
+                                    : () async {
+                                        final raw = linkCtrl.text.trim();
+                                        if (raw.isEmpty) {
+                                          setLocal(() => cartStatus = 'الصق رابط السلة أولاً');
+                                          return;
+                                        }
+                                        setLocal(() {
+                                          pullingCart = true;
+                                          cartStatus = 'جارٍ سحب القطع من شي إن...';
+                                        });
+                                        try {
+                                          final pulled = await SheinShareApi().fetchSharedCart(raw);
+                                          int added = 0;
+                                          for (final m in pulled) {
+                                            if (items.length >= 120) break;
+                                            final qty = ((m['quantity'] as num?)?.toInt() ?? 1).clamp(1, 99);
+                                            final price = (m['sourcePrice'] as num?)?.toDouble() ?? 0.0;
+                                            final sku = '${m['sku'] ?? ''}'.trim();
+                                            items.add(OrderItem(
+                                              goodsId: '${m['goodsId'] ?? ''}',
+                                              sku: sku.contains('|') ? '' : sku,
+                                              title: '${m['title'] ?? 'منتج شي إن'}',
+                                              imageUrl: '${m['imageUrl'] ?? ''}',
+                                              qty: qty,
+                                              unitPriceSar: price,
+                                              size: '${m['size'] ?? ''}',
+                                              color: '${m['color'] ?? ''}',
+                                              productUrl: '${m['productUrl'] ?? ''}',
+                                              sellerType: 'shein',
+                                            ));
+                                            added++;
+                                          }
+                                          setLocal(() {
+                                            pullingCart = false;
+                                            cartStatus = added > 0
+                                                ? 'تم سحب $added صنف بنجاح ✓'
+                                                : 'لم يُعثر على قطع في الرابط';
+                                          });
+                                        } catch (e) {
+                                          setLocal(() {
+                                            pullingCart = false;
+                                            cartStatus = 'تعذر السحب: $e';
+                                          });
+                                        }
+                                      },
+                                icon: pullingCart
+                                    ? const SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                      )
+                                    : const Icon(Icons.cloud_download_outlined, size: 16),
+                                label: const Text('سحب القطع من الرابط', style: TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (cartStatus.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(cartStatus,
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: cartStatus.contains('✓') ? AppColors.success : T.muted)),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('➕ أو إضافة قطعة يدوياً',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                    children: [
+                      TextField(
+                        controller: itemTitleCtrl,
+                        decoration: const InputDecoration(labelText: 'اسم القطعة / الوصف', isDense: true),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: itemSkuCtrl,
+                              decoration: const InputDecoration(labelText: 'SKU / كود', isDense: true),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 72,
+                            child: TextField(
+                              controller: itemQtyCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(labelText: 'الكمية', isDense: true),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 96,
+                            child: TextField(
+                              controller: itemPriceCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(labelText: 'السعر ر.س', isDense: true),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: itemSizeCtrl,
+                              decoration: const InputDecoration(labelText: 'المقاس', isDense: true),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: TextField(
+                              controller: itemColorCtrl,
+                              decoration: const InputDecoration(labelText: 'اللون', isDense: true),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          ElevatedButton(
+                            onPressed: () {
+                              final t = itemTitleCtrl.text.trim();
+                              final p = double.tryParse(itemPriceCtrl.text.trim()) ?? 0;
+                              final q = (int.tryParse(itemQtyCtrl.text.trim()) ?? 1).clamp(1, 99);
+                              if (t.isEmpty || p <= 0) {
+                                Get.snackbar('بيانات ناقصة', 'أدخل اسم القطعة والسعر بالريال السعودي');
+                                return;
+                              }
+                              setLocal(() {
+                                items.add(OrderItem(
+                                  sku: itemSkuCtrl.text.trim(),
+                                  title: t,
+                                  imageUrl: '',
+                                  qty: q,
+                                  unitPriceSar: p,
+                                  size: itemSizeCtrl.text.trim(),
+                                  color: itemColorCtrl.text.trim(),
+                                  sellerType: 'external',
+                                ));
+                                itemTitleCtrl.clear();
+                                itemSkuCtrl.clear();
+                                itemPriceCtrl.clear();
+                                itemSizeCtrl.clear();
+                                itemColorCtrl.clear();
+                                itemQtyCtrl.text = '1';
+                              });
+                            },
+                            child: const Text('إضافة'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                  ),
+                  if (items.isNotEmpty) ...[
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: T.card,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: T.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'القطع المضافة: ${items.length} صنف ($totalPcs قطعة) — ${totalSar.toStringAsFixed(2)} ر.س',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900),
+                          ),
+                          const SizedBox(height: 6),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 160),
+                            child: ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: items.length,
+                              itemBuilder: (_, idx) {
+                                final it = items[idx];
+                                return ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(it.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                                  subtitle: Text(
+                                    '×${it.qty} · ${it.unitPriceSar.toStringAsFixed(2)} ر.س ${it.size.isNotEmpty ? "· ${it.size}" : ""}',
+                                    style: TextStyle(fontSize: 10.5, color: T.muted),
+                                  ),
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.delete_outline, size: 17, color: AppColors.danger),
+                                    onPressed: () => setLocal(() => items.removeAt(idx)),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  DropdownButtonFormField<String>(
+                    value: paymentStatus,
+                    decoration: const InputDecoration(labelText: 'حالة الدفع عند التسجيل', isDense: true),
+                    items: const [
+                      DropdownMenuItem(value: 'unpaid', child: Text('بانتظار الدفع')),
+                      DropdownMenuItem(value: 'verifying', child: Text('بانتظار التحقق من الحوالة')),
+                      DropdownMenuItem(value: 'processing', child: Text('مدفوع — اعتماد فوري للتجهيز')),
+                    ],
+                    onChanged: (v) => setLocal(() => paymentStatus = v ?? 'unpaid'),
+                  ),
+                  if (paymentStatus == 'verifying' || paymentStatus == 'processing') ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: paySenderCtrl,
+                            decoration: const InputDecoration(labelText: 'اسم المرسل', isDense: true),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: payRefCtrl,
+                            decoration: const InputDecoration(labelText: 'رقم المرجع / الحوالة', isDense: true),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: payAmountCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: 'المبلغ المدفوع (${currency.shortAr}) — اختياري',
+                        isDense: true,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: noteCtrl,
+                    decoration: const InputDecoration(labelText: 'ملاحظات خدمة العملاء', isDense: true),
+                  ),
+                  const SizedBox(height: 14),
+                  ElevatedButton.icon(
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            if (nameCtrl.text.trim().isEmpty || phoneCtrl.text.trim().length < 9) {
+                              Get.snackbar('تنبيه', 'أدخل اسم العميل ورقم الجوال (9 أرقام على الأقل)');
+                              return;
+                            }
+                            if (items.isEmpty) {
+                              Get.snackbar('تنبيه', 'اسحب قطعاً من رابط شي إن أو أضف قطعة يدوياً');
+                              return;
+                            }
+                            setLocal(() => saving = true);
+                            try {
+                              final ref = await _orders.submitExternalOrder(
+                                customerName: nameCtrl.text.trim(),
+                                customerPhone: phoneCtrl.text.trim(),
+                                city: cityCtrl.text.trim(),
+                                addressLine: addrCtrl.text.trim(),
+                                currency: currency,
+                                items: items,
+                                paymentStatus: paymentStatus,
+                                paymentSenderName: paySenderCtrl.text.trim(),
+                                paymentRefNo: payRefCtrl.text.trim(),
+                                paymentAmountLocal: double.tryParse(payAmountCtrl.text.trim()),
+                                externalSource: externalSource,
+                                shippingMode: shippingMode,
+                                shippingGovernorate: cityCtrl.text.trim(),
+                                note: noteCtrl.text.trim(),
+                              );
+                              if (ctx.mounted) Navigator.of(ctx).pop();
+                              Get.snackbar('تم الحفظ ✓', 'تم إنشاء الطلب الخارجي ${ref.orderNo}');
+                            } catch (e) {
+                              setLocal(() => saving = false);
+                              Get.snackbar('تعذر الحفظ', '$e');
+                            }
+                          },
+                    icon: saving
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.check_circle_outline),
+                    label: Text(saving ? 'جارٍ إنشاء الطلب...' : 'اعتماد وحفظ الطلب الخارجي'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+      isScrollControlled: true,
+    );
+  }
+
 }

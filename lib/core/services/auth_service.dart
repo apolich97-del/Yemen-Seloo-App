@@ -536,6 +536,18 @@ class AuthService extends GetxService {
           'roles': resolvedRoles,
         });
       } catch (_) {}
+      final normPhone = _normalizePhone(resolvedPhone);
+      if (normPhone.length >= 9) {
+        if ((d['phoneNormalized'] ?? '') != normPhone) {
+          try {
+            await _db.collection('users').doc(u.uid).set(
+              {'phoneNormalized': normPhone},
+              SetOptions(merge: true),
+            );
+          } catch (_) {}
+        }
+        unawaited(_claimExternalOrders(u.uid, resolvedPhone, profile.email ?? ''));
+      }
       if (Get.isRegistered<SavedAccountsService>()) {
         Get.find<SavedAccountsService>().record(
           uid: u.uid,
@@ -553,6 +565,39 @@ class AuthService extends GetxService {
   String _codeFor(String uid) =>
       'YS-C-${uid.substring(0, uid.length >= 4 ? 4 : uid.length).toUpperCase()}';
 
+  static String _normalizePhone(String raw) {
+    var d = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    if (d.startsWith('00967')) d = d.substring(5);
+    if (d.startsWith('967') && d.length >= 12) d = d.substring(3);
+    if (d.startsWith('0') && d.length >= 10 && d.substring(1).startsWith('7')) {
+      d = d.substring(1);
+    }
+    return d;
+  }
+
+  Future<void> _claimExternalOrders(String uid, String rawPhone, String email) async {
+    final norm = _normalizePhone(rawPhone);
+    if (norm.length < 9) return;
+    try {
+      final snap = await _db
+          .collection('orders')
+          .where('isExternalOrder', isEqualTo: true)
+          .where('customerPhoneNormalized', isEqualTo: norm)
+          .limit(20)
+          .get();
+      for (final doc in snap.docs) {
+        final currentOwner = (doc.data()['userId'] ?? '').toString();
+        if (!currentOwner.startsWith('external_')) continue;
+        await doc.reference.update({
+          'userId': uid,
+          'customerEmail': email.trim().toLowerCase(),
+          'claimedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    } catch (_) {}
+  }
+
   Future<void> saveProfile({
     required String firstName,
     required String lastName,
@@ -569,6 +614,8 @@ class AuthService extends GetxService {
       'firstName': firstName.trim(),
       'lastName': lastName.trim(),
       'phone': (phone ?? '').trim(),
+      if (_normalizePhone(phone ?? '').length >= 9)
+        'phoneNormalized': _normalizePhone(phone ?? ''),
       'customerCode': user.value?.customerCode.isNotEmpty == true
           ? user.value!.customerCode
           : _codeFor(u.uid),
@@ -614,6 +661,8 @@ class AuthService extends GetxService {
       'firstName': cleanFirst,
       'lastName': cleanLast,
       'phone': cleanPhone,
+      if (_normalizePhone(cleanPhone).length >= 9)
+        'phoneNormalized': _normalizePhone(cleanPhone),
       'city': cleanCity,
       'district': cleanDistrict,
       'addressLine': cleanLine,

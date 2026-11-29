@@ -87,6 +87,20 @@
           "order": "DESCENDING"
         }
       ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "isExternalOrder",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "customerPhoneNormalized",
+          "order": "ASCENDING"
+        }
+      ]
     }
   ],
   "fieldOverrides": [

@@ -96,7 +96,7 @@ class SheinDraft {
     final Object? rawQty = payload['quantity'];
     final int quantity =
         rawQty is num ? rawQty.toInt() : int.tryParse('$rawQty') ?? 1;
-    if (quantity < 1 || quantity > 50) {
+    if (quantity < 1 || quantity > 99) {
       throw const DraftValidationException('quantity', 'كمية خارج الحد المسموح');
     }
 

@@ -31,6 +31,7 @@ class SheinBridgeController {
 
         switch (envelope.action) {
           case 'addToCart': return await _handleAddToCart(envelope.payload);
+          case 'addBatchToCart': return await _handleAddBatchToCart(envelope.payload);
           case 'addToCatalog': return await _handleAddToCatalog(envelope.payload);
           case 'startClickCrawl': onStartClickCrawl?.call(envelope.payload['total'] ?? 0); return _reply('ok', 'بدأ الزحف');
           case 'crawlStepFailed': onCrawlStepFailed?.call(); return _reply('ok', 'تخطي');
@@ -76,6 +77,53 @@ class SheinBridgeController {
     } catch (e) {
       onCrawlStepFailed?.call();
       return _reply('error', 'تعذّرت الإضافة: $e');
+    }
+  }
+
+
+  Future<Map<String, dynamic>> _handleAddBatchToCart(Map<String, dynamic> payload) async {
+    final Object? rawItems = payload['items'];
+    if (rawItems is! List || rawItems.isEmpty) {
+      return _reply('invalid', 'قائمة المنتجات فارغة');
+    }
+    final List<SheinDraft> drafts = <SheinDraft>[];
+    final List<String> missingImgGoodsIds = <String>[];
+    int skipped = 0;
+
+    for (final Object? entry in rawItems) {
+      if (entry is! Map) {
+        skipped++;
+        continue;
+      }
+      final Map<String, dynamic> safePayload = Map<String, dynamic>.from(entry);
+      try {
+        final SheinDraft draft = SheinDraft.fromBridgePayload(safePayload);
+        drafts.add(draft);
+        if (draft.imageUrl.trim().isEmpty && RegExp(r'^\d+$').hasMatch(draft.goodsId)) {
+          missingImgGoodsIds.add(draft.goodsId);
+        }
+      } catch (_) {
+        skipped++;
+      }
+    }
+
+    if (drafts.isEmpty) {
+      return _reply('invalid', 'تعذر التحقق من بيانات المنتجات');
+    }
+
+    try {
+      final BridgeResult result = await _cartService.addBatchToCart(drafts);
+      try { await Get.find<CartCounter>().onItemAdded(); } catch (_) {}
+      for (final String gid in missingImgGoodsIds.take(15)) {
+        unawaited(_resolveImageLater(gid));
+      }
+      return <String, dynamic>{
+        ...result.toJson(),
+        'added': drafts.length,
+        'failed': skipped,
+      };
+    } catch (e) {
+      return _reply('error', 'تعذّرت الإضافة المجمعة: $e');
     }
   }
 

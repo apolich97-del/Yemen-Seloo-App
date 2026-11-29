@@ -554,6 +554,11 @@ class Order {
   final double sarPerUsd;
   final String replacementStatus;
   final Map<String, dynamic> replacementProposal;
+  final bool isExternalOrder;
+  final String externalSource;
+  final String createdByStaffName;
+  final String createdByStaffUid;
+  final String customerPhoneNormalized;
 
   const Order({
     required this.id,
@@ -634,6 +639,11 @@ class Order {
     this.sarPerUsd = kDefaultSarPerUsd,
     this.replacementStatus = '',
     this.replacementProposal = const <String, dynamic>{},
+    this.isExternalOrder = false,
+    this.externalSource = '',
+    this.createdByStaffName = '',
+    this.createdByStaffUid = '',
+    this.customerPhoneNormalized = '',
   });
 
   bool get hasWhatsAppSent => whatsappSentAt != null;
@@ -818,6 +828,11 @@ class Order {
       replacementStatus: (m['replacementStatus'] ?? '').toString(),
       replacementProposal: Map<String, dynamic>.from(
           (m['replacementProposal'] as Map?) ?? const <String, dynamic>{}),
+      isExternalOrder: (m['isExternalOrder'] as bool?) ?? false,
+      externalSource: (m['externalSource'] ?? '').toString(),
+      createdByStaffName: (m['createdByStaffName'] ?? '').toString(),
+      createdByStaffUid: (m['createdByStaffUid'] ?? '').toString(),
+      customerPhoneNormalized: (m['customerPhoneNormalized'] ?? '').toString(),
     );
   }
 }

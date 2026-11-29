@@ -527,7 +527,9 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                     ('min_shipments', '📦 أقل شحنات'),
                   ])
                     ChoiceChip(
-                      label: Text(m.$2, style: const TextStyle(fontSize: 10.5)),
+                      showCheckmark: false,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      label: Text(m.$2, style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700)),
                       selected: _plannerMode == m.$1,
                       onSelected: (_) => setState(() {
                         _plannerMode = m.$1;
@@ -1598,6 +1600,23 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
             spacing: 8,
             runSpacing: 6,
             children: [
+              if (s.linkedItems.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: () => Get.toNamed('/shein', arguments: {
+                    'queueItems': s.linkedItems
+                        .map((it) => {
+                              'goodsId': it.goodsId,
+                              'productUrl': it.effectiveProductUrl,
+                              'title': it.title,
+                              'qty': it.qty,
+                            })
+                        .toList(),
+                    'queueLabel': '${s.divisionType.emoji} ${s.customerLabel}',
+                  }),
+                  icon: const Icon(Icons.shopping_cart_checkout, size: 14),
+                  label: const Text('تجهيز بمتصفح شي إن 🚀',
+                      style: TextStyle(fontSize: 11)),
+                ),
               OutlinedButton.icon(
                 onPressed: () => _copy(tpl, 'نسخ قالب التجهيز لـ ${s.customerLabel}'),
                 icon: const Icon(Icons.copy, size: 14),
@@ -2298,6 +2317,8 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
   String _couponId = '';
   String _backupUrl = '';
   bool _saving = false;
+  bool _fetchingRealCart = false;
+  List<String> _realCartWarnings = const <String>[];
   late List<ShipmentItemLink> _linked;
   ParsedPasteInfo? _lastPaste;
 
@@ -2463,7 +2484,7 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
       ..sort((a, b) => b.eval.netSavingsSar.compareTo(a.eval.netSavingsSar));
 
     // لافتة التحقق الذكي
-    final warnings = <String>[];
+    final warnings = <String>[..._realCartWarnings];
     if (_lastPaste != null &&
         _lastPaste!.detectedItemCount > 0 &&
         linkedPieces > 0 &&
@@ -2523,6 +2544,85 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
                   '📋 لصق الرمز المختصر (F006) أو رابط سلة شي إن الحقيقي أو قالب واتساب',
             ),
             onChanged: (v) => setState(() => _analyzePasted(v)),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: _fetchingRealCart
+                    ? null
+                    : () async {
+                        final rawLink = _cartCtrl.text.trim().isNotEmpty
+                            ? _cartCtrl.text.trim()
+                            : _pasteCtrl.text.trim();
+                        if (rawLink.isEmpty) {
+                          Get.snackbar('تنبيه', 'الصق رابط سلة شي إن الحقيقي أولاً');
+                          return;
+                        }
+                        setState(() => _fetchingRealCart = true);
+                        final res = await ManagerOpsParser.matchRealSheinCartUrl(
+                          cartUrl: rawLink,
+                          orders: widget.orders,
+                        );
+                        if (!mounted) return;
+                        setState(() {
+                          _fetchingRealCart = false;
+                          if (res.error.isNotEmpty) {
+                            Get.snackbar('تعذر الجلب', res.error);
+                            return;
+                          }
+                          _linked = List<ShipmentItemLink>.from(res.matchedLinks);
+                          _realCartWarnings = res.warnings;
+                          if (_cartCtrl.text.trim().isEmpty) _cartCtrl.text = rawLink;
+                          final names = _linked
+                              .where((e) => e.customerName != 'قطعة من رابط السلة')
+                              .map((e) => e.customerName)
+                              .toSet()
+                              .join(' + ');
+                          if (names.isNotEmpty) _custCtrl.text = names;
+                          _piecesCtrl.text = '${res.cartPiecesCount}';
+                          _totalPiecesCtrl.text = '${res.cartPiecesCount}';
+                          if (res.cartSubtotalSar > 0) {
+                            _afterCtrl.text = res.cartSubtotalSar.toStringAsFixed(2);
+                          }
+                        });
+                        if (res.error.isEmpty) {
+                          Get.snackbar(
+                            'تمت المطابقة ✓',
+                            'جُلبت ${res.cartPiecesCount} قطعة وطُوبقت مع الطلبات (${res.cartSubtotalSar.toStringAsFixed(1)} ر.س)',
+                          );
+                        }
+                      },
+                icon: _fetchingRealCart
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.link_outlined, size: 16),
+                label: Text(_fetchingRealCart
+                    ? 'جارٍ قراءة رابط السلة...'
+                    : 'سحب ومطابقة رابط شي إن الحقيقي (الطريقة 1)'),
+              ),
+              if (_linked.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: () => Get.toNamed('/shein', arguments: {
+                    'queueItems': _linked
+                        .map((it) => {
+                              'goodsId': it.goodsId,
+                              'productUrl': it.effectiveProductUrl,
+                              'title': it.title,
+                              'qty': it.qty,
+                            })
+                        .toList(),
+                    'queueLabel': '${_sym.emoji} ${_custCtrl.text.trim()}',
+                  }),
+                  icon: const Icon(Icons.shopping_cart_checkout, size: 16),
+                  label: const Text('تجهيز تلقائي بمتصفح شي إن (الطريقة 2)'),
+                ),
+            ],
           ),
           const SizedBox(height: 10),
           if (warnings.isNotEmpty)

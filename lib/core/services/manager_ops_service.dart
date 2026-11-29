@@ -6,8 +6,28 @@ import 'package:get/get.dart';
 
 import '../models/manager_ops.dart';
 import '../models/order.dart';
+import '../../features/shein/data/shein_share_api.dart';
 import 'notification_service.dart';
 import 'wallet_service.dart';
+
+
+class RealCartMatchResult {
+  final List<ShipmentItemLink> matchedLinks;
+  final int cartProductsCount;
+  final int cartPiecesCount;
+  final double cartSubtotalSar;
+  final List<String> warnings;
+  final String error;
+
+  const RealCartMatchResult({
+    this.matchedLinks = const [],
+    this.cartProductsCount = 0,
+    this.cartPiecesCount = 0,
+    this.cartSubtotalSar = 0,
+    this.warnings = const [],
+    this.error = '',
+  });
+}
 
 class ParsedBankMovement {
   final CardTxType type;
@@ -295,7 +315,7 @@ class ManagerOpsParser {
 
   /// استخراج آخر 4 أرقام سواءً من رمز تتبع IMILE/SHEIN أو من كود قطعة se/sk/...
   static String extractSkuLast4(String raw) {
-    final clean = normalizeDigits(raw).trim();
+    final clean = normalizeDigits(raw).split('|').first.trim();
     if (clean.isEmpty) return '';
     final sku = extractSkuCode(clean);
     if (sku.length >= 4) return sku.substring(sku.length - 4);
@@ -319,12 +339,12 @@ class ManagerOpsParser {
     return null;
   }
 
-  /// استخراج شروط الكوبون ذكياً من نص منسوخ أو OCR لقطة شاشة كوبون شي إن.
+  /// استخراج شروط الكوبون ذكياً من نص منسوخ أو OCR لقطة شاشة كوبون شي إن (بما فيها كوبون بدون حد أدنى).
   static ParsedCouponInfo parseCouponTextOrOcr(String raw) {
     final text = normalizeDigits(raw);
     final pctM = RegExp(r'(\d{1,2}(?:\.\d+)?)\s*%').firstMatch(text);
     final fixedM = RegExp(
-      r'(?:خصم|off|save|discount)[^\d]{0,12}([0-9.,]+)\s*(?:SAR|SR|ر\.?س|ريال)?',
+      r'(?:خصم|وفّر|وفر|off|save|discount)[^\d\n]{0,12}([0-9.,]+)\s*(?:SAR|SR|ر\.?س|ريال|\$)?|([0-9.,]+)\s*(?:SAR|SR|ر\.?س|ريال)\s*(?:off|discount|خصم)?',
       caseSensitive: false,
     ).firstMatch(text);
 
@@ -336,15 +356,21 @@ class ManagerOpsParser {
       discType = 'percent';
       discLabel = '${discVal.toStringAsFixed(discVal == discVal.roundToDouble() ? 0 : 1)}%';
     } else if (fixedM != null) {
-      discVal = _parseNum(fixedM.group(1));
+      discVal = _parseNum(fixedM.group(1) ?? fixedM.group(2));
       discType = 'fixed';
       discLabel = '${discVal.toStringAsFixed(0)} ر.س';
     }
 
-    final minM = RegExp(
-      r'(?:فوق|أكثر\s*من|حد\s*أدنى|orders?\s*over|min(?:imum)?\s*(?:spend)?|للطلبات\s*(?:فوق|من))[^\d]{0,14}([0-9.,]+)',
+    final noMinExplicit = RegExp(
+      r'بدون\s*حد\s*أدنى|دون\s*حد\s*أدنى|بلا\s*حد\s*أدنى|على\s*(?:جميع|كل)\s*(?:المنتجات|الطلبات)|no\s*min(?:imum)?(?:\s*spend)?|all\s*(?:items|orders|products)',
       caseSensitive: false,
-    ).firstMatch(text);
+    ).hasMatch(text);
+    final minM = noMinExplicit
+        ? null
+        : RegExp(
+            r'(?:فوق|أكثر\s*من|حد\s*أدنى|orders?\s*over|min(?:imum)?\s*(?:spend)?|للطلبات\s*(?:فوق|من))[^\d\n]{0,14}([0-9.,]+)',
+            caseSensitive: false,
+          ).firstMatch(text);
     final maxM = RegExp(
       r'(?:بحد\s*أقصى|سقف\s*الخصم|حتى\s*خصم|up\s*to|max(?:imum)?\s*(?:discount|off)?)[^\d]{0,14}([0-9.,]+)',
       caseSensitive: false,
@@ -563,7 +589,9 @@ class ManagerOpsParser {
     }
     buf.write('${s.divisionType.emoji}| ${s.customerLabel} ');
     buf.write('🔢|${s.sectionPieces}');
-    if (s.couponLabel.isNotEmpty) buf.write(' 🪙|${s.couponLabel}');
+    final cleanCoup = s.couponLabel.trim();
+    final isZeroCoupon = cleanCoup.isEmpty || cleanCoup == '0' || cleanCoup == '0%' || cleanCoup == '0.0%';
+    if (!isZeroCoupon) buf.write(' 🪙|$cleanCoup');
     if (s.couponCode.isNotEmpty) buf.write(' (كود: ${s.couponCode})');
     buf.write(' | 🔢 ${s.orderTotalPieces}');
     if (s.afterCouponSar > 0) {
@@ -631,6 +659,115 @@ class ManagerOpsParser {
         '🏢 مكتب المحافظات: ${s.govShippingOffice}${s.govWaybillNo.isNotEmpty ? " · بوليصة: ${s.govWaybillNo}" : ""}',
     ];
     return lines.join('\n');
+  }
+
+  /// الطريقة الأولى: جلب محتوى رابط سلة شي إن الحقيقي ومطابقة كل قطعة مع طلبات العملاء المسجلة.
+  static Future<RealCartMatchResult> matchRealSheinCartUrl({
+    required String cartUrl,
+    required List<Order> orders,
+  }) async {
+    try {
+      final rawProducts = await SheinShareApi().fetchSharedCart(cartUrl);
+      if (rawProducts.isEmpty) {
+        return const RealCartMatchResult(
+          error: 'لم يتم العثور على منتجات داخل رابط سلة شي إن.',
+        );
+      }
+
+      final links = <ShipmentItemLink>[];
+      final warnings = <String>[];
+      final unmatchedTitles = <String>[];
+      int totalPieces = 0;
+      double totalSar = 0;
+
+      for (final p in rawProducts) {
+        final gid = (p['goodsId'] ?? '').toString().trim();
+        final pSku = (p['sku'] ?? '').toString().trim().toLowerCase();
+        final pTitle = (p['title'] ?? '').toString().trim();
+        final pQty = (p['quantity'] is num) ? (p['quantity'] as num).toInt() : 1;
+        final pPrice = (p['sourcePrice'] is num) ? (p['sourcePrice'] as num).toDouble() : 0.0;
+        totalPieces += pQty;
+        totalSar += pPrice * pQty;
+
+        Order? matchedOrder;
+        int matchedIdx = -1;
+        OrderItem? matchedItem;
+
+        for (final o in orders) {
+          if (o.status == OrderStatus.cancelled || o.status == OrderStatus.delivered) continue;
+          for (int i = 0; i < o.items.length; i++) {
+            final it = o.items[i];
+            final sameGid = gid.isNotEmpty && it.goodsId.trim() == gid;
+            final sameSku = pSku.isNotEmpty && it.sku.trim().toLowerCase() == pSku;
+            if (sameGid || sameSku) {
+              matchedOrder = o;
+              matchedIdx = i;
+              matchedItem = it;
+              break;
+            }
+          }
+          if (matchedOrder != null) break;
+        }
+
+        if (matchedOrder != null && matchedItem != null) {
+          final cust = matchedOrder.receiverName.isNotEmpty
+              ? matchedOrder.receiverName
+              : matchedOrder.address.receiverName;
+          final effectivePrice = pPrice > 0.05 ? pPrice : matchedItem.unitPriceSar;
+          if (pQty != matchedItem.qty) {
+            warnings.add('⚠️ اختلاف كمية ($pTitle): في رابط شي إن $pQty مقابل ${matchedItem.qty} في طلب ${matchedOrder.orderNo}');
+          }
+          if (pPrice > 0.05 && matchedItem.unitPriceSar > 0 && (pPrice - matchedItem.unitPriceSar).abs() > 2) {
+            warnings.add('⚠️ فرق سعر ($pTitle): شي إن ${pPrice.toStringAsFixed(1)} ر.س مقابل ${matchedItem.unitPriceSar.toStringAsFixed(1)} ر.س');
+          }
+          links.add(ShipmentItemLink(
+            orderId: matchedOrder.id,
+            orderNo: matchedOrder.orderNo,
+            customerName: cust,
+            itemIndex: matchedIdx,
+            title: matchedItem.title.isNotEmpty ? matchedItem.title : pTitle,
+            goodsId: gid.isNotEmpty ? gid : matchedItem.goodsId,
+            sku: matchedItem.sku.isNotEmpty ? matchedItem.sku : pSku,
+            qty: pQty,
+            unitPriceSar: effectivePrice,
+            productUrl: matchedItem.productUrl.isNotEmpty
+                ? matchedItem.productUrl
+                : (p['productUrl'] ?? '').toString(),
+            isUrgent: matchedItem.isUrgent,
+            isFlashOrExcluded: matchedItem.isFlashOrExcluded,
+            isPreorder: matchedItem.isPreorder,
+          ));
+        } else {
+          unmatchedTitles.add('$pTitle (×$pQty)');
+          links.add(ShipmentItemLink(
+            orderId: '',
+            orderNo: 'رابط-شي-إن',
+            customerName: 'قطعة من رابط السلة',
+            itemIndex: links.length,
+            title: pTitle.isEmpty ? 'منتج SHEIN #$gid' : pTitle,
+            goodsId: gid,
+            sku: pSku,
+            qty: pQty,
+            unitPriceSar: pPrice,
+            productUrl: (p['productUrl'] ?? '').toString(),
+          ));
+        }
+      }
+
+      if (unmatchedTitles.isNotEmpty) {
+        warnings.add('ℹ️ ${unmatchedTitles.length} قطعة في رابط شي إن غير مربوطة بطلب مسجل حالياً.');
+      }
+
+      return RealCartMatchResult(
+        matchedLinks: links,
+        cartProductsCount: rawProducts.length,
+        cartPiecesCount: totalPieces,
+        cartSubtotalSar: totalSar,
+        warnings: warnings,
+      );
+    } catch (e) {
+      return RealCartMatchResult(error: '$e');
+    }
   }
 }
 
@@ -794,13 +931,20 @@ class SmartDivisionPlanner {
         // تعبئة بحساب أقرب حد أدنى لكوبون عالي (Knapsack greedy)
         final sorted = [...uncoveredNormal]
           ..sort((a, b) => b.lineTotalSar.compareTo(a.lineTotalSar));
-        final bestCapCoupon = activeCoupons
-            .where((c) => !c.excludesFlash && c.minSpendSar > 0)
+        final candidateCoupons = activeCoupons
+            .where((c) => !c.excludesFlash)
             .toList()
           ..sort((a, b) => b.parsedNumericDiscount.compareTo(a.parsedNumericDiscount));
-        final targetMin = bestCapCoupon.isNotEmpty
-            ? bestCapCoupon.first.minSpendSar
-            : (mode == 'max_discount' ? 220.0 : 350.0);
+        double targetMin = mode == 'max_discount' ? 220.0 : 350.0;
+        if (candidateCoupons.isNotEmpty) {
+          final top = candidateCoupons.first;
+          if (top.minSpendSar > 0) {
+            targetMin = top.minSpendSar;
+          } else if (top.maxDiscountSar > 0 && top.discountType == 'percent' && top.discountValue > 0) {
+            // كوبون مفتوح بسقف خصم: نُحسب الحد المثالي الذي يستفيد من كامل سقف الخصم
+            targetMin = (top.maxDiscountSar / (top.discountValue / 100.0)).clamp(150.0, 600.0);
+          }
+        }
 
         final bucket = <ShipmentItemLink>[];
         double bucketSum = 0;

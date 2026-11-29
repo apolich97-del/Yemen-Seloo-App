@@ -31,19 +31,23 @@ class CatalogService {
     }
     if (byId.isEmpty) return 0;
 
-    try {
-      final HttpsCallableResult<dynamic> res = await _fn
-          .httpsCallable('registerImportedProducts')
-          .call(<String, dynamic>{'items': byId.values.toList()});
-      final Map<String, dynamic> data =
-          Map<String, dynamic>.from((res.data as Map?) ?? <String, dynamic>{});
-      return (data['registered'] as num?)?.toInt() ?? 0;
-    } catch (_) {
-      // لا نُفشل الاستيراد بسبب الكتالوج: العميل يرى منتجاته،
-      // والمحاولة القادمة (أو عند الدفع) ستكرّر التسجيل.
-      await _registerLocally(byId.values.toList());
-      return 0;
+    final List<Map<String, dynamic>> all = byId.values.toList();
+    int totalRegistered = 0;
+    for (int offset = 0; offset < all.length; offset += 50) {
+      final int end = (offset + 50 < all.length) ? offset + 50 : all.length;
+      final List<Map<String, dynamic>> chunk = all.sublist(offset, end);
+      try {
+        final HttpsCallableResult<dynamic> res = await _fn
+            .httpsCallable('registerImportedProducts')
+            .call(<String, dynamic>{'items': chunk});
+        final Map<String, dynamic> data =
+            Map<String, dynamic>.from((res.data as Map?) ?? <String, dynamic>{});
+        totalRegistered += (data['registered'] as num?)?.toInt() ?? 0;
+      } catch (_) {
+        await _registerLocally(chunk);
+      }
     }
+    return totalRegistered;
   }
 
   /// مسار احتياطي: كتابة مباشرة للمنتج من جهاز العميل

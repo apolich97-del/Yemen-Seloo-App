@@ -1,4 +1,3 @@
-
 import 'package:get/get.dart';
 
 import '../../cart/application/cart_counter.dart';
@@ -33,6 +32,48 @@ class SheinCartImporter {
   final SheinShareApi _api;
   final SelooCartService _cartService;
 
+  Future<Map<String, dynamic>> _enrichProduct(Map<String, dynamic> product) async {
+    final Map<String, dynamic> enriched = Map<String, dynamic>.from(product);
+    final String gid = '${enriched['goodsId'] ?? ''}'.trim();
+    final String curImg = '${enriched['imageUrl'] ?? ''}'.trim();
+    final double curPrice = (enriched['sourcePrice'] is num)
+        ? (enriched['sourcePrice'] as num).toDouble()
+        : double.tryParse('${enriched['sourcePrice'] ?? 0}') ?? 0;
+    final String curTitle = '${enriched['title'] ?? ''}'.trim();
+    final String curSku = '${enriched['sku'] ?? ''}'.trim();
+
+    if (gid.isNotEmpty &&
+        (curImg.isEmpty || curPrice <= 0.05 || curTitle.startsWith('منتج SHEIN') || curSku.isEmpty)) {
+      try {
+        final SheinScrapedProduct? scraped =
+            await SheinProductScraper.fetchByGoodsId(gid)
+                .timeout(const Duration(seconds: 7), onTimeout: () => null);
+        if (scraped != null) {
+          if (curImg.isEmpty && scraped.imageUrl.isNotEmpty) {
+            enriched['imageUrl'] = scraped.imageUrl;
+          }
+          if (curPrice <= 0.05 && scraped.priceSar > 0.05) {
+            enriched['sourcePrice'] = scraped.priceSar;
+          }
+          if ((curTitle.isEmpty || curTitle.startsWith('منتج SHEIN')) &&
+              scraped.title.isNotEmpty) {
+            enriched['title'] = scraped.title;
+          }
+          if (curSku.isEmpty && scraped.sku.isNotEmpty) {
+            enriched['sku'] = scraped.sku;
+          }
+        } else if (curImg.isEmpty) {
+          final String? resolvedImg = await SheinImageResolver.byGoodsId(gid)
+              .timeout(const Duration(seconds: 5), onTimeout: () => null);
+          if (resolvedImg != null && resolvedImg.isNotEmpty) {
+            enriched['imageUrl'] = resolvedImg;
+          }
+        }
+      } catch (_) {}
+    }
+    return enriched;
+  }
+
   Future<SheinCartImportResult> importSharedCart(
     String sharedLink,
   ) async {
@@ -56,65 +97,26 @@ class SheinCartImporter {
         );
       }
 
-      int added = 0;
+      // معالجة السلال الكبيرة (حتى 99 قطعة) على دفعات متوازية سريعة (6 في كل دفعة)
+      final List<SheinDraft> drafts = <SheinDraft>[];
       int failed = 0;
 
-      for (final Map<String, dynamic> product in products) {
-        try {
-          final Map<String, dynamic> enriched = Map<String, dynamic>.from(product);
-          final String gid = '${enriched['goodsId'] ?? ''}'.trim();
-          final String curImg = '${enriched['imageUrl'] ?? ''}'.trim();
-          final double curPrice = (enriched['sourcePrice'] is num)
-              ? (enriched['sourcePrice'] as num).toDouble()
-              : double.tryParse('${enriched['sourcePrice'] ?? 0}') ?? 0;
-          final String curTitle = '${enriched['title'] ?? ''}'.trim();
-
-          if (gid.isNotEmpty &&
-              (curImg.isEmpty || curPrice <= 0.05 || curTitle.startsWith('منتج SHEIN'))) {
-            final SheinScrapedProduct? scraped =
-                await SheinProductScraper.fetchByGoodsId(gid);
-            if (scraped != null) {
-              if (curImg.isEmpty && scraped.imageUrl.isNotEmpty) {
-                enriched['imageUrl'] = scraped.imageUrl;
-              }
-              if (curPrice <= 0.05 && scraped.priceSar > 0.05) {
-                enriched['sourcePrice'] = scraped.priceSar;
-              }
-              if ((curTitle.isEmpty || curTitle.startsWith('منتج SHEIN')) &&
-                  scraped.title.isNotEmpty) {
-                enriched['title'] = scraped.title;
-              }
-              if ('${enriched['sku'] ?? ''}'.trim().isEmpty && scraped.sku.isNotEmpty) {
-                enriched['sku'] = scraped.sku;
-              }
-            } else if (curImg.isEmpty) {
-              final String? resolvedImg = await SheinImageResolver.byGoodsId(gid);
-              if (resolvedImg != null && resolvedImg.isNotEmpty) {
-                enriched['imageUrl'] = resolvedImg;
-              }
-            }
-          }
-
-          final SheinDraft draft =
-              SheinDraft.fromBridgePayload(enriched);
-
-          final result = await _cartService.addToCart(draft);
-
-          if (result.isOk) {
-            added++;
-
-            if (Get.isRegistered<CartCounter>()) {
-              await Get.find<CartCounter>().onItemAdded();
-            }
-          } else {
+      const int poolSize = 6;
+      for (int i = 0; i < products.length; i += poolSize) {
+        final int end = (i + poolSize < products.length) ? i + poolSize : products.length;
+        final List<Map<String, dynamic>> chunk = products.sublist(i, end);
+        final List<Map<String, dynamic>> enrichedChunk =
+            await Future.wait(chunk.map(_enrichProduct));
+        for (final Map<String, dynamic> item in enrichedChunk) {
+          try {
+            drafts.add(SheinDraft.fromBridgePayload(item));
+          } catch (_) {
             failed++;
           }
-        } catch (_) {
-          failed++;
         }
       }
 
-      if (added == 0) {
+      if (drafts.isEmpty) {
         return SheinCartImportResult(
           success: false,
           message: 'لم نتمكن من إضافة المنتجات. '
@@ -123,8 +125,21 @@ class SheinCartImporter {
         );
       }
 
-      String message = 'تم استيراد $added منتج إلى سلة يمن سيلو.';
+      final BridgeResult batchRes = await _cartService.addBatchToCart(drafts);
+      if (!batchRes.isOk) {
+        return SheinCartImportResult(
+          success: false,
+          message: batchRes.message,
+          failedCount: drafts.length + failed,
+        );
+      }
 
+      if (Get.isRegistered<CartCounter>()) {
+        await Get.find<CartCounter>().onItemAdded();
+      }
+
+      final int added = drafts.length;
+      String message = 'تم استيراد $added منتج إلى سلة يمن سيلو.';
       if (failed > 0) {
         message += ' تعذرت إضافة $failed منتج.';
       }

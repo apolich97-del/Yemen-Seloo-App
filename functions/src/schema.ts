@@ -5,8 +5,8 @@ import { z } from "zod";
  * التحقق على الخادم إلزامي: لا يُصدَّق أي شيء وصل من WebView.
  */
 
-export const MAX_QTY_PER_LINE = 50;
-export const MAX_LINES_PER_CART = 40;
+export const MAX_QTY_PER_LINE = 99;
+export const MAX_LINES_PER_CART = 120;
 export const MAX_TITLE_LENGTH = 300;
 export const MIN_GOODS_ID_LENGTH = 5;
 

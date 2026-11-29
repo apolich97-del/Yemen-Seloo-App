@@ -45,6 +45,11 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
   int _totalCrawlItems = 0;
   int _addedCount = 0;
 
+  // ⭐ طابور تجهيز قسم التقسيم داخل متصفح شي إن (الطريقة الثانية)
+  List<Map<String, dynamic>> _queueItems = <Map<String, dynamic>>[];
+  int _queueIndex = 0;
+  String _queueLabel = '';
+
   /// يحوّل أي رابط وارد (sheinlink:// أو رابط مشاركة) إلى صفحة سلة صالحة
   static String? _shareUrlFrom(Object? raw) {
     final String s = (raw ?? '').toString().trim();
@@ -89,7 +94,7 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
   /// صفحة 404 من SHEIN: نجرّب مسار البحث بالمعرّف مرة واحدة فقط
   bool _recovered404 = false;
   static final RegExp _netUrlRe = RegExp(
-    r'cart|order|bff-api|goods|product',
+    r'cart|share|group|order|bff-api|goods|product',
     caseSensitive: false,
   );
 
@@ -101,13 +106,13 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
   function keep(u, t) {
     try {
       if (!t || typeof t !== 'string') return;
-      if (t.length > 500000) return;
-      var looksCart = /cart|order|bff-api|product|goods/i.test(String(u));
+      if (t.length > 5000000) return;
+      var looksCart = /cart|share|group|order|bff-api|product|goods/i.test(String(u));
       var hasGoods = t.indexOf('goods_id') !== -1 || t.indexOf('goodsId') !== -1;
       if (!looksCart && !hasGoods) return;
       if (!hasGoods) return;
       window.__selooApi.push(t);
-      if (window.__selooApi.length > 8) window.__selooApi.shift();
+      if (window.__selooApi.length > 24) window.__selooApi.shift();
       try {
         window.__selooUrls = window.__selooUrls || [];
         var uu = String(u);
@@ -147,7 +152,7 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
 })();
 """;
 
-  /// يكشف صفحة "لا يمكننا العثور على الصفحة" وينتقل إلى مسار البحث بالمعرّف.
+  /// يكشف صفحة "لا يمكننا العثور على الصفحة" أو Whitelabel Error Page وينتقل للرابط الصحيح.
   Future<void> _recoverFrom404(
     InAppWebViewController controller,
     WebUri? url,
@@ -158,13 +163,37 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
 (function () {
   try {
     var t = (document.body && document.body.innerText) || '';
-    return t.indexOf('لا يمكننا العثور على الصفحة') > -1 || /Oops/i.test(t);
+    return t.indexOf('لا يمكننا العثور على الصفحة') > -1 ||
+           t.indexOf('Whitelabel Error Page') > -1 ||
+           t.indexOf('No explicit mapping') > -1 ||
+           /Oops/i.test(t) ||
+           /status=404/i.test(t);
   } catch (e) { return false; }
 })();
 ''');
       if (isMissing != true) return;
 
-      final String source = '${url ?? ''} ${_editUrl ?? ''} $_initialUrl';
+      final String source = '${url ?? ''} ${_shareCartUrl ?? ''} ${_editUrl ?? ''} $_initialUrl';
+      final String? gid = SheinLinkResolver.groupIdIn(source);
+      if (gid != null) {
+        _recovered404 = true;
+        await controller.loadUrl(
+          urlRequest: URLRequest(
+            url: WebUri(SheinLinkResolver.landingUrl(gid, shc: SheinLinkResolver.shcIn(source))),
+          ),
+        );
+        return;
+      }
+
+      if (source.contains('onelink.shein.com')) {
+        final String? resolved = await SheinLinkResolver.resolve(source);
+        if (resolved != null) {
+          _recovered404 = true;
+          await controller.loadUrl(urlRequest: URLRequest(url: WebUri(resolved)));
+          return;
+        }
+      }
+
       final RegExpMatch? m = RegExp(
         r'-p-(\d{6,})|goods_id=(\d{6,})|pdsearch/(\d{6,})',
       ).firstMatch(source);
@@ -190,6 +219,20 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
       _editingLineId = args['editLineId'] as String?;
       if (args['marketerMode'] == true && _canPublishToCatalog) {
         _marketerMode = true;
+      }
+      if (args['queueItems'] is List) {
+        _queueItems = (args['queueItems'] as List)
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+        _queueLabel = (args['queueLabel'] ?? '').toString();
+        if (_queueItems.isNotEmpty && _editUrl == null && _shareCartUrl == null) {
+          final firstGid = (_queueItems.first['goodsId'] ?? '').toString().trim();
+          final firstUrl = (_queueItems.first['productUrl'] ?? '').toString().trim();
+          _editUrl = firstGid.isNotEmpty
+              ? 'https://m.shein.com/ar/pdsearch/$firstGid/'
+              : (firstUrl.isNotEmpty ? firstUrl : null);
+        }
       }
 
       // أي حقل آخر قد يحمل رابط sheinlink من نظام المشاركة
@@ -554,6 +597,78 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
         children: <Widget>[
           if (_isLoading && _progress < 1)
             LinearProgressIndicator(value: _progress, color: const Color(0xFF7C3AED), minHeight: 3),
+          if (_queueItems.isNotEmpty)
+            Container(
+              color: const Color(0xFF7C3AED).withOpacity(0.1),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          '${_queueLabel.isNotEmpty ? _queueLabel : "طابور القسم"} · قطعة ${_queueIndex + 1} من ${_queueItems.length}',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: Color(0xFF5B21B6)),
+                        ),
+                        Text(
+                          '${_queueItems[_queueIndex]['title'] ?? ''} · ×${_queueItems[_queueIndex]['qty'] ?? 1}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'السابق',
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: _queueIndex > 0
+                        ? () {
+                            setState(() => _queueIndex--);
+                            final it = _queueItems[_queueIndex];
+                            final gid = (it['goodsId'] ?? '').toString().trim();
+                            final url = gid.isNotEmpty
+                                ? 'https://m.shein.com/ar/pdsearch/$gid/'
+                                : (it['productUrl'] ?? '').toString();
+                            if (url.isNotEmpty) {
+                              _webViewController?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+                            }
+                          }
+                        : null,
+                  ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF059669),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () {
+                      if (_queueIndex + 1 < _queueItems.length) {
+                        setState(() => _queueIndex++);
+                        final it = _queueItems[_queueIndex];
+                        final gid = (it['goodsId'] ?? '').toString().trim();
+                        final url = gid.isNotEmpty
+                            ? 'https://m.shein.com/ar/pdsearch/$gid/'
+                            : (it['productUrl'] ?? '').toString();
+                        if (url.isNotEmpty) {
+                          _webViewController?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+                        }
+                      } else {
+                        _webViewController?.loadUrl(
+                          urlRequest: URLRequest(url: WebUri('https://m.shein.com/ar/cart')),
+                        );
+                        Get.snackbar('اكتمل الطابور ✓', 'افتح السلة الآن لتطبيق الكوبون');
+                      }
+                    },
+                    child: Text(
+                      _queueIndex + 1 < _queueItems.length ? 'التالي ◀' : 'السلة 🛒',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (_resolvingLink)
             const Expanded(
               child: Center(
@@ -659,10 +774,6 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                 final String target =
                     action.request.url?.toString() ?? '';
                 if (target.isEmpty) return NavigationActionPolicy.ALLOW;
-                final bool webUrl =
-                    target.startsWith('http://') || target.startsWith('https://');
-                if (webUrl) return NavigationActionPolicy.ALLOW;
-
                 if (target.contains('onelink.shein.com')) {
                   final String? resolved =
                       await SheinLinkResolver.resolve(target);
@@ -670,9 +781,12 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                     await controller.loadUrl(
                       urlRequest: URLRequest(url: WebUri(resolved)),
                     );
+                    return NavigationActionPolicy.CANCEL;
                   }
-                  return NavigationActionPolicy.CANCEL;
                 }
+                final bool webUrl =
+                    target.startsWith('http://') || target.startsWith('https://');
+                if (webUrl) return NavigationActionPolicy.ALLOW;
 
                 final String? fixed = _shareUrlFrom(target);
                 if (fixed != null) {

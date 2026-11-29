@@ -47,13 +47,15 @@ class SheinShareApi {
     // نحوّل أولاً بمنطق يفهم الترميز المزدوج (%22group_id%22...)
     String? groupId =
         SheinLinkResolver.groupIdIn(text) ?? _extractGroupId(text);
+    String? shc = SheinLinkResolver.shcIn(text);
 
     // صيغة "نسخ الرابط" من شي إن تكون رابط onelink قصيراً بلا معرّف،
     // فنفتحه ونقرأ معرّف السلة من داخله.
     if (groupId == null) {
       final String? resolved = await SheinLinkResolver.resolve(text);
       if (resolved != null) {
-        groupId = _extractGroupId(resolved);
+        groupId = SheinLinkResolver.groupIdIn(resolved) ?? _extractGroupId(resolved);
+        shc ??= SheinLinkResolver.shcIn(resolved);
       }
     }
 
@@ -64,9 +66,7 @@ class SheinShareApi {
     }
 
     // بناء رابط صفحة الهبوط من معرّف السلة.
-    final String landingUrl =
-        'https://m.shein.com/ar/cart/share/landing'
-        '?group_id=${Uri.encodeQueryComponent(groupId)}';
+    final String landingUrl = SheinLinkResolver.landingUrl(groupId, shc: shc);
 
     Object lastError =
         const SheinShareException('فشل غير متوقع');
@@ -199,17 +199,90 @@ class SheinShareApi {
 
     final List<Map<String, dynamic>> products =
         <Map<String, dynamic>>[];
+    final Set<String> seenKeys = <String>{};
 
-    final Object? normalProducts = info['normalProducts'];
+    void collectFromNode(Object? node) {
+      if (node is! Map) return;
+      const List<String> listKeys = <String>[
+        'normalProducts',
+        'goodsList',
+        'productList',
+        'shareGoods',
+        'groupGoods',
+        'cartList',
+        'validProducts',
+        'cartShareList',
+        'shareList',
+        'items',
+      ];
+      for (final String k in listKeys) {
+        final Object? candidate = node[k];
+        if (candidate is List) {
+          for (final Object? raw in candidate) {
+            if (raw == null) continue;
+            final Map<String, dynamic>? payload = _mapPayload(raw);
+            if (payload == null) continue;
+            final String key =
+                '${payload['goodsId']}_${payload['color']}_${payload['size']}_${payload['sku']}';
+            if (seenKeys.add(key)) {
+              products.add(payload);
+            }
+          }
+        }
+      }
+    }
 
-    if (normalProducts is List) {
-      for (final Object? raw in normalProducts) {
-        if (raw == null) continue;
+    collectFromNode(info);
+    collectFromNode(info['shareInfo']);
+    collectFromNode(info['cartInfo']);
+    collectFromNode(info['data']);
 
-        final Map<String, dynamic>? payload = _mapPayload(raw);
-
-        if (payload != null) {
-          products.add(payload);
+    // دعم ترقيم الصفحات (Pagination) للسلال الكبيرة حتى 99 قطعة
+    final int totalCount = int.tryParse(
+          '${info['totalCount'] ?? info['totalNum'] ?? info['total'] ?? 0}',
+        ) ??
+        0;
+    final bool hasMore = info['hasMore'] == true ||
+        (totalCount > products.length && products.length >= 20);
+    if (hasMore && products.length < 120) {
+      for (int page = 2; page <= 5 && products.length < 120; page++) {
+        try {
+          final http.Response pageRes = await http
+              .post(
+                Uri.parse(_api),
+                headers: <String, String>{
+                  'Content-Type': 'application/json',
+                  'AppCurrency': 'SAR',
+                  'AppLanguage': 'ar',
+                  'User-Agent': _ua,
+                  'Accept': 'application/json, text/plain, */*',
+                  'Accept-Language': 'ar,ar-SA;q=0.9,en;q=0.5',
+                  'Origin': origin,
+                  'Referer': landingUrl,
+                  if (cookieHeader.isNotEmpty) 'Cookie': cookieHeader,
+                },
+                body: jsonEncode(<String, dynamic>{
+                  'groupId': groupId,
+                  'localCountry': 'SA',
+                  'userLocalSizeCountry': '',
+                  'page': page,
+                  'pageSize': 50,
+                }),
+              )
+              .timeout(_timeout);
+          if (pageRes.statusCode != 200) break;
+          final Object? dec = jsonDecode(pageRes.body);
+          if (dec is! Map || '${dec['code']}' != '0' || dec['info'] is! Map) {
+            break;
+          }
+          final int beforeCount = products.length;
+          final Map<String, dynamic> pInfo =
+              Map<String, dynamic>.from(dec['info'] as Map);
+          collectFromNode(pInfo);
+          collectFromNode(pInfo['shareInfo']);
+          if (products.length == beforeCount) break;
+        } catch (_) {
+          break;
         }
       }
     }
@@ -235,7 +308,7 @@ class SheinShareApi {
   /// استخراج group_id من الرابط أو النص أو بعض صيغ الترميز.
   static String? _extractGroupId(String text) {
     final RegExp pattern = RegExp(
-      r'group_id[^0-9]{0,3}(\d{5,})',
+      r'(?:group_?[Ii]d|share_?[Ii]d)[^0-9]{0,6}(\d{5,})',
       caseSensitive: false,
     );
 
