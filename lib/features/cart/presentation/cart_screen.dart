@@ -23,6 +23,7 @@ import '../domain/cart_item.dart';
 import '../../../core/models/currency.dart';
 import '../../../core/services/settings_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/seloo_cached_image.dart';
 import '../../home/presentation/main_tab_controller.dart';
 import '../../../core/widgets/brand_header.dart';
 
@@ -292,11 +293,12 @@ class _CartScreenState extends State<CartScreen> {
                   contentPadding: EdgeInsets.zero,
                   leading: ClipRRect(
                     borderRadius: BorderRadius.circular(8),
-                    child: Image.network(c.imageUrl,
+                    child: SelooCachedImage(
+                        url: c.imageUrl,
                         width: 42,
                         height: 42,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => Icon(
+                        errorWidget: Icon(
                             Icons.image_not_supported_outlined,
                             size: 20,
                             color: T.muted)),

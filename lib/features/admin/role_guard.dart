@@ -4,7 +4,7 @@ import 'package:get/get.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/theme/app_theme.dart';
 
-/// حارس الأدوار — يعرض الشاشة فقط إن كان الدور يملك الصلاحية.
+/// حارس الأدوار — يعرض الشاشة فقط إن كان أحد أدوار الموظف يملك الصلاحية.
 class RoleGuard extends StatelessWidget {
   final List<String> allow;
   final Widget child;
@@ -14,11 +14,7 @@ class RoleGuard extends StatelessWidget {
   Widget build(BuildContext context) {
     final auth = Get.find<AuthService>();
     return Obx(() {
-      final role = auth.user.value?.role ?? 'customer';
-      if (!allow.contains(role) &&
-          role != 'manager' &&
-          role != 'owner' &&
-          !auth.isMainManager) {
+      if (!auth.hasAnyRole(allow)) {
         return Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
@@ -30,7 +26,7 @@ class RoleGuard extends StatelessWidget {
                 Text('لا تملك صلاحية الوصول إلى هذا القسم',
                     style: TextStyle(fontSize: 13, color: T.muted)),
                 const SizedBox(height: 4),
-                Text('دورك الحالي: $role',
+                Text('دورك الحالي: ${auth.roleLabelAr}',
                     style: TextStyle(fontSize: 11, color: T.muted)),
               ],
             ),

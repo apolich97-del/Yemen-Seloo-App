@@ -9,6 +9,7 @@ import '../../core/models/manager_ops.dart';
 import '../../core/services/manager_ops_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 import 'role_guard.dart';
 
 /// دفتر البطاقة والتغذية والمشتريات والمسحوبات الشخصية وسدادها + صافي الربح (للمدير فقط).
@@ -1310,9 +1311,6 @@ class _OpsImage extends StatelessWidget {
         return const Center(child: Icon(Icons.broken_image_outlined));
       }
     }
-    return Image.network(url,
-        fit: fit,
-        errorBuilder: (_, __, ___) =>
-            const Center(child: Icon(Icons.broken_image_outlined)));
+    return SelooCachedImage(url: url, fit: fit);
   }
 }

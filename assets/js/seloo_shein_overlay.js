@@ -500,6 +500,17 @@
       sourceStore: 'SHEIN',
       colors: allColors,
       sizes: allSizes,
+      options: (function () {
+        try {
+          var bt = (document.body ? document.body.innerText : '') || '';
+          var flash = /flash\s*sale|lightning\s*deal|عرض\s*فلاش|خصم\s*محدود|non[-\s]?coupon|excluded\s*from\s*coupon/i.test(bt);
+          var pre = /pre[-\s]?order|طلب\s*مسبق|شحن\s*خلال\s*(?:7|10|14)/i.test(bt);
+          var opts = {};
+          if (flash) opts.flashOrExcluded = true;
+          if (pre) opts.isPreorder = true;
+          return opts;
+        } catch (e) { return {}; }
+      })(),
       sku: (function () {
         var sk = (stateData.sku || '').trim();
         if (!sk) {
@@ -509,7 +520,7 @@
             if (sm && sm[1]) sk = sm[1].trim();
             if (!sk) {
               var dt = (document.body ? document.body.innerText : '') || '';
-              var dm = dt.match(/\bsk\d{10,}\b/i);
+              var dm = dt.match(/\b(?:se|sk|sg|sw|sm|sl|sp)\d{10,}\b/i);
               if (dm && dm[0]) sk = dm[0].trim();
             }
           } catch (e) {}

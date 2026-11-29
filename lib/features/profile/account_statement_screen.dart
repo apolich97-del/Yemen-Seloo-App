@@ -17,6 +17,7 @@ import '../../core/services/receipt_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/services/wallet_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 import '../guide/interactive_guide.dart';
 
 /// كشف الحساب المحاسبي الكامل للعميل:
@@ -910,10 +911,6 @@ class _ProofImage extends StatelessWidget {
         return const Center(child: Icon(Icons.broken_image_outlined));
       }
     }
-    return Image.network(
-      url,
-      fit: fit,
-      errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.broken_image_outlined)),
-    );
+    return SelooCachedImage(url: url, fit: fit);
   }
 }

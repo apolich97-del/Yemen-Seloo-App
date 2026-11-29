@@ -9,6 +9,7 @@ import '../../core/services/order_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 
 /// المرحلة 3 — «طلباتي»: شريط الحالات + بطاقات الطلبات.
 class MyOrdersScreen extends GetView<OrdersController> {
@@ -146,12 +147,13 @@ class MyOrdersScreen extends GetView<OrdersController> {
                           padding: const EdgeInsets.only(left: 6),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(8),
-                            child: Image.network(u, width: 44, height: 44, fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Container(
-                                      width: 44,
-                                      height: 44,
-                                      color: const Color(0xFFEDF1EF),
-                                    )),
+                            child: SelooCachedImage(
+                                url: u, width: 44, height: 44, fit: BoxFit.cover,
+                                errorWidget: Container(
+                                  width: 44,
+                                  height: 44,
+                                  color: const Color(0xFFEDF1EF),
+                                )),
                           ),
                         )),
                     const Spacer(),

@@ -245,6 +245,10 @@ class OrderItem {
   final bool isReplacement;
   final String replacedFromTitle;
   final String replacementNote;
+  final bool isUrgent;
+  final bool isFlashOrExcluded;
+  final bool isPreorder;
+  final String sellerType; // shein | external | ''
 
   const OrderItem({
     required this.sku,
@@ -262,6 +266,10 @@ class OrderItem {
     this.isReplacement = false,
     this.replacedFromTitle = '',
     this.replacementNote = '',
+    this.isUrgent = false,
+    this.isFlashOrExcluded = false,
+    this.isPreorder = false,
+    this.sellerType = '',
   });
 
   bool get isNonRefundable =>
@@ -281,6 +289,10 @@ class OrderItem {
     bool? isReplacement,
     String? replacedFromTitle,
     String? replacementNote,
+    bool? isUrgent,
+    bool? isFlashOrExcluded,
+    bool? isPreorder,
+    String? sellerType,
   }) =>
       OrderItem(
         sku: sku,
@@ -298,6 +310,10 @@ class OrderItem {
         isReplacement: isReplacement ?? this.isReplacement,
         replacedFromTitle: replacedFromTitle ?? this.replacedFromTitle,
         replacementNote: replacementNote ?? this.replacementNote,
+        isUrgent: isUrgent ?? this.isUrgent,
+        isFlashOrExcluded: isFlashOrExcluded ?? this.isFlashOrExcluded,
+        isPreorder: isPreorder ?? this.isPreorder,
+        sellerType: sellerType ?? this.sellerType,
       );
 
   factory OrderItem.fromMap(Map<String, dynamic> m) => OrderItem(
@@ -316,6 +332,10 @@ class OrderItem {
         isReplacement: (m['isReplacement'] as bool?) ?? false,
         replacedFromTitle: (m['replacedFromTitle'] ?? '') as String,
         replacementNote: (m['replacementNote'] ?? '') as String,
+        isUrgent: (m['isUrgent'] as bool?) ?? false,
+        isFlashOrExcluded: (m['isFlashOrExcluded'] as bool?) ?? false,
+        isPreorder: (m['isPreorder'] as bool?) ?? false,
+        sellerType: (m['sellerType'] ?? '') as String,
       );
 
   Map<String, dynamic> toMap() => {
@@ -334,6 +354,10 @@ class OrderItem {
         'isReplacement': isReplacement,
         'replacedFromTitle': replacedFromTitle,
         'replacementNote': replacementNote,
+        'isUrgent': isUrgent,
+        'isFlashOrExcluded': isFlashOrExcluded,
+        'isPreorder': isPreorder,
+        'sellerType': sellerType,
       };
 }
 

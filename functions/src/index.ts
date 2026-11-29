@@ -635,28 +635,43 @@ export const onStaffInviteWrite = onDocumentWritten(
     const roleRaw = after && active ? String(after.role ?? "customer") : "customer";
     const allowedRoles = new Set([
       "manager",
-      "marketer",
-      "accounting",
-      "shipping",
+      "owner",
       "support",
+      "marketer",
+      "couponer",
+      "divider",
+      "uploader",
+      "shipping",
+      "sorter",
+      "consolidator",
+      "gov_shipping",
       "courier",
+      "accounting",
       "customer",
     ]);
     const role = allowedRoles.has(roleRaw) ? roleRaw : "customer";
+    const rolesRaw = Array.isArray(after?.roles) ? (after.roles as unknown[]) : [];
+    const roles = active
+      ? Array.from(new Set(rolesRaw.map((r) => String(r)).filter((r) => allowedRoles.has(r))))
+      : [];
+    if (role !== "customer" && !roles.includes(role)) roles.unshift(role);
 
     try {
       const authUser = await admin.auth().getUserByEmail(rawEmail);
       const claims = { ...(authUser.customClaims ?? {}) } as Record<string, unknown>;
       if (role === "customer") {
         delete claims.role;
+        delete claims.roles;
       } else {
         claims.role = role;
+        claims.roles = roles;
       }
       await admin.auth().setCustomUserClaims(authUser.uid, claims);
       await db.collection(USERS).doc(authUser.uid).set(
         {
           email: rawEmail,
           role,
+          roles,
           updatedAt: FieldValue.serverTimestamp(),
         },
         { merge: true },

@@ -23,6 +23,7 @@ import '../../core/services/order_documents.dart';
 import '../../core/services/order_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 import '../home/presentation/main_tab_controller.dart';
 
 /// شاشة ما بعد تأكيد الطلب:
@@ -807,12 +808,12 @@ class _OrderConfirmedScreenState extends State<OrderConfirmedScreen> {
         return Image.memory(bytes, width: w, height: h, fit: BoxFit.cover);
       } catch (_) {}
     }
-    return Image.network(
-      src,
+    return SelooCachedImage(
+      url: src,
       width: w,
       height: h,
       fit: BoxFit.cover,
-      errorBuilder: (_, __, ___) => Container(
+      errorWidget: Container(
         width: w,
         height: h,
         color: T.soft,

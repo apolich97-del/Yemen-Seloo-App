@@ -1,4 +1,3 @@
-import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart' hide Order;
 import 'package:flutter/material.dart';
@@ -12,6 +11,7 @@ import '../../core/routes/app_routes.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/services/customer_accounting_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 
 /// تبويب «العملاء»: قاعدة بيانات عملاء يمن سيلو + كشف الحساب المحاسبي + الائتمان الآجل.
 class CustomersTab extends StatefulWidget {
@@ -486,12 +486,7 @@ class _Customer360SheetState extends State<_Customer360Sheet> {
               width: double.infinity,
               child: InteractiveViewer(
                 maxScale: 4.5,
-                child: url.startsWith('data:')
-                    ? Image.memory(
-                        base64Decode(url.substring(url.indexOf(',') + 1)),
-                        fit: BoxFit.contain,
-                      )
-                    : Image.network(url, fit: BoxFit.contain),
+                child: SelooCachedImage(url: url, fit: BoxFit.contain),
               ),
             ),
           ],
@@ -640,13 +635,7 @@ class _Customer360SheetState extends State<_Customer360Sheet> {
                       child: Column(
                         children: [
                           Expanded(
-                            child: p.url.startsWith('data:')
-                                ? Image.memory(
-                                    base64Decode(p.url.substring(p.url.indexOf(',') + 1)),
-                                    fit: BoxFit.cover,
-                                    width: double.infinity,
-                                  )
-                                : Image.network(p.url, fit: BoxFit.cover, width: double.infinity),
+                            child: SelooCachedImage(url: p.url, fit: BoxFit.cover, width: double.infinity),
                           ),
                           Padding(
                             padding: const EdgeInsets.all(4),

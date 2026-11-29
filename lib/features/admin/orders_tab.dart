@@ -8,6 +8,7 @@ import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
 import 'order_preview_sheet.dart';
 import '../orders/order_detail_screen.dart';
+import 'admin_shell.dart';
 import 'role_guard.dart';
 
 /// إدارة الطلبات: تغيير الحالة + رقم التتبع + تعيين المندوب.
@@ -20,13 +21,47 @@ class OrdersTab extends StatefulWidget {
 
 class _OrdersTabState extends State<OrdersTab> {
   OrderStatus? _filter;
+  bool _newAndVerifyOnly = false;
   String _query = '';
   final _orders = Get.find<OrderService>();
+  Worker? _navWorker;
+
+  @override
+  void initState() {
+    super.initState();
+    if (Get.isRegistered<AdminNav>()) {
+      final nav = Get.find<AdminNav>();
+      _applyNavFilter(nav.stageFilter.value);
+      _navWorker = ever<int>(nav.navNonce, (_) {
+        if (nav.label.value == 'الطلبات') {
+          _applyNavFilter(nav.stageFilter.value);
+        }
+      });
+    }
+  }
+
+  void _applyNavFilter(String f) {
+    if (!mounted) return;
+    if (f == 'new_verify') {
+      setState(() {
+        _newAndVerifyOnly = true;
+        _filter = null;
+      });
+    } else if (f.isNotEmpty) {
+      setState(() => _newAndVerifyOnly = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _navWorker?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return RoleGuard(
-      allow: ['support', 'shipping', 'courier', 'accounting', 'marketer'],
+      allow: ['manager', 'support', 'divider', 'uploader', 'shipping', 'consolidator', 'gov_shipping', 'courier', 'accounting', 'marketer'],
       child: Column(
         children: [
           Padding(
@@ -78,6 +113,9 @@ class _OrdersTabState extends State<OrdersTab> {
                   return const Center(child: CircularProgressIndicator());
                 }
                 var list = snap.data!;
+                if (_newAndVerifyOnly) {
+                  list = list.where((o) => o.status == OrderStatus.unpaid || o.status == OrderStatus.verifying).toList();
+                }
                 if (_query.isNotEmpty) {
                   final q = _query.toLowerCase();
                   list = list
@@ -111,7 +149,7 @@ class _OrdersTabState extends State<OrdersTab> {
         label: Text(label),
         selected: active,
         selectedColor: AppColors.primary.withOpacity(.12),
-        onSelected: (_) => setState(() => _filter = s),
+        onSelected: (_) => setState(() { _newAndVerifyOnly = false; _filter = s; }),
       ),
     );
   }

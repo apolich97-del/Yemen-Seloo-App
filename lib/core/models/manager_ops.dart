@@ -267,12 +267,45 @@ extension DivisionSymbolX on DivisionSymbol {
   }
 }
 
-/// كوبون متوفر في حساب شي إن (مجموعة كوبوناتي).
+/// نتيجة تقييم ذكي لكوبون على سلة أو قسم بمبلغ محدد.
+class CouponEval {
+  final SheinCouponEntry coupon;
+  final bool meetsMin;
+  final double missingToMinSar;
+  final double netSavingsSar;
+  final double effectivePercent;
+  final String badgeAr;
+  final String hintAr;
+
+  const CouponEval({
+    required this.coupon,
+    required this.meetsMin,
+    required this.missingToMinSar,
+    required this.netSavingsSar,
+    required this.effectivePercent,
+    required this.badgeAr,
+    required this.hintAr,
+  });
+}
+
+/// كوبون متوفر في حساب شي إن (مجموعة كوبوناتي) مع تحليل ذكي للشروط والقناة.
 class SheinCouponEntry {
   final String id;
-  final String accountCode;
-  final String discountLabel;
+  final String accountCode; // حساب التقسيم المرتبط
+  final String couponCode; // كود الكوبون للنسخ
+  final String discountLabel; // مثل 25% أو 50 ر.س
+  final String discountType; // percent | fixed
+  final double discountValue;
   final double minSpendSar;
+  final double maxDiscountSar; // 0 = بلا سقف
+  final String channel; // app | web
+  final String categoryScope; // all | women | kids | home | no_flash
+  final bool excludesFlash;
+  final String expiresAtLabel;
+  final List<String> favoriteBy;
+  final List<String> rejectedGoodsIds;
+  final int usageCount;
+  final double avgRealDiscountPct;
   final String note;
   final String screenshotUrl;
   final bool active;
@@ -282,8 +315,20 @@ class SheinCouponEntry {
   const SheinCouponEntry({
     required this.id,
     required this.accountCode,
+    this.couponCode = '',
     required this.discountLabel,
+    this.discountType = 'percent',
+    this.discountValue = 0,
     this.minSpendSar = 0,
+    this.maxDiscountSar = 0,
+    this.channel = 'app',
+    this.categoryScope = 'all',
+    this.excludesFlash = false,
+    this.expiresAtLabel = '',
+    this.favoriteBy = const [],
+    this.rejectedGoodsIds = const [],
+    this.usageCount = 0,
+    this.avgRealDiscountPct = 0,
     this.note = '',
     this.screenshotUrl = '',
     this.active = true,
@@ -291,12 +336,106 @@ class SheinCouponEntry {
     this.createdBy = '',
   });
 
+  bool isFavoriteFor(String email) {
+    final e = email.trim().toLowerCase();
+    if (e.isEmpty) return false;
+    return favoriteBy.any((x) => x.trim().toLowerCase() == e);
+  }
+
+  String get channelLabelAr =>
+      channel == 'web' ? '🌐 متصفح (ويب)' : '📱 تطبيق شي إن';
+
+  double get parsedNumericDiscount {
+    if (discountValue > 0) return discountValue;
+    final m = RegExp(r'([0-9]+(?:\.[0-9]+)?)').firstMatch(discountLabel);
+    return m == null ? 0 : (double.tryParse(m.group(1)!) ?? 0);
+  }
+
+  double calcFor(double amountSar) {
+    final val = parsedNumericDiscount;
+    if (val <= 0 || amountSar <= 0) return 0;
+    double raw = discountType == 'fixed' ? val : (amountSar * (val / 100.0));
+    if (maxDiscountSar > 0 && raw > maxDiscountSar) raw = maxDiscountSar;
+    if (raw > amountSar) raw = amountSar;
+    return raw;
+  }
+
+  CouponEval evaluateFor(double amountSar) {
+    final val = parsedNumericDiscount;
+    if (val <= 0) {
+      return CouponEval(
+        coupon: this,
+        meetsMin: true,
+        missingToMinSar: 0,
+        netSavingsSar: 0,
+        effectivePercent: 0,
+        badgeAr: '',
+        hintAr: 'أدخل نسبة أو قيمة الخصم للتحليل الذكي',
+      );
+    }
+    final meets = amountSar >= minSpendSar;
+    final missing = meets ? 0.0 : (minSpendSar - amountSar);
+    final savings = meets ? calcFor(amountSar) : 0.0;
+    final effPct =
+        meets && amountSar > 0 ? (savings / amountSar) * 100.0 : 0.0;
+
+    String badge = '';
+    String hint = '';
+    if (!meets && missing <= 40 && minSpendSar > 0) {
+      badge = '⚡ قريب التفعيل';
+      final pot = calcFor(minSpendSar);
+      hint =
+          'أضف ${missing.toStringAsFixed(0)} ر.س لتوفير ${pot.toStringAsFixed(0)} ر.س';
+    } else if (meets && effPct >= 20) {
+      badge = '💎 كوبون قوي';
+      hint =
+          'يوفر ${savings.toStringAsFixed(0)} ر.س (${effPct.toStringAsFixed(0)}%)';
+    } else if (meets && maxDiscountSar > 0 && savings >= maxDiscountSar) {
+      badge = '⚠️ سقف منخفض';
+      hint =
+          'الخصم وصل للحد الأقصى ${maxDiscountSar.toStringAsFixed(0)} ر.س (${effPct.toStringAsFixed(0)}%)';
+    } else if (meets) {
+      hint =
+          'يوفر ${savings.toStringAsFixed(0)} ر.س (${effPct.toStringAsFixed(0)}%)';
+    } else {
+      hint =
+          'يحتاج حد أدنى ${minSpendSar.toStringAsFixed(0)} ر.س (متبقي ${missing.toStringAsFixed(0)})';
+    }
+
+    return CouponEval(
+      coupon: this,
+      meetsMin: meets,
+      missingToMinSar: missing,
+      netSavingsSar: savings,
+      effectivePercent: effPct,
+      badgeAr: badge,
+      hintAr: hint,
+    );
+  }
+
   factory SheinCouponEntry.fromDoc(String id, Map<String, dynamic> m) =>
       SheinCouponEntry(
         id: id,
         accountCode: (m['accountCode'] ?? '').toString(),
+        couponCode: (m['couponCode'] ?? '').toString(),
         discountLabel: (m['discountLabel'] ?? '').toString(),
+        discountType: (m['discountType'] ?? 'percent').toString(),
+        discountValue: (m['discountValue'] as num?)?.toDouble() ?? 0,
         minSpendSar: (m['minSpendSar'] as num?)?.toDouble() ?? 0,
+        maxDiscountSar: (m['maxDiscountSar'] as num?)?.toDouble() ?? 0,
+        channel: (m['channel'] ?? 'app').toString(),
+        categoryScope: (m['categoryScope'] ?? 'all').toString(),
+        excludesFlash: (m['excludesFlash'] as bool?) ?? false,
+        expiresAtLabel: (m['expiresAtLabel'] ?? '').toString(),
+        favoriteBy: ((m['favoriteBy'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        rejectedGoodsIds: ((m['rejectedGoodsIds'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        usageCount: (m['usageCount'] as num?)?.toInt() ?? 0,
+        avgRealDiscountPct:
+            (m['avgRealDiscountPct'] as num?)?.toDouble() ?? 0,
         note: (m['note'] ?? '').toString(),
         screenshotUrl: (m['screenshotUrl'] ?? '').toString(),
         active: (m['active'] as bool?) ?? true,
@@ -306,8 +445,20 @@ class SheinCouponEntry {
 
   Map<String, dynamic> toMap() => {
         'accountCode': accountCode,
+        'couponCode': couponCode,
         'discountLabel': discountLabel,
+        'discountType': discountType,
+        'discountValue': discountValue,
         'minSpendSar': minSpendSar,
+        'maxDiscountSar': maxDiscountSar,
+        'channel': channel,
+        'categoryScope': categoryScope,
+        'excludesFlash': excludesFlash,
+        'expiresAtLabel': expiresAtLabel,
+        'favoriteBy': favoriteBy,
+        'rejectedGoodsIds': rejectedGoodsIds,
+        'usageCount': usageCount,
+        'avgRealDiscountPct': avgRealDiscountPct,
         'note': note,
         'screenshotUrl': screenshotUrl,
         'active': active,
@@ -326,6 +477,10 @@ class ShipmentItemLink {
   final String sku;
   final int qty;
   final double unitPriceSar;
+  final String productUrl;
+  final bool isUrgent;
+  final bool isFlashOrExcluded;
+  final bool isPreorder;
 
   const ShipmentItemLink({
     required this.orderId,
@@ -337,9 +492,21 @@ class ShipmentItemLink {
     this.sku = '',
     this.qty = 1,
     this.unitPriceSar = 0,
+    this.productUrl = '',
+    this.isUrgent = false,
+    this.isFlashOrExcluded = false,
+    this.isPreorder = false,
   });
 
   double get lineTotalSar => unitPriceSar * qty;
+
+  String get effectiveProductUrl {
+    if (productUrl.trim().isNotEmpty) return productUrl.trim();
+    if (goodsId.trim().isNotEmpty) {
+      return 'https://ar.shein.com/product-p-${goodsId.trim()}.html';
+    }
+    return '';
+  }
 
   factory ShipmentItemLink.fromMap(Map<String, dynamic> m) => ShipmentItemLink(
         orderId: (m['orderId'] ?? '').toString(),
@@ -351,6 +518,10 @@ class ShipmentItemLink {
         sku: (m['sku'] ?? '').toString(),
         qty: (m['qty'] as num?)?.toInt() ?? 1,
         unitPriceSar: (m['unitPriceSar'] as num?)?.toDouble() ?? 0,
+        productUrl: (m['productUrl'] ?? '').toString(),
+        isUrgent: (m['isUrgent'] as bool?) ?? false,
+        isFlashOrExcluded: (m['isFlashOrExcluded'] as bool?) ?? false,
+        isPreorder: (m['isPreorder'] as bool?) ?? false,
       );
 
   Map<String, dynamic> toMap() => {
@@ -363,6 +534,10 @@ class ShipmentItemLink {
         'sku': sku,
         'qty': qty,
         'unitPriceSar': unitPriceSar,
+        'productUrl': productUrl,
+        'isUrgent': isUrgent,
+        'isFlashOrExcluded': isFlashOrExcluded,
+        'isPreorder': isPreorder,
       };
 }
 
@@ -374,10 +549,18 @@ class SheinShipment {
   final int sectionPieces;
   final int orderTotalPieces;
   final int repeatCount;
+  final String couponId;
+  final String couponCode;
   final String couponLabel;
   final double afterCouponSar;
+  final double beforeDiscountSar;
+  final double couponSavingsSar;
+  final double paidSar;
   final double collectedSar;
   final String accountCode;
+  final String divisionAccountCode;
+  final String uploadAccountCode;
+  final List<String> yemenOrderRefs;
   final String cartUrl;
   final String backupScreenshotUrl; // 👁️‍🗨️
   final String invoiceImageUrl;
@@ -401,6 +584,11 @@ class SheinShipment {
   final String holdReason;
   final String holdDateLabel;
   final bool isUrgentYemen;
+  final bool isUrgentPriority;
+  final String shippingChannel; // standard | governorate_office
+  final String govShippingOffice;
+  final String govWaybillNo;
+  final List<String> mergedFromIds;
   final String note;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -413,10 +601,18 @@ class SheinShipment {
     this.sectionPieces = 1,
     this.orderTotalPieces = 1,
     this.repeatCount = 0,
+    this.couponId = '',
+    this.couponCode = '',
     this.couponLabel = '',
     this.afterCouponSar = 0,
+    this.beforeDiscountSar = 0,
+    this.couponSavingsSar = 0,
+    this.paidSar = 0,
     this.collectedSar = 0,
     this.accountCode = '',
+    this.divisionAccountCode = '',
+    this.uploadAccountCode = '',
+    this.yemenOrderRefs = const [],
     this.cartUrl = '',
     this.backupScreenshotUrl = '',
     this.invoiceImageUrl = '',
@@ -440,11 +636,21 @@ class SheinShipment {
     this.holdReason = '',
     this.holdDateLabel = '',
     this.isUrgentYemen = false,
+    this.isUrgentPriority = false,
+    this.shippingChannel = 'standard',
+    this.govShippingOffice = '',
+    this.govWaybillNo = '',
+    this.mergedFromIds = const [],
     this.note = '',
     required this.createdAt,
     required this.updatedAt,
     this.createdBy = '',
   });
+
+  String get effectiveDivisionAccount =>
+      divisionAccountCode.isNotEmpty ? divisionAccountCode : accountCode;
+  String get effectiveUploadAccount =>
+      uploadAccountCode.isNotEmpty ? uploadAccountCode : accountCode;
 
   double get linkedRevenueSar =>
       linkedItems.fold<double>(0, (s, i) => s + i.lineTotalSar);
@@ -493,10 +699,20 @@ class SheinShipment {
       sectionPieces: (m['sectionPieces'] as num?)?.toInt() ?? 1,
       orderTotalPieces: (m['orderTotalPieces'] as num?)?.toInt() ?? 1,
       repeatCount: (m['repeatCount'] as num?)?.toInt() ?? 0,
+      couponId: (m['couponId'] ?? '').toString(),
+      couponCode: (m['couponCode'] ?? '').toString(),
       couponLabel: (m['couponLabel'] ?? '').toString(),
       afterCouponSar: (m['afterCouponSar'] as num?)?.toDouble() ?? 0,
+      beforeDiscountSar: (m['beforeDiscountSar'] as num?)?.toDouble() ?? 0,
+      couponSavingsSar: (m['couponSavingsSar'] as num?)?.toDouble() ?? 0,
+      paidSar: (m['paidSar'] as num?)?.toDouble() ?? 0,
       collectedSar: (m['collectedSar'] as num?)?.toDouble() ?? 0,
       accountCode: (m['accountCode'] ?? '').toString(),
+      divisionAccountCode: (m['divisionAccountCode'] ?? '').toString(),
+      uploadAccountCode: (m['uploadAccountCode'] ?? '').toString(),
+      yemenOrderRefs: ((m['yemenOrderRefs'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
       cartUrl: (m['cartUrl'] ?? '').toString(),
       backupScreenshotUrl: (m['backupScreenshotUrl'] ?? '').toString(),
       invoiceImageUrl: (m['invoiceImageUrl'] ?? '').toString(),
@@ -520,6 +736,13 @@ class SheinShipment {
       holdReason: (m['holdReason'] ?? '').toString(),
       holdDateLabel: (m['holdDateLabel'] ?? '').toString(),
       isUrgentYemen: (m['isUrgentYemen'] as bool?) ?? false,
+      isUrgentPriority: (m['isUrgentPriority'] as bool?) ?? false,
+      shippingChannel: (m['shippingChannel'] ?? 'standard').toString(),
+      govShippingOffice: (m['govShippingOffice'] ?? '').toString(),
+      govWaybillNo: (m['govWaybillNo'] ?? '').toString(),
+      mergedFromIds: ((m['mergedFromIds'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
       note: (m['note'] ?? '').toString(),
       createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
       updatedAt: _parseTs(m['updatedAt']) ?? DateTime.now(),
@@ -533,10 +756,20 @@ class SheinShipment {
         'sectionPieces': sectionPieces,
         'orderTotalPieces': orderTotalPieces,
         'repeatCount': repeatCount,
+        'couponId': couponId,
+        'couponCode': couponCode,
         'couponLabel': couponLabel,
         'afterCouponSar': afterCouponSar,
+        'beforeDiscountSar': beforeDiscountSar,
+        'couponSavingsSar': couponSavingsSar,
+        'paidSar': paidSar,
         'collectedSar': collectedSar,
-        'accountCode': accountCode,
+        'accountCode': accountCode.isNotEmpty
+            ? accountCode
+            : (uploadAccountCode.isNotEmpty ? uploadAccountCode : divisionAccountCode),
+        'divisionAccountCode': divisionAccountCode,
+        'uploadAccountCode': uploadAccountCode,
+        'yemenOrderRefs': yemenOrderRefs,
         'cartUrl': cartUrl,
         'backupScreenshotUrl': backupScreenshotUrl,
         'invoiceImageUrl': invoiceImageUrl,
@@ -560,6 +793,11 @@ class SheinShipment {
         'holdReason': holdReason,
         'holdDateLabel': holdDateLabel,
         'isUrgentYemen': isUrgentYemen,
+        'isUrgentPriority': isUrgentPriority,
+        'shippingChannel': shippingChannel,
+        'govShippingOffice': govShippingOffice,
+        'govWaybillNo': govWaybillNo,
+        'mergedFromIds': mergedFromIds,
         'note': note,
         'createdBy': createdBy,
       };
@@ -867,18 +1105,59 @@ class StaffAlertRecord {
     required this.createdAt,
   });
 
-  factory StaffAlertRecord.fromDoc(String id, Map<String, dynamic> m) =>
-      StaffAlertRecord(
-        id: id,
-        target: (m['target'] ?? '').toString(),
-        orderId: (m['orderId'] ?? '').toString(),
-        orderNo: (m['orderNo'] ?? '').toString(),
-        title: (m['title'] ?? '').toString(),
-        body: (m['body'] ?? '').toString(),
-        type: (m['type'] ?? '').toString(),
-        read: (m['read'] as bool?) ?? (m['seen'] as bool?) ?? false,
-        createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
-      );
+  factory StaffAlertRecord.fromDoc(String id, Map<String, dynamic> m) {
+    final type = (m['type'] ?? '').toString();
+    final orderNo = (m['orderNo'] ?? '').toString();
+    final refNo = (m['refundRefNo'] ?? '').toString();
+    final amtSar = (m['amountSar'] as num?)?.toDouble() ?? 0;
+    final amtLoc = (m['amountLocal'] as num?)?.toDouble() ?? 0;
+    final cust = (m['customerName'] ?? '').toString();
+    final summary = (m['summary'] ?? '').toString();
+    final reason = (m['reason'] ?? '').toString();
+
+    var title = (m['title'] ?? '').toString().trim();
+    var body = (m['body'] ?? '').toString().trim();
+
+    if (title.isEmpty) {
+      title = switch (type) {
+        'customer_replacement_submitted' =>
+          '♻️ عميل أرسل بديل قطعة ناقصة (${orderNo.isEmpty ? "طلب" : orderNo})',
+        'missing_item_report' || 'missing_sorting_item' =>
+          '⚠️ بلاغ قطعة ناقصة في الفرز (${orderNo.isEmpty ? "طلب" : orderNo})',
+        'urgent_yemen_flag' =>
+          '⚡🔴 تنبيه شحنة عاجل اليمن (${orderNo.isEmpty ? "شحنة" : orderNo})',
+        'refund_request' =>
+          '💸 طلب استرجاع مبلغ (${orderNo.isEmpty ? "طلب" : orderNo})',
+        _ => orderNo.isNotEmpty
+            ? '🔔 تنبيه تشغيلي للطلب $orderNo'
+            : '🔔 تنبيه تشغيلي للفريق',
+      };
+    }
+
+    if (body.isEmpty) {
+      final parts = <String>[
+        if (cust.isNotEmpty) 'العميل: $cust',
+        if (summary.isNotEmpty) summary,
+        if (reason.isNotEmpty) 'السبب: $reason',
+        if (amtSar > 0) 'المبلغ: ${amtSar.toStringAsFixed(2)} ر.س',
+        if (amtLoc > 0) 'المحلي: ${amtLoc.toStringAsFixed(0)}',
+        if (refNo.isNotEmpty) 'مرجع: $refNo',
+      ];
+      body = parts.isEmpty ? 'تفاصيل الإشعار مرتبطة بالطلب $orderNo' : parts.join(' · ');
+    }
+
+    return StaffAlertRecord(
+      id: id,
+      target: (m['target'] ?? '').toString(),
+      orderId: (m['orderId'] ?? '').toString(),
+      orderNo: orderNo,
+      title: title,
+      body: body,
+      type: type,
+      read: (m['read'] as bool?) ?? (m['seen'] as bool?) ?? false,
+      createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
+    );
+  }
 }
 
 DateTime? _parseTs(dynamic v) {

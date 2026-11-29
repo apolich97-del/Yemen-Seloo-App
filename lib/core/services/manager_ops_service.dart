@@ -34,16 +34,72 @@ class ParsedBankMovement {
 class ParsedSheinInvoice {
   final String sheinOrderNo;
   final double paidSar;
+  final double paidUsd;
   final double beforeDiscountSar;
   final double savingsSar;
+  final double bankCommission;
+  final int itemsCount;
+  final String cardLast4;
   final String dateLabel;
 
   const ParsedSheinInvoice({
     this.sheinOrderNo = '',
     this.paidSar = 0,
+    this.paidUsd = 0,
     this.beforeDiscountSar = 0,
     this.savingsSar = 0,
+    this.bankCommission = 0,
+    this.itemsCount = 0,
+    this.cardLast4 = '',
     this.dateLabel = '',
+  });
+}
+
+class ParsedCouponInfo {
+  final String couponCode;
+  final String discountLabel;
+  final String discountType;
+  final double discountValue;
+  final double minSpendSar;
+  final double maxDiscountSar;
+  final String accountCode;
+  final String expiresAtLabel;
+  final String channel; // app | web
+  final bool excludesFlash;
+  final String note;
+
+  const ParsedCouponInfo({
+    this.couponCode = '',
+    this.discountLabel = '',
+    this.discountType = 'percent',
+    this.discountValue = 0,
+    this.minSpendSar = 0,
+    this.maxDiscountSar = 0,
+    this.accountCode = '',
+    this.expiresAtLabel = '',
+    this.channel = 'app',
+    this.excludesFlash = false,
+    this.note = '',
+  });
+}
+
+class ParsedPasteInfo {
+  final List<String> orderSuffixes; // e.g. ['F006']
+  final List<String> fullOrderNos; // e.g. ['YS26NV4-F006']
+  final List<String> goodsIds;
+  final List<String> skuCodes;
+  final List<String> urls;
+  final int detectedItemCount;
+  final double detectedTotalSar;
+
+  const ParsedPasteInfo({
+    this.orderSuffixes = const [],
+    this.fullOrderNos = const [],
+    this.goodsIds = const [],
+    this.skuCodes = const [],
+    this.urls = const [],
+    this.detectedItemCount = 0,
+    this.detectedTotalSar = 0,
   });
 }
 
@@ -230,31 +286,205 @@ class ManagerOpsParser {
     return out;
   }
 
+  /// استخراج رمز المنتج الكامل (se|sk|sg|sw|sm|sl|sp...) أو أي بادئة شي إن بحرفين متبوعة بـ 10+ أرقام.
+  static String extractSkuCode(String raw) {
+    final text = normalizeDigits(raw);
+    final m = RegExp(r'\b([a-z]{2}\d{10,})\b', caseSensitive: false).firstMatch(text);
+    return m == null ? '' : m.group(1)!.toLowerCase();
+  }
+
+  /// استخراج آخر 4 أرقام سواءً من رمز تتبع IMILE/SHEIN أو من كود قطعة se/sk/...
+  static String extractSkuLast4(String raw) {
+    final clean = normalizeDigits(raw).trim();
+    if (clean.isEmpty) return '';
+    final sku = extractSkuCode(clean);
+    if (sku.length >= 4) return sku.substring(sku.length - 4);
+    final digits = clean.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.length >= 4) return digits.substring(digits.length - 4);
+    return digits;
+  }
+
+  /// مطابقة الطلب برقم كامل (YS26...-F006) أو بالرمز المختصر (آخر حرف + 3 أرقام مثل F006).
+  static Order? matchOrderByCodeOrSuffix(List<Order> orders, String rawQuery) {
+    final q = normalizeDigits(rawQuery).trim().toUpperCase();
+    if (q.isEmpty) return null;
+    final suffixM = RegExp(r'([A-Z]\d{3})\b').firstMatch(q);
+    final token = suffixM?.group(1) ?? q;
+    for (final o in orders) {
+      final up = o.orderNo.toUpperCase();
+      if (up.endsWith(token) || up.endsWith('-$token') || up.contains(token)) {
+        return o;
+      }
+    }
+    return null;
+  }
+
+  /// استخراج شروط الكوبون ذكياً من نص منسوخ أو OCR لقطة شاشة كوبون شي إن.
+  static ParsedCouponInfo parseCouponTextOrOcr(String raw) {
+    final text = normalizeDigits(raw);
+    final pctM = RegExp(r'(\d{1,2}(?:\.\d+)?)\s*%').firstMatch(text);
+    final fixedM = RegExp(
+      r'(?:خصم|off|save|discount)[^\d]{0,12}([0-9.,]+)\s*(?:SAR|SR|ر\.?س|ريال)?',
+      caseSensitive: false,
+    ).firstMatch(text);
+
+    String discType = 'percent';
+    double discVal = 0;
+    String discLabel = '';
+    if (pctM != null) {
+      discVal = _parseNum(pctM.group(1));
+      discType = 'percent';
+      discLabel = '${discVal.toStringAsFixed(discVal == discVal.roundToDouble() ? 0 : 1)}%';
+    } else if (fixedM != null) {
+      discVal = _parseNum(fixedM.group(1));
+      discType = 'fixed';
+      discLabel = '${discVal.toStringAsFixed(0)} ر.س';
+    }
+
+    final minM = RegExp(
+      r'(?:فوق|أكثر\s*من|حد\s*أدنى|orders?\s*over|min(?:imum)?\s*(?:spend)?|للطلبات\s*(?:فوق|من))[^\d]{0,14}([0-9.,]+)',
+      caseSensitive: false,
+    ).firstMatch(text);
+    final maxM = RegExp(
+      r'(?:بحد\s*أقصى|سقف\s*الخصم|حتى\s*خصم|up\s*to|max(?:imum)?\s*(?:discount|off)?)[^\d]{0,14}([0-9.,]+)',
+      caseSensitive: false,
+    ).firstMatch(text);
+    final codeM = RegExp(
+      r'(?:code|كود|الرمز)\s*[:：]?\s*([A-Z0-9]{4,18})|\b([A-Z]{2,6}[0-9]{2,8}[A-Z0-9]*)\b',
+      caseSensitive: false,
+    ).firstMatch(text);
+    final accM = RegExp(r'([YS]\.\d+\s*\|\s*[A-Z0-9]+|[YS]\.\d+)', caseSensitive: false)
+        .firstMatch(text);
+    final expM = RegExp(
+      r'(?:ينتهي|صالح\s*حتى|expires?|valid\s*(?:until|thru))\s*[:：]?\s*([^\n]{4,22})',
+      caseSensitive: false,
+    ).firstMatch(text);
+
+    final isWeb = RegExp(r'\bweb\b|المتصفح|الويب', caseSensitive: false).hasMatch(text);
+    final noFlash = RegExp(
+      r'عدا\s*(?:الفلاش|العروض)|مستثنى|selected\s*items|غير\s*شامل\s*الفلاش|no\s*flash',
+      caseSensitive: false,
+    ).hasMatch(text);
+
+    return ParsedCouponInfo(
+      couponCode: (codeM?.group(1) ?? codeM?.group(2) ?? '').toUpperCase().trim(),
+      discountLabel: discLabel,
+      discountType: discType,
+      discountValue: discVal,
+      minSpendSar: _parseNum(minM?.group(1)),
+      maxDiscountSar: _parseNum(maxM?.group(1)),
+      accountCode: (accM?.group(1) ?? '').trim(),
+      expiresAtLabel: (expM?.group(1) ?? '').trim(),
+      channel: isWeb ? 'web' : 'app',
+      excludesFlash: noFlash,
+      note: noFlash ? 'يستثني عروض الفلاش/بعض المنتجات' : '',
+    );
+  }
+
+  /// استخراج الروابط وأرقام الطلبات ومعرفات المنتجات ورموز SKU من النص أو الرابط الملصوق في التقسيم.
+  static ParsedPasteInfo parsePastedSheinCartOrOrder(String raw) {
+    final text = normalizeDigits(raw);
+    final fullNos = RegExp(r'\b(YS[A-Z0-9-]+)\b', caseSensitive: false)
+        .allMatches(text)
+        .map((m) => m.group(1)!.toUpperCase())
+        .toSet()
+        .toList();
+    final suffixes = RegExp(r'\b([A-Z]\d{3})\b')
+        .allMatches(text.toUpperCase())
+        .map((m) => m.group(1)!)
+        .toSet()
+        .toList();
+    final gids = <String>{};
+    for (final m in RegExp(r'-p-(\d{5,14})\.html', caseSensitive: false).allMatches(text)) {
+      gids.add(m.group(1)!);
+    }
+    for (final m in RegExp(r'''(?:goods_id|goodsId)[=:\s"']+(\d{5,14})''', caseSensitive: false).allMatches(text)) {
+      gids.add(m.group(1)!);
+    }
+    final skus = RegExp(r'\b((?:se|sk|sg|sw|sm|sl|sp)\d{10,})\b', caseSensitive: false)
+        .allMatches(text)
+        .map((m) => m.group(1)!.toLowerCase())
+        .toSet()
+        .toList();
+    final urls = RegExp(r'https?://[^\s]+', caseSensitive: false)
+        .allMatches(text)
+        .map((m) => m.group(0)!)
+        .toList();
+    final cntM = RegExp(r'(?:items?|قطعة|قطع)\s*[:：]?\s*(\d+)|\b(\d+)\s*(?:قطعة|قطع|items?)', caseSensitive: false)
+        .firstMatch(text);
+    final detCount = int.tryParse(cntM?.group(1) ?? cntM?.group(2) ?? '') ?? 0;
+    final totalM = RegExp(r'(?:المجموع|الإجمالي|total|SAR|ر\.س)\s*[:：]?\s*([0-9.,]+)', caseSensitive: false)
+        .firstMatch(text);
+    final detTotal = _parseNum(totalM?.group(1));
+
+    return ParsedPasteInfo(
+      orderSuffixes: suffixes,
+      fullOrderNos: fullNos,
+      goodsIds: gids.toList(),
+      skuCodes: skus,
+      urls: urls,
+      detectedItemCount: detCount > 0 ? detCount : (gids.length > skus.length ? gids.length : skus.length),
+      detectedTotalSar: detTotal,
+    );
+  }
+
   static ParsedSheinInvoice parseSheinInvoice(String raw) {
     final text = normalizeDigits(raw);
     final gshM = RegExp(r'\b(GSH[A-Z0-9]{6,})\b', caseSensitive: false)
         .firstMatch(text);
     final dateM =
-        RegExp(r'(20\d{2}[/-]\d{1,2}[/-]\d{1,2})').firstMatch(text);
+        RegExp(r'(20\d{2}[/-]\d{1,2}[/-]\d{1,2}(?:\s+\d{1,2}:\d{2})?|\d{1,2}[/-]\d{1,2}[/-]20\d{2})')
+            .firstMatch(text);
 
     double paid = 0;
+    double paidUsd = 0;
     double subtotal = 0;
-    final paidM = RegExp(r'(?:المجموع|الإجمالي المدفوع)[^\d]{0,16}([0-9.,]+)')
-        .firstMatch(text);
+    double savings = 0;
+    double comm = 0;
+
+    final paidM = RegExp(
+      r'(?:المجموع\s*المدفوع|الإجمالي\s*المدفوع|المبلغ\s*المدفوع|Grand\s*Total|Order\s*Total|Total\s*Paid|المجموع)\s*[:：]?\s*(?:SAR|SR|ر\.?س)?\s*([0-9.,]+)',
+      caseSensitive: false,
+    ).firstMatch(text);
     if (paidM != null) paid = _parseNum(paidM.group(1));
 
-    final subM = RegExp(r'إجمالي المبلغ[^\d]{0,16}([0-9.,]+)').firstMatch(text);
+    final usdM = RegExp(r'([0-9.,]+)\s*(?:USD|\$)', caseSensitive: false).firstMatch(text);
+    if (usdM != null) paidUsd = _parseNum(usdM.group(1));
+
+    final subM = RegExp(
+      r'(?:إجمالي\s*المبلغ|سعر\s*التجزئة|المجموع\s*الفرعي|Subtotal|Items?\s*Total)\s*[:：]?\s*(?:SAR|SR|ر\.?س)?\s*([0-9.,]+)',
+      caseSensitive: false,
+    ).firstMatch(text);
     if (subM != null) subtotal = _parseNum(subM.group(1));
 
-    final savings =
-        (subtotal > paid && paid > 0) ? (subtotal - paid) : 0.0;
+    final savM = RegExp(
+      r'(?:خصم\s*الكوبون|توفير|الخصم|Coupon\s*Discount|Discount|Saved)\s*[:：]?\s*-?\s*(?:SAR|SR|ر\.?س)?\s*([0-9.,]+)',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (savM != null) savings = _parseNum(savM.group(1));
+    if (savings <= 0 && subtotal > paid && paid > 0) savings = subtotal - paid;
+
+    final commM = RegExp(r'(?:عمولة|رسوم\s*البنك|fee)\s*[:：]?\s*([0-9.,]+)', caseSensitive: false)
+        .firstMatch(text);
+    if (commM != null) comm = _parseNum(commM.group(1));
+
+    final countM = RegExp(r'(?:عدد\s*القطع|المنتجات|Items?)\s*[:：]?\s*(\d+)|(\d+)\s*(?:قطعة|قطع|items?)', caseSensitive: false)
+        .firstMatch(text);
+    final itemsCount = int.tryParse(countM?.group(1) ?? countM?.group(2) ?? '') ?? 0;
+
+    final cardM = RegExp(r'(?:\*{2,4}|Ending\s*in|بطاقة)\s*(\d{4})', caseSensitive: false)
+        .firstMatch(text);
 
     return ParsedSheinInvoice(
       sheinOrderNo: (gshM?.group(1) ?? '').toUpperCase(),
       paidSar: paid,
+      paidUsd: paidUsd,
       beforeDiscountSar: subtotal,
       savingsSar: savings,
-      dateLabel: dateM?.group(1) ?? '',
+      bankCommission: comm,
+      itemsCount: itemsCount,
+      cardLast4: cardM?.group(1) ?? '',
+      dateLabel: (dateM?.group(1) ?? '').trim(),
     );
   }
 
@@ -328,16 +558,27 @@ class ManagerOpsParser {
   /// توليد قالب التجهيز والتقسيم المعتمد لنسخه في جروبات الواتساب.
   static String buildDivisionWhatsAppText(SheinShipment s) {
     final buf = StringBuffer();
+    if (s.isUrgentPriority || s.divisionType == DivisionSymbol.urgent) {
+      buf.write('⚡ عاجل | ');
+    }
     buf.write('${s.divisionType.emoji}| ${s.customerLabel} ');
     buf.write('🔢|${s.sectionPieces}');
     if (s.couponLabel.isNotEmpty) buf.write(' 🪙|${s.couponLabel}');
+    if (s.couponCode.isNotEmpty) buf.write(' (كود: ${s.couponCode})');
     buf.write(' | 🔢 ${s.orderTotalPieces}');
     if (s.afterCouponSar > 0) {
       buf.write(' | 💰:${s.afterCouponSar.toStringAsFixed(2)}﷼');
     }
     if (s.repeatCount > 0) buf.write(' | 🔂:${s.repeatCount}');
-    if (s.accountCode.isNotEmpty) {
-      buf.write('\n\n👑 `${s.accountCode}`');
+    if (s.yemenOrderRefs.isNotEmpty) {
+      buf.write(' | 🧾:${s.yemenOrderRefs.join(", ")}');
+    }
+    final divAcc = s.effectiveDivisionAccount;
+    if (divAcc.isNotEmpty) {
+      buf.write('\n\n👑 حساب التقسيم: `$divAcc`');
+    }
+    if (s.uploadAccountCode.isNotEmpty && s.uploadAccountCode != divAcc) {
+      buf.write('\n💳 حساب الرفع: `${s.uploadAccountCode}`');
     }
     if (s.cartUrl.isNotEmpty) {
       buf.write('\n\n${s.cartUrl}');
@@ -348,22 +589,297 @@ class ManagerOpsParser {
   /// توليد قالب الشحنة المعتمدة بعد الطلب/التتبع بنفس رموز المدير.
   static String buildOrderedWhatsAppText(SheinShipment s) {
     final buf = StringBuffer();
+    if (s.isUrgentPriority || s.isUrgentYemen) buf.writeln('⚡🔴 عاجل أولوية');
     buf.writeln('🟢 `${s.sheinOrderNo.isEmpty ? "—" : s.sheinOrderNo}`');
+    if (s.customerLabel.isNotEmpty) buf.writeln('👤 ${s.customerLabel}');
+    if (s.yemenOrderRefs.isNotEmpty) {
+      buf.writeln('🧾 طلبات اليمن: ${s.yemenOrderRefs.join(" · ")}');
+    }
     buf.writeln();
     buf.writeln('🟡 رقم التتبع');
     if (s.trackingNo.isNotEmpty) buf.writeln(s.trackingNo);
     buf.writeln();
     buf.writeln('🔢 | ${s.sectionPieces}');
+    if (s.beforeDiscountSar > 0) {
+      buf.writeln('💵 قبل الخصم: ${s.beforeDiscountSar.toStringAsFixed(2)} SAR · توفير: ${s.couponSavingsSar.toStringAsFixed(2)} SAR');
+    }
+    final paidVal = s.paidSar > 0 ? s.paidSar : s.afterCouponSar;
+    if (paidVal > 0) buf.writeln('💰 المدفوع: ${paidVal.toStringAsFixed(2)} SAR');
     if (s.shipmentDateLabel.isNotEmpty) {
       buf.writeln('\n📆 | ${s.shipmentDateLabel}');
     }
     if (s.bankCommission > 0) {
       buf.writeln('\n💱: ${s.bankCommission.toStringAsFixed(2)}');
     }
-    if (s.accountCode.isNotEmpty) {
-      buf.writeln('\n♕𐩢 | `${s.accountCode}`');
+    final upAcc = s.effectiveUploadAccount;
+    if (upAcc.isNotEmpty) {
+      buf.writeln('\n♕𐩢 | `$upAcc`');
     }
     return buf.toString().trim();
+  }
+
+  /// معاينة نص الحالة الجاهزة للنسخ في المراحل 4–8 (الشحن والفرز والتوصيل).
+  static String buildStagePreviewText(SheinShipment s) {
+    final lines = <String>[
+      '${s.milestone.emoji} ${s.milestone.labelAr}',
+      if (s.sheinOrderNo.isNotEmpty) '🟢 شحنة: ${s.sheinOrderNo}',
+      if (s.trackingNo.isNotEmpty) '🟡 تتبع: ${s.trackingNo} (آخر 4: ${extractSkuLast4(s.trackingNo)})',
+      if (s.customerLabel.isNotEmpty) '👤 المستلم: ${s.customerLabel}',
+      if (s.yemenOrderRefs.isNotEmpty) '🧾 الطلبات: ${s.yemenOrderRefs.join(" · ")}',
+      '🔢 عدد القطع: ${s.sectionPieces}',
+      if (s.govShippingOffice.isNotEmpty)
+        '🏢 مكتب المحافظات: ${s.govShippingOffice}${s.govWaybillNo.isNotEmpty ? " · بوليصة: ${s.govWaybillNo}" : ""}',
+    ];
+    return lines.join('\n');
+  }
+}
+
+/// قسم مقترح من محرك التقسيم الذكي.
+class PlannedSection {
+  final DivisionSymbol symbol;
+  final String title;
+  final List<ShipmentItemLink> items;
+  final SheinCouponEntry? coupon;
+  final CouponEval? couponEval;
+  final bool isUrgentPriority;
+  final String reasonAr;
+
+  const PlannedSection({
+    required this.symbol,
+    required this.title,
+    required this.items,
+    this.coupon,
+    this.couponEval,
+    this.isUrgentPriority = false,
+    this.reasonAr = '',
+  });
+
+  int get piecesCount => items.fold<int>(0, (s, i) => s + i.qty);
+  double get subtotalSar => items.fold<double>(0, (s, i) => s + i.lineTotalSar);
+  double get estimatedSavingsSar => couponEval?.netSavingsSar ?? 0;
+  double get afterCouponSar => math.max(0, subtotalSar - estimatedSavingsSar);
+}
+
+class SmartPlanResult {
+  final List<PlannedSection> sections;
+  final double totalBeforeSar;
+  final double totalSavingsSar;
+
+  const SmartPlanResult({
+    required this.sections,
+    required this.totalBeforeSar,
+    required this.totalSavingsSar,
+  });
+}
+
+/// محرك التقسيم الذكي (أولوية العواجل ⚡ + مطابقة حدود الكوبونات + دمج الطلبات الصغيرة + عزل الفلاش والطلب المسبق).
+class SmartDivisionPlanner {
+  SmartDivisionPlanner._();
+
+  static SmartPlanResult buildPlan({
+    required List<Order> orders,
+    required List<SheinShipment> existingShipments,
+    required List<SheinCouponEntry> coupons,
+    String mode = 'balanced', // max_discount | min_shipments | balanced
+  }) {
+    final activeCoupons = coupons.where((c) => c.active).toList();
+
+    // حساب القطع غير المغطاة بعد في الطلبات النشطة
+    final coveredQty = <String, int>{};
+    for (final s in existingShipments) {
+      for (final it in s.linkedItems) {
+        final k = '${it.orderId}_${it.itemIndex}';
+        coveredQty[k] = (coveredQty[k] ?? 0) + it.qty;
+      }
+    }
+
+    final uncoveredUrgent = <ShipmentItemLink>[];
+    final uncoveredNormal = <ShipmentItemLink>[];
+    final uncoveredFlash = <ShipmentItemLink>[];
+    final uncoveredPreorder = <ShipmentItemLink>[];
+
+    for (final o in orders) {
+      if (o.status == OrderStatus.cancelled || o.status == OrderStatus.delivered) {
+        continue;
+      }
+      final cust = o.receiverName.isNotEmpty
+          ? o.receiverName
+          : o.address.receiverName;
+      for (int idx = 0; idx < o.items.length; idx++) {
+        final it = o.items[idx];
+        final cov = coveredQty['${o.id}_$idx'] ?? 0;
+        final rem = it.qty - cov;
+        if (rem <= 0) continue;
+        final link = ShipmentItemLink(
+          orderId: o.id,
+          orderNo: o.orderNo,
+          customerName: cust,
+          itemIndex: idx,
+          title: it.title,
+          goodsId: it.goodsId,
+          sku: it.sku,
+          qty: rem,
+          unitPriceSar: it.unitPriceSar,
+          productUrl: it.productUrl,
+          isUrgent: it.isUrgent,
+          isFlashOrExcluded: it.isFlashOrExcluded,
+          isPreorder: it.isPreorder,
+        );
+        if (it.isUrgent) {
+          uncoveredUrgent.add(link);
+        } else if (it.isPreorder) {
+          uncoveredPreorder.add(link);
+        } else if (it.isFlashOrExcluded) {
+          uncoveredFlash.add(link);
+        } else {
+          uncoveredNormal.add(link);
+        }
+      }
+    }
+
+    CouponEval? pickBestCoupon(List<ShipmentItemLink> items, {required bool hasFlash}) {
+      final sum = items.fold<double>(0, (s, i) => s + i.lineTotalSar);
+      if (sum <= 0 || activeCoupons.isEmpty) return null;
+      final itemGids = items.map((i) => i.goodsId).where((g) => g.isNotEmpty).toSet();
+
+      CouponEval? best;
+      double bestScore = -1;
+      for (final c in activeCoupons) {
+        if (hasFlash && c.excludesFlash) continue;
+        if (itemGids.any((g) => c.rejectedGoodsIds.contains(g))) continue;
+        final ev = c.evaluateFor(sum);
+        if (!ev.meetsMin) continue;
+        final favBonus = c.favoriteBy.isNotEmpty ? 4.0 : 0.0;
+        final score = ev.netSavingsSar + favBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          best = ev;
+        }
+      }
+      return best;
+    }
+
+    final planned = <PlannedSection>[];
+
+    // 1) أولوية قصوى: عواجل ⚡ (تُجمع معاً لسرعة الرفع والشحن)
+    if (uncoveredUrgent.isNotEmpty) {
+      final ev = pickBestCoupon(
+        uncoveredUrgent,
+        hasFlash: uncoveredUrgent.any((i) => i.isFlashOrExcluded),
+      );
+      planned.add(PlannedSection(
+        symbol: DivisionSymbol.urgent,
+        title: '⚡ قسم عواجل (${uncoveredUrgent.map((e) => e.customerName).toSet().take(2).join(" + ")})',
+        items: uncoveredUrgent,
+        coupon: ev?.coupon,
+        couponEval: ev,
+        isUrgentPriority: true,
+        reasonAr: 'أولوية قصوى للرفع الفوري قبل بقية الأقسام',
+      ));
+    }
+
+    // 2) القطع العادية: تقسيم أو دمج ذكي حسب الوضع
+    if (uncoveredNormal.isNotEmpty) {
+      if (mode == 'min_shipments') {
+        final ev = pickBestCoupon(uncoveredNormal, hasFlash: false);
+        planned.add(PlannedSection(
+          symbol: DivisionSymbol.full,
+          title: '📦 قسم موحّد (${uncoveredNormal.map((e) => e.orderNo).toSet().length} طلبات)',
+          items: uncoveredNormal,
+          coupon: ev?.coupon,
+          couponEval: ev,
+          reasonAr: 'دمج أكبر قدر في شحنة واحدة لتقليل الشحنات',
+        ));
+      } else {
+        // تعبئة بحساب أقرب حد أدنى لكوبون عالي (Knapsack greedy)
+        final sorted = [...uncoveredNormal]
+          ..sort((a, b) => b.lineTotalSar.compareTo(a.lineTotalSar));
+        final bestCapCoupon = activeCoupons
+            .where((c) => !c.excludesFlash && c.minSpendSar > 0)
+            .toList()
+          ..sort((a, b) => b.parsedNumericDiscount.compareTo(a.parsedNumericDiscount));
+        final targetMin = bestCapCoupon.isNotEmpty
+            ? bestCapCoupon.first.minSpendSar
+            : (mode == 'max_discount' ? 220.0 : 350.0);
+
+        final bucket = <ShipmentItemLink>[];
+        double bucketSum = 0;
+        int secIdx = 0;
+        final symbols = [
+          DivisionSymbol.partA,
+          DivisionSymbol.partB,
+          DivisionSymbol.partC,
+          DivisionSymbol.partD,
+          DivisionSymbol.partE,
+        ];
+
+        for (final item in sorted) {
+          bucket.add(item);
+          bucketSum += item.lineTotalSar;
+          if (bucketSum >= targetMin) {
+            final ev = pickBestCoupon(bucket, hasFlash: false);
+            final sym = symbols[secIdx % symbols.length];
+            planned.add(PlannedSection(
+              symbol: sym,
+              title: '${sym.emoji} قسم ذكي ${secIdx + 1}',
+              items: List<ShipmentItemLink>.from(bucket),
+              coupon: ev?.coupon,
+              couponEval: ev,
+              reasonAr: 'تعبئة مثالية على حد الكوبون (${bucketSum.toStringAsFixed(0)} ر.س)',
+            ));
+            bucket.clear();
+            bucketSum = 0;
+            secIdx++;
+          }
+        }
+        if (bucket.isNotEmpty) {
+          final ev = pickBestCoupon(bucket, hasFlash: false);
+          final sym = secIdx == 0 ? DivisionSymbol.full : symbols[secIdx % symbols.length];
+          planned.add(PlannedSection(
+            symbol: sym,
+            title: '${sym.emoji} قسم مدمج ${secIdx + 1}',
+            items: bucket,
+            coupon: ev?.coupon,
+            couponEval: ev,
+            reasonAr: 'دمج المتبقي للاستفادة من أعلى كوبون متاح',
+          ));
+        }
+      }
+    }
+
+    // 3) عزل عروض الفلاش/المستثناة حتى لا تكسر نسبة الكوبون
+    if (uncoveredFlash.isNotEmpty) {
+      final ev = pickBestCoupon(uncoveredFlash, hasFlash: true);
+      planned.add(PlannedSection(
+        symbol: DivisionSymbol.partD,
+        title: '🔥 قسم عروض فلاش / مستثناة',
+        items: uncoveredFlash,
+        coupon: ev?.coupon,
+        couponEval: ev,
+        reasonAr: 'مفصول لتفادي تعطيل كوبون السلة الأساسية',
+      ));
+    }
+
+    // 4) عزل قطع الطلب المسبق (Preorder) حتى لا تؤخر وصول الطلب
+    if (uncoveredPreorder.isNotEmpty) {
+      final ev = pickBestCoupon(uncoveredPreorder, hasFlash: false);
+      planned.add(PlannedSection(
+        symbol: DivisionSymbol.partE,
+        title: '⏳ قسم الطلب المسبق',
+        items: uncoveredPreorder,
+        coupon: ev?.coupon,
+        couponEval: ev,
+        reasonAr: 'مفصول عن السريع حتى لا يؤخر التجهيز',
+      ));
+    }
+
+    final totalBefore = planned.fold<double>(0, (s, p) => s + p.subtotalSar);
+    final totalSav = planned.fold<double>(0, (s, p) => s + p.estimatedSavingsSar);
+    return SmartPlanResult(
+      sections: planned,
+      totalBeforeSar: totalBefore,
+      totalSavingsSar: totalSav,
+    );
   }
 }
 
@@ -622,6 +1138,272 @@ class ManagerOpsService extends GetxService {
     return syncedCount;
   }
 
+  Future<void> toggleCouponFavorite(String id, String email, bool fav) async {
+    final clean = email.trim().toLowerCase();
+    if (clean.isEmpty) return;
+    await _couponsCol.doc(id).update({
+      'favoriteBy': fav
+          ? FieldValue.arrayUnion([clean])
+          : FieldValue.arrayRemove([clean]),
+    });
+  }
+
+  Future<void> markItemsRejectedForCoupon(
+      String couponId, List<String> goodsIds) async {
+    final clean =
+        goodsIds.map((g) => g.trim()).where((g) => g.isNotEmpty).toList();
+    if (couponId.isEmpty || clean.isEmpty) return;
+    await _couponsCol.doc(couponId).update({
+      'rejectedGoodsIds': FieldValue.arrayUnion(clean),
+    });
+  }
+
+  /// تبديل علم «عاجل ⚡» على قطعة محددة داخل طلب العميل لتظهر فوراً في قسم عواجل.
+  Future<void> toggleOrderItemUrgent({
+    required Order order,
+    required int itemIndex,
+    required bool isUrgent,
+  }) async {
+    if (itemIndex < 0 || itemIndex >= order.items.length) return;
+    final nextItems = List<OrderItem>.from(order.items);
+    nextItems[itemIndex] = nextItems[itemIndex].copyWith(isUrgent: isUrgent);
+    await _db.collection('orders').doc(order.id).update({
+      'items': nextItems.map((e) => e.toMap()).toList(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// ضم عدة أقسام من المرحلة 3 (division_prep) في شحنة واحدة حقيقية (تم الطلب 🟢) بحساب رفع وفاتورة موحدة.
+  Future<String> mergeDivisionsToOrdered({
+    required List<SheinShipment> sections,
+    required String sheinOrderNo,
+    required String uploadAccountCode,
+    required double beforeDiscountSar,
+    required double couponSavingsSar,
+    required double paidSar,
+    required double collectedSar,
+    required String cardId,
+    required double cardChargedUsd,
+    required double bankCommission,
+    String trackingNo = '',
+    String invoiceImageUrl = '',
+    String shipmentDateLabel = '',
+  }) async {
+    if (sections.isEmpty) return '';
+    final mergedLinks = <ShipmentItemLink>[];
+    final orderRefs = <String>{};
+    final custLabels = <String>{};
+    final divAccounts = <String>{};
+    final coupons = <String>{};
+    final urls = <String>[];
+    final ids = <String>[];
+    int totalPieces = 0;
+    double afterSum = 0;
+    bool urgentAny = false;
+
+    for (final s in sections) {
+      ids.add(s.id);
+      mergedLinks.addAll(s.linkedItems);
+      orderRefs.addAll(s.yemenOrderRefs);
+      for (final l in s.linkedItems) {
+        if (l.orderNo.isNotEmpty) orderRefs.add(l.orderNo);
+      }
+      if (s.customerLabel.trim().isNotEmpty) {
+        custLabels.add(s.customerLabel.trim());
+      }
+      if (s.effectiveDivisionAccount.isNotEmpty) {
+        divAccounts.add(s.effectiveDivisionAccount);
+      }
+      if (s.couponLabel.isNotEmpty) coupons.add(s.couponLabel);
+      if (s.cartUrl.isNotEmpty) urls.add(s.cartUrl);
+      totalPieces += s.sectionPieces;
+      afterSum += s.afterCouponSar;
+      if (s.isUrgentPriority || s.divisionType == DivisionSymbol.urgent) {
+        urgentAny = true;
+      }
+    }
+
+    final upAcc = uploadAccountCode.trim().isNotEmpty
+        ? uploadAccountCode.trim()
+        : sections.first.effectiveUploadAccount;
+
+    final merged = SheinShipment(
+      id: '',
+      divisionType: urgentAny
+          ? DivisionSymbol.urgent
+          : (sections.length > 1
+              ? DivisionSymbol.full
+              : sections.first.divisionType),
+      customerLabel: custLabels.join(' + '),
+      sectionPieces: totalPieces,
+      orderTotalPieces: totalPieces,
+      couponId: sections.first.couponId,
+      couponCode: sections.first.couponCode,
+      couponLabel: coupons.join(' + '),
+      afterCouponSar: paidSar > 0 ? paidSar : afterSum,
+      beforeDiscountSar: beforeDiscountSar,
+      couponSavingsSar: couponSavingsSar,
+      paidSar: paidSar,
+      collectedSar: collectedSar,
+      accountCode: upAcc,
+      divisionAccountCode: divAccounts.join(' · '),
+      uploadAccountCode: upAcc,
+      yemenOrderRefs: orderRefs.toList(),
+      cartUrl: urls.isNotEmpty ? urls.first : '',
+      backupScreenshotUrl: sections.first.backupScreenshotUrl,
+      invoiceImageUrl: invoiceImageUrl,
+      sheinOrderNo: sheinOrderNo.trim().toUpperCase(),
+      trackingNo: trackingNo.trim(),
+      bankCommission: bankCommission,
+      cardId: cardId,
+      cardChargedUsd: cardChargedUsd,
+      milestone: trackingNo.trim().isNotEmpty
+          ? ShippingMilestone.chinaWarehouse
+          : ShippingMilestone.preparing,
+      shipmentDateLabel: shipmentDateLabel,
+      statusStage: trackingNo.trim().isNotEmpty ? 'tracking' : 'ordered',
+      linkedItems: mergedLinks,
+      isUrgentPriority: urgentAny,
+      isUrgentYemen: urgentAny,
+      mergedFromIds: ids,
+      note: sections.length > 1
+          ? 'شحنة مجمعة من ${sections.length} أقسام'
+          : sections.first.note,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+      createdBy: _email,
+    );
+
+    final newId = await saveShipment(merged, syncOrders: false);
+    if (ids.length > 1 || (ids.length == 1 && ids.first != newId)) {
+      final batch = _db.batch();
+      for (final oldId in ids) {
+        if (oldId != newId) batch.delete(_shipmentsCol.doc(oldId));
+      }
+      await batch.commit();
+    }
+
+    final orderIds = mergedLinks
+        .map((e) => e.orderId.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    if (orderIds.isNotEmpty) {
+      await syncOrdersSlowestMilestoneForOrderIds(orderIds);
+    }
+    return newId;
+  }
+
+  /// إرجاع الشحنة للمرحلة السابقة مع توثيق السبب في سجل الرقابة.
+  Future<void> revertShipmentStage({
+    required SheinShipment shipment,
+    required String targetStage,
+    required ShippingMilestone targetMilestone,
+    String reason = '',
+  }) async {
+    await _shipmentsCol.doc(shipment.id).update({
+      'statusStage': targetStage,
+      'milestone': targetMilestone.key,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    try {
+      await _db.collection('audit_logs').add({
+        'action': 'revert_shipment_stage',
+        'shipmentId': shipment.id,
+        'sheinOrderNo': shipment.sheinOrderNo,
+        'fromStage': shipment.statusStage,
+        'toStage': targetStage,
+        'reason': reason.trim(),
+        'byEmail': _email,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+    final orderIds = shipment.linkedItems
+        .map((e) => e.orderId.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    if (orderIds.isNotEmpty) {
+      await syncOrdersSlowestMilestoneForOrderIds(orderIds);
+    }
+  }
+
+  /// حذف آمن لقسم أو شحنة مع تسجيل الأثر في سجل التدقيق وإعادة مزامنة الطلبات.
+  Future<void> safeDeleteShipment({
+    required SheinShipment shipment,
+    String reason = '',
+  }) async {
+    try {
+      await _db.collection('audit_logs').add({
+        'action': 'delete_shipment',
+        'shipmentId': shipment.id,
+        'sheinOrderNo': shipment.sheinOrderNo,
+        'customerLabel': shipment.customerLabel,
+        'statusStage': shipment.statusStage,
+        'reason': reason.trim(),
+        'byEmail': _email,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+    await _shipmentsCol.doc(shipment.id).delete();
+    final orderIds = shipment.linkedItems
+        .map((e) => e.orderId.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    if (orderIds.isNotEmpty) {
+      await syncOrdersSlowestMilestoneForOrderIds(orderIds);
+    }
+  }
+
+  Future<void> safeDeleteSortingRecord({
+    required SortingRecord rec,
+    String reason = '',
+  }) async {
+    try {
+      await _db.collection('audit_logs').add({
+        'action': 'delete_sorting_record',
+        'recordId': rec.id,
+        'orderNo': rec.orderNo,
+        'productCode': rec.productCode,
+        'status': rec.status,
+        'reason': reason.trim(),
+        'byEmail': _email,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+    await _sortingCol.doc(rec.id).delete();
+  }
+
+  Future<void> safeDeleteDeliveryCollection({
+    required DeliveryCollectionRecord rec,
+    String reason = '',
+  }) async {
+    try {
+      await _db.collection('audit_logs').add({
+        'action': 'delete_delivery_collection',
+        'collectionId': rec.id,
+        'orderNo': rec.orderNo,
+        'amount': rec.collectedAmount,
+        'reason': reason.trim(),
+        'byEmail': _email,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+    await _deliveryCol.doc(rec.id).delete();
+  }
+
+  /// تحديث بيانات شحن المحافظات (مكتب النقل وبوليصة الشحن).
+  Future<void> updateGovShippingDetails({
+    required SheinShipment shipment,
+    required String officeName,
+    required String waybillNo,
+  }) async {
+    await _shipmentsCol.doc(shipment.id).update({
+      'shippingChannel': 'governorate_office',
+      'govShippingOffice': officeName.trim(),
+      'govWaybillNo': waybillNo.trim(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
   // ════════════════ المرحلة 6، 7، 8: الفرز والتجميع والناقص والتبليغ ════════════════
 
   Stream<List<SortingRecord>> watchSortingRecords() =>
@@ -636,10 +1418,13 @@ class ManagerOpsService extends GetxService {
   Future<void> assignShipmentToSorter({
     required SheinShipment shipment,
     required String sorterName,
+    String? saudiReceivedDate,
   }) async {
     await _shipmentsCol.doc(shipment.id).update({
       'assignedSorterName': sorterName.trim(),
       'sortingStage': 'assigned',
+      if (saudiReceivedDate != null && saudiReceivedDate.trim().isNotEmpty)
+        'saudiReceivedDate': saudiReceivedDate.trim(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
   }

@@ -10,6 +10,8 @@ import '../../core/services/order_service.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../orders/order_detail_screen.dart';
+import 'admin_shell.dart';
+import 'dashboard_tab.dart';
 import 'role_guard.dart';
 
 /// المرحلة 3 — غرفة الرقابة والاستثناءات والتنسيق الشامل:
@@ -31,9 +33,33 @@ class _ExecutiveControlTabState extends State<ExecutiveControlTab>
   late final ManagerOpsService _ops = Get.isRegistered<ManagerOpsService>()
       ? Get.find<ManagerOpsService>()
       : Get.put(ManagerOpsService(), permanent: true);
+  Worker? _navWorker;
+
+  @override
+  void initState() {
+    super.initState();
+    if (Get.isRegistered<AdminNav>()) {
+      final nav = Get.find<AdminNav>();
+      _applyNavTab(nav.subTab.value);
+      _navWorker = ever<int>(nav.navNonce, (_) {
+        if (nav.label.value == 'الرقابة والاستثناءات') {
+          _applyNavTab(nav.subTab.value);
+        }
+      });
+    }
+  }
+
+  void _applyNavTab(int subTab) {
+    if (subTab >= 0 && subTab < 5 && _tabs.index != subTab) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _tabs.index != subTab) _tabs.animateTo(subTab);
+      });
+    }
+  }
 
   @override
   void dispose() {
+    _navWorker?.dispose();
     _tabs.dispose();
     super.dispose();
   }
@@ -52,7 +78,7 @@ class _ExecutiveControlTabState extends State<ExecutiveControlTab>
         : (auth.user.value?.email ?? '');
 
     return RoleGuard(
-      allow: const ['manager', 'shipping', 'support', 'courier', 'accounting'],
+      allow: const ['manager', 'support', 'divider', 'uploader', 'shipping', 'sorter', 'consolidator', 'gov_shipping', 'courier', 'accounting'],
       child: StreamBuilder<List<SheinShipment>>(
         stream: _ops.watchShipments(),
         builder: (context, shipSnap) {
@@ -133,6 +159,7 @@ class _ExecutiveControlTabState extends State<ExecutiveControlTab>
                                       sortRecords: sortRecords,
                                       alerts: alerts,
                                       isManager: isManager,
+                                      onSelectLocalTab: (i) => _tabs.animateTo(i),
                                     ),
                                     _HeldShipmentsView(
                                       ops: _ops,
@@ -189,6 +216,7 @@ class _OverviewControlView extends StatelessWidget {
   final List<SortingRecord> sortRecords;
   final List<StaffAlertRecord> alerts;
   final bool isManager;
+  final ValueChanged<int> onSelectLocalTab;
 
   const _OverviewControlView({
     required this.ops,
@@ -197,6 +225,7 @@ class _OverviewControlView extends StatelessWidget {
     required this.sortRecords,
     required this.alerts,
     required this.isManager,
+    required this.onSelectLocalTab,
   });
 
   @override
@@ -239,15 +268,24 @@ class _OverviewControlView extends StatelessWidget {
           spacing: 8,
           runSpacing: 8,
           children: [
-            _StageBox('1-2 طلبات جديدة/تحقق', '$stageNew', const Color(0xFFB26A00)),
-            _StageBox('3 التقسيم والرفع', '$stagePrep', AppColors.primary),
-            _StageBox('4-5 تم الطلب والتتبع', '$stageOrdered', const Color(0xFF1A56DB)),
-            _StageBox('6 واصل السعودية', '$stageSaudi', const Color(0xFF0E7490)),
-            _StageBox('7 قيد الفرز', '$stageSorting', const Color(0xFF6B21A8)),
-            _StageBox('8 جاهز للتسليم', '$stageReady', AppColors.success),
-            _StageBox('9 تم التوصيل', '$stageDelivered', AppColors.success),
-            _StageBox('⏸️ معلّقة', '$heldCount', AppColors.danger),
-            _StageBox('⚡🔴 عاجل اليمن', '$urgentCount', AppColors.danger),
+            _StageBox('1-2 طلبات جديدة/تحقق', '$stageNew', const Color(0xFFB26A00),
+                onTap: () => adminGo('الطلبات', filter: 'new_verify')),
+            _StageBox('3 التقسيم والرفع', '$stagePrep', AppColors.primary,
+                onTap: () => adminGo('غرفة المشتريات', subTab: 2)),
+            _StageBox('4-5 تم الطلب والتتبع', '$stageOrdered', const Color(0xFF1A56DB),
+                onTap: () => adminGo('غرفة المشتريات', subTab: 3)),
+            _StageBox('6 واصل السعودية', '$stageSaudi', const Color(0xFF0E7490),
+                onTap: () => adminGo('الفرز والتوصيل', subTab: 0)),
+            _StageBox('7 قيد الفرز', '$stageSorting', const Color(0xFF6B21A8),
+                onTap: () => adminGo('الفرز والتوصيل', subTab: 1)),
+            _StageBox('8 جاهز للتسليم', '$stageReady', AppColors.success,
+                onTap: () => adminGo('الفرز والتوصيل', subTab: 3)),
+            _StageBox('9 تم التوصيل', '$stageDelivered', AppColors.success,
+                onTap: () => adminGo('الفرز والتوصيل', subTab: 4)),
+            _StageBox('⏸️ معلّقة', '$heldCount', AppColors.danger,
+                onTap: () => onSelectLocalTab(1)),
+            _StageBox('⚡🔴 عاجل اليمن', '$urgentCount', AppColors.danger,
+                onTap: () => onSelectLocalTab(3)),
           ],
         ),
         if (isManager) ...[
@@ -439,30 +477,48 @@ class _StageBox extends StatelessWidget {
   final String label;
   final String val;
   final Color color;
-  const _StageBox(this.label, this.val, this.color);
+  final VoidCallback? onTap;
+  const _StageBox(this.label, this.val, this.color, {this.onTap});
 
   @override
-  Widget build(BuildContext context) => Container(
-        width: 112,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-        decoration: BoxDecoration(
-          color: T.card,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withOpacity(.35)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(val,
-                style: TextStyle(
-                    fontSize: 18, fontWeight: FontWeight.w900, color: color)),
-            const SizedBox(height: 2),
-            Text(label,
-                style: TextStyle(
-                    fontSize: 10, fontWeight: FontWeight.w700, color: T.muted),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis),
-          ],
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          width: 116,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          decoration: BoxDecoration(
+            color: T.card,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: color.withOpacity(.4)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(val,
+                        style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900,
+                            color: color)),
+                  ),
+                  if (onTap != null)
+                    Icon(Icons.arrow_forward_ios_rounded,
+                        size: 11, color: color.withOpacity(.7)),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: T.muted),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis),
+            ],
+          ),
         ),
       );
 }

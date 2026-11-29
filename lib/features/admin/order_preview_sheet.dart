@@ -14,6 +14,7 @@ import '../../core/services/order_documents.dart';
 import '../../core/services/order_service.dart';
 import '../../core/services/receipt_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 import '../../core/widgets/brand_header.dart';
 import '../orders/refunds_ui.dart';
 
@@ -960,12 +961,12 @@ class _PreviewImg extends StatelessWidget {
         );
       }
     }
-    return Image.network(
-      url,
+    return SelooCachedImage(
+      url: url,
       width: width,
       height: height,
       fit: fit,
-      errorBuilder: (_, __, ___) => SizedBox(
+      errorWidget: SizedBox(
         width: width,
         height: height ?? 100,
         child: const Center(child: Icon(Icons.broken_image_outlined)),

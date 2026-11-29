@@ -71,7 +71,7 @@ class _AlertsTabState extends State<AlertsTab> {
     final ns = Get.find<NotificationService>();
     final isManager = Get.find<AuthService>().isManager;
     return RoleGuard(
-      allow: ['manager', 'support', 'shipping'],
+      allow: ['manager', 'support', 'shipping', 'divider', 'uploader'],
       child: ListView(
         padding: const EdgeInsets.all(14),
         children: [

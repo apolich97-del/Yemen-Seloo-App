@@ -30,7 +30,8 @@ class AppUser {
   final String? phone;
   final String firstName;
   final String lastName;
-  final String role; // customer | manager | support | shipping | courier | accounting
+  final String role; // الدور الأساسي
+  final List<String> roles; // أدوار متعددة للموظف عند دمجه بأكثر من مهمة
   final List<String> addressesCount;
   final String customerCode;
   final String city;
@@ -50,6 +51,7 @@ class AppUser {
     this.firstName = '',
     this.lastName = '',
     this.role = 'customer',
+    this.roles = const [],
     this.addressesCount = const [],
     this.customerCode = '',
     this.city = '',
@@ -93,18 +95,52 @@ class AppUser {
     return p;
   }
 
-  bool get isStaff => role != 'customer';
-  bool get isManager => AuthService.mainManagerEmails.contains((email ?? '').trim().toLowerCase()) || role == 'manager' || role == 'owner';
+  List<String> get effectiveRoles {
+    final out = <String>[];
+    if (role.trim().isNotEmpty && role != 'customer') out.add(role.trim());
+    for (final r in roles) {
+      final t = r.trim();
+      if (t.isNotEmpty && t != 'customer' && !out.contains(t)) out.add(t);
+    }
+    if (out.isEmpty) out.add(role.trim().isEmpty ? 'customer' : role.trim());
+    return out;
+  }
 
-  String get roleLabelAr => switch (role) {
+  bool get isStaff =>
+      role != 'customer' || roles.any((r) => r.trim().isNotEmpty && r != 'customer');
+
+  bool get isManager =>
+      AuthService.mainManagerEmails.contains((email ?? '').trim().toLowerCase()) ||
+      role == 'manager' ||
+      role == 'owner' ||
+      roles.contains('manager') ||
+      roles.contains('owner');
+
+  bool hasRole(String r) => isManager || role == r || effectiveRoles.contains(r);
+  bool hasAnyRole(Iterable<String> allowed) => isManager || allowed.any(hasRole);
+
+  static String labelForRole(String r) => switch (r) {
         'manager' => 'مدير',
-        'marketer' => 'مسوّق الكتالوج',
-        'accounting' => 'محاسب',
-        'shipping' => 'مسؤول الشحن',
+        'owner' => 'مالك',
         'support' => 'دعم العملاء',
+        'marketer' => 'مسوّق الكتالوج',
+        'couponer' => 'مسؤول الكوبونات',
+        'divider' => 'المقسّم',
+        'uploader' => 'مسؤول الرفع',
+        'shipping' => 'مسؤول الشحن واللوجستيات',
+        'sorter' => 'المفرز',
+        'consolidator' => 'المجمّع',
+        'gov_shipping' => 'مسؤول شحن المحافظات',
         'courier' => 'مندوب التوصيل',
+        'accounting' => 'محاسب',
         _ => 'عميل',
       };
+
+  String get roleLabelAr {
+    final list = effectiveRoles;
+    if (list.length == 1 && list.first == 'customer') return 'عميل';
+    return list.map(labelForRole).join(' · ');
+  }
 
   AppUser copyWith({
     String? firstName,
@@ -125,6 +161,7 @@ class AppUser {
         firstName: firstName ?? this.firstName,
         lastName: lastName ?? this.lastName,
         role: role,
+        roles: roles,
         addressesCount: addressesCount,
         customerCode: customerCode,
         city: city ?? this.city,
@@ -151,7 +188,12 @@ class AuthService extends GetxService {
   bool get isSignedIn => _auth.currentUser != null;
   String? get uid => _auth.currentUser?.uid;
   String get role => user.value?.role ?? 'customer';
-  bool get isStaff => role != 'customer';
+  List<String> get roles => user.value?.effectiveRoles ?? const ['customer'];
+  bool get isStaff => user.value?.isStaff ?? false;
+  bool hasRole(String r) => isMainManager || (user.value?.hasRole(r) ?? false);
+  bool hasAnyRole(Iterable<String> allow) =>
+      isMainManager || (user.value?.hasAnyRole(allow) ?? false);
+  static String labelForRole(String r) => AppUser.labelForRole(r);
 
   /// حسابات المدير الرئيسي — فقط هذان الحسابان يملكان توزيع الأدوار
   /// وتعديل وحذف الطلبات.
@@ -171,44 +213,56 @@ class AuthService extends GetxService {
   }
 
   /// من يملك تعديل بيانات الطلب وحذفه: المدير الرئيسي والمحاسب.
-  bool get isManager => isMainManager || role == 'manager' || role == 'owner';
+  bool get isManager => isMainManager || (user.value?.isManager ?? false);
   String get roleLabelAr => user.value?.roleLabelAr ?? 'عميل';
-  bool get canEditOrders => isMainManager || role == 'accounting';
+  bool get canEditOrders => isMainManager || hasRole('accounting');
 
-  /// الأدوار القابلة للتوزيع من المدير الرئيسي.
+  /// الأدوار القابلة للتوزيع من المدير الرئيسي (11 وظيفة + المالك والمحاسب).
   static const Set<String> staffRoles = <String>{
     'manager',
-    'marketer',
-    'accounting',
-    'shipping',
+    'owner',
     'support',
+    'marketer',
+    'couponer',
+    'divider',
+    'uploader',
+    'shipping',
+    'sorter',
+    'consolidator',
+    'gov_shipping',
     'courier',
+    'accounting',
   };
 
-  /// إضافة موظف أو تحديث دوره في سجل الفريق.
+  /// إضافة موظف أو تحديث دوره (أو أدواره المتعددة) في سجل الفريق.
   Future<void> upsertStaff({
     required String name,
     required String email,
     required String role,
+    List<String> extraRoles = const [],
   }) async {
     final key = email.trim().toLowerCase();
+    final mergedRoles = <String>[
+      role,
+      ...extraRoles.where((r) => r.trim().isNotEmpty && r != role && r != 'customer'),
+    ];
     await FirebaseFirestore.instance.collection('staff_invites').doc(key).set({
       'name': name.trim(),
       'email': key,
       'role': role,
+      'roles': mergedRoles,
       'active': true,
       'updatedAt': FieldValue.serverTimestamp(),
       'addedBy': user.value?.email ?? '',
     }, SetOptions(merge: true));
 
-    // إن كان الحساب موجوداً مسبقاً في users نحدّث دوره فوراً.
     final snap = await FirebaseFirestore.instance
         .collection('users')
         .where('email', isEqualTo: key)
         .limit(5)
         .get();
     for (final d in snap.docs) {
-      await d.reference.set({'role': role, 'email': key}, SetOptions(merge: true));
+      await d.reference.set({'role': role, 'roles': mergedRoles, 'email': key}, SetOptions(merge: true));
     }
     if (snap.docs.isEmpty && email.trim() != key) {
       final snapRaw = await FirebaseFirestore.instance
@@ -217,7 +271,7 @@ class AuthService extends GetxService {
           .limit(5)
           .get();
       for (final d in snapRaw.docs) {
-        await d.reference.set({'role': role, 'email': key}, SetOptions(merge: true));
+        await d.reference.set({'role': role, 'roles': mergedRoles, 'email': key}, SetOptions(merge: true));
       }
     }
   }
@@ -233,7 +287,7 @@ class AuthService extends GetxService {
     final snap =
         await db.collection('users').where('email', isEqualTo: key).limit(5).get();
     for (final d in snap.docs) {
-      await d.reference.set({'role': 'customer'}, SetOptions(merge: true));
+      await d.reference.set({'role': 'customer', 'roles': <String>[]}, SetOptions(merge: true));
     }
   }
 
@@ -264,6 +318,7 @@ class AuthService extends GetxService {
     }
     // استرجاع فوري من الكاش لمنع اختفاء الدور أو الاسم أثناء التحميل
     String cachedRole = 'customer';
+    List<String> cachedRoles = <String>[];
     String cachedFirst = '';
     String cachedLast = '';
     String cachedPhone = u.phoneNumber ?? '';
@@ -271,6 +326,9 @@ class AuthService extends GetxService {
       final raw = GetStorage().read('seloo_customer_profile_${u.uid}');
       if (raw is Map) {
         cachedRole = (raw['role'] ?? 'customer').toString();
+        if (raw['roles'] is List) {
+          cachedRoles = (raw['roles'] as List).map((e) => e.toString()).toList();
+        }
         cachedFirst = (raw['firstName'] ?? '').toString();
         cachedLast = (raw['lastName'] ?? '').toString();
         if ((raw['phone'] ?? '').toString().isNotEmpty) {
@@ -289,6 +347,7 @@ class AuthService extends GetxService {
       firstName: cachedFirst,
       lastName: cachedLast,
       role: cachedRole,
+      roles: cachedRoles,
     );
     _userDocSub = _db.collection('users').doc(u.uid).snapshots().listen(
       (_) => refreshProfile(),
@@ -311,29 +370,42 @@ class AuthService extends GetxService {
       final d = snap.data() ?? <String, dynamic>{};
       // الدور الرسمي يأتي من claims (لا يمكن للعميل تعديله بنفسه).
       String role = 'customer';
+      List<String> resolvedRoles = <String>[];
       String? claimRole;
+      List<String> claimRoles = <String>[];
       try {
         final token = await u.getIdTokenResult(false);
         final rawClaim = token.claims?['role'];
         if (rawClaim is String && rawClaim.isNotEmpty) claimRole = rawClaim;
+        final rawClaimsList = token.claims?['roles'];
+        if (rawClaimsList is List) {
+          claimRoles = rawClaimsList.map((e) => e.toString()).where((e) => staffRoles.contains(e)).toList();
+        }
       } catch (_) {}
 
       final email = (u.email ?? '').toLowerCase().trim();
       final docRole = (d['role'] as String?) ?? '';
+      final docRoles = d['roles'] is List
+          ? (d['roles'] as List).map((e) => e.toString()).where((e) => staffRoles.contains(e)).toList()
+          : <String>[];
+
       if (claimRole != null && claimRole.isNotEmpty) {
         role = claimRole;
+        resolvedRoles = claimRoles;
       } else if (docRole.isNotEmpty && docRole != 'customer') {
         role = docRole;
+        resolvedRoles = docRoles;
       }
 
       if (mainManagerEmails.contains(email)) {
         role = 'manager';
+        resolvedRoles = ['manager'];
         if (docRole != 'manager') {
           try {
             await FirebaseFirestore.instance
                 .collection('users')
                 .doc(u.uid)
-                .set({'role': 'manager', 'email': email}, SetOptions(merge: true));
+                .set({'role': 'manager', 'roles': ['manager'], 'email': email}, SetOptions(merge: true));
           } catch (_) {}
         }
       } else if (email.isNotEmpty) {
@@ -343,23 +415,32 @@ class AuthService extends GetxService {
               .doc(email)
               .get();
           if (inv.exists && inv.data() != null) {
-            final invActive = (inv.data()?['active'] ?? true) == true;
-            final invRole = (inv.data()?['role'] ?? '').toString();
+            final invData = inv.data()!;
+            final invActive = (invData['active'] ?? true) == true;
+            final invRole = (invData['role'] ?? '').toString();
+            final invRolesList = invData['roles'] is List
+                ? (invData['roles'] as List).map((e) => e.toString()).where((e) => staffRoles.contains(e)).toList()
+                : <String>[];
             if (invActive && staffRoles.contains(invRole)) {
               role = invRole;
-              if (docRole != invRole) {
+              resolvedRoles = <String>{invRole, ...invRolesList}.toList();
+              if (docRole != invRole || docRoles.join(',') != resolvedRoles.join(',')) {
                 try {
                   await FirebaseFirestore.instance
                       .collection('users')
                       .doc(u.uid)
-                      .set({'role': invRole, 'email': email}, SetOptions(merge: true));
+                      .set({'role': invRole, 'roles': resolvedRoles, 'email': email}, SetOptions(merge: true));
                 } catch (_) {}
               }
             } else {
               role = 'customer';
+              resolvedRoles = <String>[];
             }
           }
         } catch (_) {}
+      }
+      if (role != 'customer' && !resolvedRoles.contains(role)) {
+        resolvedRoles = [role, ...resolvedRoles];
       }
       // قراءة النسخة المحلية المخزنة لهذا الحساب (لكل Google UID سجل مستقل)
       Map<String, dynamic> cached = <String, dynamic>{};
@@ -428,6 +509,7 @@ class AuthService extends GetxService {
         firstName: fName,
         lastName: lName,
         role: role,
+        roles: resolvedRoles,
         customerCode: resolvedCode,
         city: city,
         district: district,
@@ -451,6 +533,7 @@ class AuthService extends GetxService {
           'addressLine': addrLine,
           'customerCode': resolvedCode,
           'role': role,
+          'roles': resolvedRoles,
         });
       } catch (_) {}
       if (Get.isRegistered<SavedAccountsService>()) {

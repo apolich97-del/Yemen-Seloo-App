@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,10 +13,11 @@ import '../../core/models/currency.dart';
 import '../../core/models/order.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 import '../orders/order_detail_screen.dart';
 import 'role_guard.dart';
 
-/// التقارير المالية للحوالات حسب الحساب البنكي واليوم والفترة + تصدير PDF.
+/// التقارير المالية للحوالات حسب الحساب البنكي والعملة الفعلية لكل حساب والفترة + تصدير PDF.
 class FinancialReportsTab extends StatefulWidget {
   const FinancialReportsTab({super.key});
 
@@ -77,17 +77,34 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
     });
   }
 
+  String _normDigits(String s) => s.replaceAll(RegExp(r'[^0-9]'), '');
+
+  /// مطابقة دقيقة للحساب المستلم: 1) ID صريح 2) رقم الحساب الكامل 3) اسم + عملة للطلبات الأقدم.
   String _accountKeyFor(Order o) {
-    if (o.payment.accountId.trim().isNotEmpty) return o.payment.accountId.trim();
-    for (final a in kPaymentAccounts) {
-      if (a.titleAr == o.payment.accountTitleAr ||
-          a.numbers.contains(o.payment.accountNumber)) {
-        return a.id;
+    final rawId = o.payment.accountId.trim();
+    if (rawId.isNotEmpty && accountById(rawId) != null) return rawId;
+
+    final rawNum = _normDigits(o.payment.accountNumber);
+    if (rawNum.isNotEmpty) {
+      for (final a in kPaymentAccounts) {
+        if (a.numbers.any((n) => _normDigits(n) == rawNum)) return a.id;
       }
     }
-    return o.payment.accountTitleAr.isNotEmpty
-        ? o.payment.accountTitleAr
-        : (o.payment.accountNumber.isNotEmpty ? o.payment.accountNumber : 'other');
+
+    final rawTitle = o.payment.accountTitleAr.trim();
+    if (rawTitle.isNotEmpty) {
+      final exactSameCurr = kPaymentAccounts.where(
+        (a) => a.titleAr == rawTitle && a.supports(o.currency),
+      );
+      if (exactSameCurr.isNotEmpty) return exactSameCurr.first.id;
+      for (final a in kPaymentAccounts) {
+        if (a.titleAr == rawTitle) return a.id;
+      }
+    }
+
+    if (rawId.isNotEmpty) return rawId;
+    if (o.payment.accountNumber.trim().isNotEmpty) return o.payment.accountNumber.trim();
+    return rawTitle.isNotEmpty ? rawTitle : 'other';
   }
 
   String _accountTitleFor(String key, List<Order> orders) {
@@ -101,11 +118,24 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
     return key == 'other' ? 'حساب غير محدد' : key;
   }
 
-  double _amountSar(Order o) {
-    if (o.payment.amount <= 0) return 0;
-    if (o.currency == AppCurrency.sar) return o.payment.amount;
-    if (o.exchangeRate > 0) return o.payment.amount / o.exchangeRate;
-    return o.payment.amount;
+  Map<AppCurrency, double> _totalsByCurrency(List<Order> list) {
+    final out = <AppCurrency, double>{};
+    for (final o in list) {
+      if (o.payment.amount <= 0) continue;
+      out[o.currency] = (out[o.currency] ?? 0) + o.payment.amount;
+    }
+    return out;
+  }
+
+  String _currencyTotalsLine(Map<AppCurrency, double> totals) {
+    if (totals.isEmpty) return '0';
+    const order = [AppCurrency.sar, AppCurrency.south, AppCurrency.north, AppCurrency.usd];
+    final parts = <String>[];
+    for (final c in order) {
+      final v = totals[c] ?? 0;
+      if (v > 0) parts.add(formatMoney(v, c));
+    }
+    return parts.isEmpty ? '0' : parts.join('  |  ');
   }
 
   bool _isConfirmed(Order o) =>
@@ -134,8 +164,7 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
       final periodLabel = _fromDate != null && _toDate != null
           ? '${_fmtDate(_fromDate!)} إلى ${_fmtDate(_toDate!)}'
           : 'جميع الفترات';
-      final totalSar =
-          filtered.fold<double>(0, (s, o) => s + _amountSar(o));
+      final overallCurrText = _currencyTotalsLine(_totalsByCurrency(filtered));
 
       final doc = pw.Document(
         title: 'التقرير المالي للحوالات — يمن سيلو',
@@ -165,14 +194,14 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
                   ),
                   pw.SizedBox(height: 4),
                   pw.Text(
-                    'عدد الحوالات: ${filtered.length}  |  الإجمالي التقريبي بالريال السعودي: ${totalSar.toStringAsFixed(2)} ر.س',
+                    'عدد الحوالات: ${filtered.length}  |  الإجمالي حسب العملة: $overallCurrText',
                     style: t(10.5, b: true, c: PdfColor.fromInt(0xFFFDE68A)),
                   ),
                 ],
               ),
             ),
             pw.SizedBox(height: 12),
-            pw.Text('ملخص الحوالات لكل حساب',
+            pw.Text('ملخص الحوالات لكل حساب (بالعملة الفعلية للحوالة)',
                 style: t(12, b: true, c: PdfColor.fromInt(0xFF5B21B6))),
             pw.SizedBox(height: 6),
             pw.Table(
@@ -189,12 +218,11 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
                         child: pw.Text('العدد', style: t(9.5, b: true))),
                     pw.Padding(
                         padding: const pw.EdgeInsets.all(6),
-                        child: pw.Text('الإجمالي (ر.س)', style: t(9.5, b: true))),
+                        child: pw.Text('الإجمالي الفعلي', style: t(9.5, b: true))),
                   ],
                 ),
                 ...byAccount.entries.map((e) {
-                  final sum =
-                      e.value.fold<double>(0, (s, o) => s + _amountSar(o));
+                  final currStr = _currencyTotalsLine(_totalsByCurrency(e.value));
                   return pw.TableRow(children: [
                     pw.Padding(
                         padding: const pw.EdgeInsets.all(6),
@@ -205,8 +233,7 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
                         child: pw.Text('${e.value.length}', style: t(9))),
                     pw.Padding(
                         padding: const pw.EdgeInsets.all(6),
-                        child: pw.Text('${sum.toStringAsFixed(2)} SAR',
-                            style: t(9, b: true))),
+                        child: pw.Text(currStr, style: t(9, b: true))),
                   ]);
                 }),
               ],
@@ -223,60 +250,55 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
                   children: [
                     pw.Padding(
                         padding: const pw.EdgeInsets.all(5),
-                        child: pw.Text('الطلب', style: t(9, b: true))),
+                        child: pw.Text('الطلب', style: t(8.5, b: true))),
                     pw.Padding(
                         padding: const pw.EdgeInsets.all(5),
-                        child: pw.Text('المرسل / المرجع', style: t(9, b: true))),
+                        child: pw.Text('المرسل', style: t(8.5, b: true))),
                     pw.Padding(
                         padding: const pw.EdgeInsets.all(5),
-                        child: pw.Text('الحساب', style: t(9, b: true))),
+                        child: pw.Text('الحساب', style: t(8.5, b: true))),
                     pw.Padding(
                         padding: const pw.EdgeInsets.all(5),
-                        child: pw.Text('المبلغ', style: t(9, b: true))),
+                        child: pw.Text('المبلغ المحوّل', style: t(8.5, b: true))),
                     pw.Padding(
                         padding: const pw.EdgeInsets.all(5),
-                        child: pw.Text('الحالة', style: t(9, b: true))),
+                        child: pw.Text('التاريخ', style: t(8.5, b: true))),
                   ],
                 ),
-                ...filtered.map((o) => pw.TableRow(children: [
-                      pw.Padding(
-                          padding: const pw.EdgeInsets.all(5),
-                          child: pw.Text(
-                              '${o.orderNo}\n${_fmtDate(o.payment.submittedAt ?? o.createdAt)}',
-                              style: t(8.5))),
-                      pw.Padding(
-                          padding: const pw.EdgeInsets.all(5),
-                          child: pw.Text(
-                              '${o.payment.senderName}\n${o.payment.refNo}',
-                              style: t(8.5))),
-                      pw.Padding(
-                          padding: const pw.EdgeInsets.all(5),
-                          child: pw.Text(o.payment.accountTitleAr,
-                              style: t(8.5))),
-                      pw.Padding(
-                          padding: const pw.EdgeInsets.all(5),
-                          child: pw.Text(
-                              '${formatMoney(o.payment.amount, o.currency)}\n(${_amountSar(o).toStringAsFixed(2)} SAR)',
-                              style: t(8.5))),
-                      pw.Padding(
-                          padding: const pw.EdgeInsets.all(5),
-                          child: pw.Text(
-                              _isConfirmed(o) ? 'مؤكدة' : 'قيد المراجعة',
-                              style: t(8.5))),
-                    ])),
+                ...filtered.map((o) {
+                  final dt = o.payment.submittedAt ?? o.createdAt;
+                  final accTitle = _accountTitleFor(_accountKeyFor(o), allSource);
+                  return pw.TableRow(children: [
+                    pw.Padding(
+                        padding: const pw.EdgeInsets.all(5),
+                        child: pw.Text(o.orderNo, style: t(8))),
+                    pw.Padding(
+                        padding: const pw.EdgeInsets.all(5),
+                        child: pw.Text(o.payment.senderName, style: t(8))),
+                    pw.Padding(
+                        padding: const pw.EdgeInsets.all(5),
+                        child: pw.Text(accTitle, style: t(8))),
+                    pw.Padding(
+                        padding: const pw.EdgeInsets.all(5),
+                        child: pw.Text(formatMoney(o.payment.amount, o.currency),
+                            style: t(8, b: true))),
+                    pw.Padding(
+                        padding: const pw.EdgeInsets.all(5),
+                        child: pw.Text(_fmtDate(dt), style: t(8))),
+                  ]);
+                }),
               ],
             ),
           ],
         ),
       );
+
       final dir = await getTemporaryDirectory();
-      final f = File(
-          '${dir.path}/Yemen-Seloo-Financial-Report-${DateTime.now().millisecondsSinceEpoch}.pdf');
-      await f.writeAsBytes(await doc.save());
-      await Share.shareXFiles([XFile(f.path)],
-          text: 'التقرير المالي للحوالات — يمن سيلو');
+      final out = File('${dir.path}/seloo_financial_report_${DateTime.now().millisecondsSinceEpoch}.pdf');
+      await out.writeAsBytes(await doc.save());
+      await Share.shareXFiles([XFile(out.path)], text: 'التقرير المالي للحوالات — يمن سيلو');
     } catch (e) {
-      Get.snackbar('تعذر تصدير التقرير', '$e');
+      Get.snackbar('تعذر التصدير', '$e');
     } finally {
       if (mounted) setState(() => _exportingPdf = false);
     }
@@ -285,7 +307,7 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
   void _zoomProof(String url, String title) {
     showDialog<void>(
       context: context,
-      builder: (_) => Dialog(
+      builder: (ctx) => Dialog(
         backgroundColor: Colors.black,
         insetPadding: const EdgeInsets.all(10),
         child: Column(
@@ -294,19 +316,19 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
             AppBar(
               backgroundColor: Colors.black,
               foregroundColor: Colors.white,
-              title: Text(title, style: const TextStyle(fontSize: 13)),
+              title: Text(title, style: const TextStyle(fontSize: 12.5)),
               leading: IconButton(
                 icon: const Icon(Icons.close),
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: () => Navigator.of(ctx).pop(),
               ),
             ),
             SizedBox(
-              height: MediaQuery.of(context).size.height * 0.7,
+              height: MediaQuery.of(ctx).size.height * 0.72,
               width: double.infinity,
               child: InteractiveViewer(
                 minScale: 0.7,
                 maxScale: 5.0,
-                child: _ReportProofImage(url: url, fit: BoxFit.contain),
+                child: SelooCachedImage(url: url, fit: BoxFit.contain),
               ),
             ),
           ],
@@ -318,29 +340,29 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
   @override
   Widget build(BuildContext context) {
     return RoleGuard(
-      allow: ['accounting'],
+      allow: const ['manager', 'accounting'],
       child: StreamBuilder<List<Order>>(
         stream: allOrdersStream(limit: 400),
         builder: (context, snap) {
           if (snap.hasError) {
             return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Text('تعذر تحميل التقرير المالي: ${snap.error}',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 12, color: T.muted)),
-              ),
+              child: Text('تعذر تحميل التقارير: ${snap.error}',
+                  style: TextStyle(color: T.danger, fontSize: 12)),
             );
           }
           if (!snap.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
-          final withPayment = snap.data!
+
+          final allOrders = snap.data!;
+          final withPayment = allOrders
               .where((o) =>
-                  !o.payment.isEmpty && o.status != OrderStatus.cancelled)
+                  o.payment.amount > 0 ||
+                  o.payment.proofUrl.isNotEmpty ||
+                  o.payment.senderName.isNotEmpty)
               .toList();
 
-          final inDate = withPayment.where((o) {
+          final periodOrders = withPayment.where((o) {
             final dt = o.payment.submittedAt ?? o.createdAt;
             if (_fromDate != null && dt.isBefore(_fromDate!)) return false;
             if (_toDate != null && dt.isAfter(_toDate!)) return false;
@@ -348,55 +370,46 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
           }).toList();
 
           final byAccountAll = <String, List<Order>>{};
-          for (final o in inDate) {
+          for (final o in periodOrders) {
             final k = _accountKeyFor(o);
-            byAccountAll.putIfAbsent(k, () => <Order>[]).add(o);
+            (byAccountAll[k] ??= <Order>[]).add(o);
           }
 
           final filtered = _accountFilter == 'all'
-              ? inDate
-              : inDate
-                  .where((o) => _accountKeyFor(o) == _accountFilter)
-                  .toList();
+              ? periodOrders
+              : periodOrders.where((o) => _accountKeyFor(o) == _accountFilter).toList();
 
+          final totalByCurr = _totalsByCurrency(filtered);
           final confirmedCount = filtered.where(_isConfirmed).length;
           final pendingCount = filtered.length - confirmedCount;
-          final totalSar =
-              filtered.fold<double>(0, (s, o) => s + _amountSar(o));
 
           return ListView(
             padding: const EdgeInsets.all(14),
             children: [
-              // شريط الفلاتر الزمنية وتصدير PDF
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: T.card,
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: T.border),
                 ),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.analytics_outlined,
-                            size: 18, color: T.primary),
-                        const SizedBox(width: 6),
                         Expanded(
-                          child: Text('التقرير المالي للحوالات البنكية',
+                          child: Text('التقارير المالية للحوالات البنكية',
                               style: TextStyle(
-                                  fontSize: 13.5,
+                                  fontSize: 14,
                                   fontWeight: FontWeight.w900,
                                   color: T.text)),
                         ),
                         FilledButton.icon(
                           onPressed: _exportingPdf || filtered.isEmpty
                               ? null
-                              : () => _exportPdf(
-                                  filtered, byAccountAll, withPayment),
-                          icon: const Icon(Icons.picture_as_pdf_outlined,
-                              size: 16),
+                              : () => _exportPdf(filtered, byAccountAll, withPayment),
+                          icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
                           label: Text(
                             _exportingPdf ? 'تجهيز...' : 'تصدير PDF',
                             style: const TextStyle(fontSize: 11),
@@ -416,9 +429,7 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
                         ActionChip(
                           avatar: const Icon(Icons.date_range, size: 15),
                           label: Text(
-                            _period == 'custom' &&
-                                    _fromDate != null &&
-                                    _toDate != null
+                            _period == 'custom' && _fromDate != null && _toDate != null
                                 ? '${_fmtDate(_fromDate!)} → ${_fmtDate(_toDate!)}'
                                 : 'نطاق مخصص',
                             style: const TextStyle(fontSize: 11),
@@ -475,7 +486,6 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
               ),
               const SizedBox(height: 12),
 
-              // مؤشرات التقرير العام / المصفى
               Row(
                 children: [
                   _kpiCard('عدد الحوالات', '${filtered.length}', T.primary),
@@ -487,7 +497,7 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
               ),
               const SizedBox(height: 8),
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(13),
                 decoration: BoxDecoration(
                   gradient: const LinearGradient(
                     colors: [AppColors.primary, AppColors.primaryDark],
@@ -496,25 +506,46 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
                   ),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('إجمالي المبالغ المحوّلة (المعادل بالر.س)',
+                    const Text('إجمالي الحوالات بالعملة الفعلية لكل حساب',
                         style: TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w700,
                             color: Colors.white70)),
-                    Text('${totalSar.toStringAsFixed(2)} ر.س',
-                        style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w900,
-                            color: Colors.amberAccent)),
+                    const SizedBox(height: 8),
+                    if (totalByCurr.isEmpty)
+                      const Text('لا توجد حوالات مطابقة',
+                          style: TextStyle(color: Colors.white, fontSize: 13))
+                    else
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final c in [AppCurrency.sar, AppCurrency.south, AppCurrency.north, AppCurrency.usd])
+                            if ((totalByCurr[c] ?? 0) > 0)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withOpacity(.14),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  '${c.labelAr}: ${formatMoney(totalByCurr[c]!, c)}',
+                                  style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w900,
+                                      color: Colors.amberAccent),
+                                ),
+                              ),
+                        ],
+                      ),
                   ],
                 ),
               ),
               const SizedBox(height: 14),
 
-              // تقرير كل حساب بمفرده
               Text('تقرير الحوالات لكل حساب بمفرده',
                   style: TextStyle(
                       fontSize: 13, fontWeight: FontWeight.w900, color: T.text)),
@@ -535,17 +566,10 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
               else
                 ...byAccountAll.entries.map((entry) {
                   final list = entry.value;
-                  final sumSar =
-                      list.fold<double>(0, (s, o) => s + _amountSar(o));
                   final selected = _accountFilter == entry.key;
-                  final byCurr = <AppCurrency, double>{};
-                  for (final o in list) {
-                    byCurr[o.currency] =
-                        (byCurr[o.currency] ?? 0) + o.payment.amount;
-                  }
-                  final currSummary = byCurr.entries
-                      .map((e) => formatMoney(e.value, e.key))
-                      .join(' · ');
+                  final byCurr = _totalsByCurrency(list);
+                  final knownAcc = accountById(entry.key);
+                  final multiCurr = (knownAcc != null && knownAcc.currencies.length > 1) || byCurr.length > 1;
 
                   return InkWell(
                     onTap: () => setState(() =>
@@ -561,29 +585,49 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
                         border: Border.all(
                             color: selected ? AppColors.primary : T.border),
                       ),
-                      child: Row(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(_accountTitleFor(entry.key, withPayment),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(_accountTitleFor(entry.key, withPayment),
                                     style: TextStyle(
                                         fontSize: 12.5,
                                         fontWeight: FontWeight.w800,
                                         color: T.text)),
-                                const SizedBox(height: 3),
-                                Text('${list.length} حوالة · $currSummary',
-                                    style: TextStyle(
-                                        fontSize: 10.5, color: T.muted)),
-                              ],
-                            ),
+                              ),
+                              Text('${list.length} حوالة',
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      color: T.primary)),
+                            ],
                           ),
-                          Text('${sumSar.toStringAsFixed(2)} ر.س',
-                              style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w900,
-                                  color: T.primary)),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: byCurr.entries.map((e) {
+                              final cnt = list.where((o) => o.currency == e.key).length;
+                              return Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: T.soft,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  multiCurr
+                                      ? '${e.key.labelAr} ($cnt): ${formatMoney(e.value, e.key)}'
+                                      : formatMoney(e.value, e.key),
+                                  style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w900,
+                                      color: T.text),
+                                ),
+                              );
+                            }).toList(),
+                          ),
                         ],
                       ),
                     ),
@@ -598,6 +642,7 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
               ...filtered.map((o) {
                 final ok = _isConfirmed(o);
                 final dt = o.payment.submittedAt ?? o.createdAt;
+                final resolvedTitle = _accountTitleFor(_accountKeyFor(o), withPayment);
                 return Card(
                   margin: const EdgeInsets.only(bottom: 8),
                   child: Padding(
@@ -622,8 +667,7 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 8, vertical: 2),
                               decoration: BoxDecoration(
-                                color: (ok ? T.success : T.warning)
-                                    .withOpacity(.14),
+                                color: (ok ? T.success : T.warning).withOpacity(.14),
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Text(
@@ -644,7 +688,7 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
                         ),
                         const SizedBox(height: 5),
                         Text(
-                          '${o.payment.accountTitleAr} · المرسل: ${o.payment.senderName}'
+                          '$resolvedTitle · المرسل: ${o.payment.senderName}'
                           '${o.payment.refNo.isNotEmpty ? ' · مرجع: ${o.payment.refNo}' : ''}',
                           style: TextStyle(fontSize: 11, color: T.muted),
                         ),
@@ -653,7 +697,7 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              '${_fmtDate(dt)} · المعادل: ${_amountSar(o).toStringAsFixed(2)} ر.س',
+                              '${_fmtDate(dt)} · ${o.currency.labelAr}',
                               style: TextStyle(fontSize: 10.5, color: T.muted),
                             ),
                             if (o.payment.proofUrl.isNotEmpty)
@@ -708,29 +752,4 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
           ),
         ),
       );
-}
-
-class _ReportProofImage extends StatelessWidget {
-  final String url;
-  final BoxFit fit;
-  const _ReportProofImage({required this.url, this.fit = BoxFit.contain});
-
-  @override
-  Widget build(BuildContext context) {
-    if (url.startsWith('data:')) {
-      try {
-        final idx = url.indexOf(',');
-        final bytes = base64Decode(idx >= 0 ? url.substring(idx + 1) : url);
-        return Image.memory(bytes, fit: fit);
-      } catch (_) {
-        return const Center(child: Icon(Icons.broken_image_outlined));
-      }
-    }
-    return Image.network(
-      url,
-      fit: fit,
-      errorBuilder: (_, __, ___) =>
-          const Center(child: Icon(Icons.broken_image_outlined)),
-    );
-  }
 }

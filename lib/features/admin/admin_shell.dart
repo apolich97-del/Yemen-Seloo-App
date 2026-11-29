@@ -31,51 +31,75 @@ class AdminShell extends StatefulWidget {
   State<AdminShell> createState() => _AdminShellState();
 }
 
-/// تحكم تنقّل داخل لوحة الإدارة (تستخدمه لوحة المعلومات للانتقال).
-/// يعمل بالاسم لا بالرقم، لأن ترتيب التبويبات يختلف حسب الدور.
+/// تحكم تنقّل داخل لوحة الإدارة مع دعم التوجيه لتبويب فرعي ومرشح مرحلة.
 class AdminNav extends GetxController {
   final RxString label = 'لوحة المعلومات'.obs;
-  void goTo(String name) => label.value = name;
+  final RxInt subTab = (-1).obs;
+  final RxString stageFilter = ''.obs;
+  final RxInt navNonce = 0.obs;
+
+  void goTo(String name, {int tab = -1, String filter = ''}) {
+    subTab.value = tab;
+    stageFilter.value = filter;
+    label.value = name;
+    navNonce.value++;
+  }
 }
 
 class _AdminShellState extends State<AdminShell> {
   late final AdminNav _nav = Get.put(AdminNav(), permanent: false);
 
-  /// تبويبات كل دور: المحاسب، الشحن، خدمة العملاء، المدير.
-  static List<_TabDef> _tabsFor(String role) {
-    const dash = _TabDef('لوحة المعلومات', Icons.dashboard_outlined);
-    const customers = _TabDef('العملاء', Icons.people_outline);
-    const orders = _TabDef('الطلبات', Icons.receipt_long_outlined);
-    const pays = _TabDef('المدفوعات', Icons.account_balance_wallet_outlined);
-    const ops = _TabDef('غرفة المشتريات', Icons.hub_outlined);
-    const sorting = _TabDef('الفرز والتوصيل', Icons.qr_code_scanner);
-    const control = _TabDef('الرقابة والاستثناءات', Icons.policy_outlined);
-    const cardLedger = _TabDef('دفتر البطاقة والأرباح', Icons.credit_card_outlined);
-    const reports = _TabDef('التقارير المالية', Icons.analytics_outlined);
-    const receipts = _TabDef('إيصال', Icons.qr_code_2_outlined);
-    const support = _TabDef('دعم العملاء', Icons.support_agent);
-    const ship = _TabDef('الشحن', Icons.local_shipping_outlined);
-    const settings = _TabDef('الإعدادات', Icons.settings_outlined);
-    const catalog = _TabDef('استوديو الكتالوج', Icons.inventory_2_outlined);
-    const reviews = _TabDef('آراء العملاء', Icons.rate_review_outlined);
-    const withdrawals = _TabDef('طلبات السحب', Icons.savings_outlined);
-    const alerts = _TabDef('تنبيهات الدفع', Icons.campaign_outlined);
-    const audit = _TabDef('سجل المحذوفات', Icons.history_edu_outlined);
-    switch (role) {
-      case 'accounting':
-        return [pays, sorting, control, reports, receipts, orders, customers];
-      case 'shipping':
-        return [ship, ops, sorting, control, orders, alerts];
-      case 'courier':
-        return [sorting, control, ship, orders];
-      case 'support':
-        return [support, sorting, control, ops, orders, alerts, receipts, customers];
-      case 'marketer':
-        // مسوّق الكتالوج: الاستوديو والطلبات فقط — بلا مدفوعات أو إعدادات أو فريق.
-        return [catalog, orders];
-      default:
-        return [dash, ops, sorting, control, cardLedger, orders, customers, catalog, pays, reports, receipts, withdrawals, reviews, support, alerts, ship, audit, settings];
+  static const _dash = _TabDef('لوحة المعلومات', Icons.dashboard_outlined);
+  static const _customers = _TabDef('العملاء', Icons.people_outline);
+  static const _orders = _TabDef('الطلبات', Icons.receipt_long_outlined);
+  static const _pays = _TabDef('المدفوعات', Icons.account_balance_wallet_outlined);
+  static const _ops = _TabDef('غرفة المشتريات', Icons.hub_outlined);
+  static const _sorting = _TabDef('الفرز والتوصيل', Icons.qr_code_scanner);
+  static const _control = _TabDef('الرقابة والاستثناءات', Icons.policy_outlined);
+  static const _cardLedger = _TabDef('دفتر البطاقة والأرباح', Icons.credit_card_outlined);
+  static const _reports = _TabDef('التقارير المالية', Icons.analytics_outlined);
+  static const _receipts = _TabDef('إيصال', Icons.qr_code_2_outlined);
+  static const _support = _TabDef('دعم العملاء', Icons.support_agent);
+  static const _ship = _TabDef('الشحن', Icons.local_shipping_outlined);
+  static const _settings = _TabDef('الإعدادات', Icons.settings_outlined);
+  static const _catalog = _TabDef('استوديو الكتالوج', Icons.inventory_2_outlined);
+  static const _reviews = _TabDef('آراء العملاء', Icons.rate_review_outlined);
+  static const _withdrawals = _TabDef('طلبات السحب', Icons.savings_outlined);
+  static const _alerts = _TabDef('تنبيهات الدفع', Icons.campaign_outlined);
+  static const _audit = _TabDef('سجل المحذوفات', Icons.history_edu_outlined);
+
+  static const List<_TabDef> _allManagerTabs = [
+    _dash, _ops, _sorting, _control, _cardLedger, _orders, _customers,
+    _catalog, _pays, _reports, _receipts, _withdrawals, _reviews,
+    _support, _alerts, _ship, _audit, _settings,
+  ];
+
+  static List<_TabDef> _tabsForSingleRole(String role) => switch (role) {
+        'manager' || 'owner' => _allManagerTabs,
+        'support' => [_support, _orders, _customers, _alerts, _receipts, _ops, _sorting, _control],
+        'marketer' => [_catalog, _orders, _dash],
+        'couponer' => [_ops],
+        'divider' => [_ops, _orders, _control],
+        'uploader' => [_ops, _orders, _control],
+        'shipping' => [_ops, _ship, _sorting, _control, _orders, _alerts],
+        'sorter' => [_sorting, _ops, _control],
+        'consolidator' => [_sorting, _ops, _control, _orders],
+        'gov_shipping' => [_sorting, _ship, _orders, _control],
+        'courier' => [_sorting, _ship, _orders, _control],
+        'accounting' => [_pays, _reports, _receipts, _withdrawals, _orders, _customers, _sorting, _control],
+        _ => [_orders],
+      };
+
+  static List<_TabDef> _tabsForRoles(AuthService auth) {
+    if (auth.isManager) return _allManagerTabs;
+    final seen = <String>{};
+    final out = <_TabDef>[];
+    for (final r in auth.roles) {
+      for (final t in _tabsForSingleRole(r)) {
+        if (seen.add(t.label)) out.add(t);
+      }
     }
+    return out.isEmpty ? [_orders] : out;
   }
 
   @override
@@ -92,7 +116,7 @@ class _AdminShellState extends State<AdminShell> {
         );
       }
       final wide = MediaQuery.of(context).size.width >= 900;
-      final tabs = _tabsFor(auth.role);
+      final tabs = _tabsForRoles(auth);
       final wanted = _nav.label.value;
       final found = tabs.indexWhere((t) => t.label == wanted);
       final idx = (found < 0 ? 0 : found).clamp(0, tabs.length - 1);
@@ -125,7 +149,7 @@ class _AdminShellState extends State<AdminShell> {
                 selectedIndex: idx,
                 backgroundColor: T.card,
                 indicatorColor: AppColors.primary.withOpacity(.12),
-                onDestinationSelected: (i) => _nav.label.value = tabs[i].label,
+                onDestinationSelected: (i) => _nav.goTo(tabs[i].label),
                 leading: const Padding(
                   padding: EdgeInsets.symmetric(vertical: 20),
                   child: Text('يمن سيلو · إدارة',
@@ -151,7 +175,7 @@ class _AdminShellState extends State<AdminShell> {
             Padding(
               padding: const EdgeInsets.only(left: 12),
               child: Center(
-                child: Text(auth.role,
+                child: Text(auth.roleLabelAr,
                     style: TextStyle(fontSize: 11, color: T.muted)),
               ),
             ),
@@ -171,7 +195,7 @@ class _AdminShellState extends State<AdminShell> {
                   final active = i == idx;
                   return InkWell(
                     borderRadius: BorderRadius.circular(12),
-                    onTap: () => _nav.label.value = tabs[i].label,
+                    onTap: () => _nav.goTo(tabs[i].label),
                     child: Container(
                       margin: const EdgeInsets.symmetric(horizontal: 3),
                       padding: const EdgeInsets.symmetric(

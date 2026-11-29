@@ -5,6 +5,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../../core/services/settings_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/seloo_cached_image.dart';
 import '../../cart/application/cart_counter.dart';
 import '../../cart/data/seloo_cart_service.dart';
 import '../../cart/domain/cart_item.dart';
@@ -196,8 +197,9 @@ class _StoreTabState extends State<StoreTab> {
         return Image.memory(base64Decode(b64), height: 170, width: double.infinity, fit: BoxFit.cover);
       } catch (_) {}
     }
-    return Image.network(src, height: 170, width: double.infinity, fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => Container(height: 170, width: double.infinity, color: T.soft,
+    return SelooCachedImage(
+        url: src, height: 170, width: double.infinity, fit: BoxFit.cover,
+        errorWidget: Container(height: 170, width: double.infinity, color: T.soft,
             child: Icon(Icons.broken_image_outlined, size: 30, color: T.muted)));
   }
 

@@ -14,12 +14,33 @@ service cloud.firestore {
         'abode212k@gmail.com'
       ];
     }
-    function inviteRole() {
+    function allStaffRoles() {
+      return [
+        'manager', 'owner', 'support', 'marketer',
+        'couponer', 'divider', 'uploader', 'shipping',
+        'sorter', 'consolidator', 'gov_shipping', 'courier', 'accounting'
+      ];
+    }
+    function inviteDocExists() {
       return myEmail() != ''
-          && exists(/databases/$(database)/documents/staff_invites/$(myEmail()))
-          && get(/databases/$(database)/documents/staff_invites/$(myEmail())).data.active != false
-        ? get(/databases/$(database)/documents/staff_invites/$(myEmail())).data.role
+          && exists(/databases/$(database)/documents/staff_invites/$(myEmail()));
+    }
+    function inviteDocData() {
+      return get(/databases/$(database)/documents/staff_invites/$(myEmail())).data;
+    }
+    function inviteActive() {
+      return !inviteDocExists() || inviteDocData().get('active', true) != false;
+    }
+    function inviteRole() {
+      return inviteDocExists() && inviteDocData().get('active', true) != false
+        ? inviteDocData().get('role', 'customer')
         : 'customer';
+    }
+    function userDocExists() {
+      return auth() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    function userDocData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
     // أولوية للدعوة النشطة والمدير الرئيسي لمنع بقاء الصلاحيات بعد حذف الموظف.
     function roleOf() {
@@ -27,23 +48,36 @@ service cloud.firestore {
         ? 'manager'
         : (inviteRole() != 'customer'
             ? inviteRole()
-            : ((exists(/databases/$(database)/documents/users/$(request.auth.uid))
-                && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in [
-                  'manager', 'marketer', 'accounting', 'shipping', 'support', 'courier'
-                ]
-                && (myEmail() == ''
-                    || !exists(/databases/$(database)/documents/staff_invites/$(myEmail()))
-                    || get(/databases/$(database)/documents/staff_invites/$(myEmail())).data.active != false))
-              ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+            : ((userDocExists()
+                && userDocData().get('role', 'customer') in allStaffRoles()
+                && inviteActive())
+              ? userDocData().get('role', 'customer')
               : 'customer'));
     }
+    function rolesOf() {
+      return isMainManager()
+        ? ['manager']
+        : (inviteDocExists() && inviteDocData().get('active', true) != false
+            ? (inviteDocData().get('roles', []).size() > 0
+                ? inviteDocData().get('roles', [])
+                : [inviteDocData().get('role', 'customer')])
+            : (userDocExists() && inviteActive()
+                ? (userDocData().get('roles', []).size() > 0
+                    ? userDocData().get('roles', [])
+                    : [userDocData().get('role', 'customer')])
+                : ['customer']));
+    }
+    function hasRole(r) {
+      return auth() && (isMainManager() || roleOf() == r || r in rolesOf());
+    }
+    function hasAnyRole(list) {
+      return auth() && (isMainManager() || roleOf() in list || rolesOf().hasAny(list));
+    }
     function staff() {
-      return auth() && (isMainManager() || roleOf() in [
-        'manager', 'marketer', 'accounting', 'shipping', 'support', 'courier'
-      ]);
+      return auth() && (isMainManager() || roleOf() in allStaffRoles() || rolesOf().hasAny(allStaffRoles()));
     }
     function isManager() {
-      return auth() && (isMainManager() || roleOf() == 'manager');
+      return auth() && (isMainManager() || roleOf() in ['manager', 'owner'] || rolesOf().hasAny(['manager', 'owner']));
     }
     function proofOk(p, minAmount) {
       return p.proofUrl is string && p.proofUrl.size() > 0
@@ -69,10 +103,10 @@ service cloud.firestore {
         || isMainManager()
       );
       allow update: if isManager()
-        && request.resource.data.diff(resource.data).affectedKeys().hasAny(['role'])
-        && request.resource.data.role in ['customer','marketer','manager','accounting','shipping','courier','support'];
+        && request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'roles'])
+        && request.resource.data.role in ['customer','manager','owner','support','marketer','couponer','divider','uploader','shipping','sorter','consolidator','gov_shipping','courier','accounting'];
       allow update: if isManager()
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role']);
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'roles']);
       allow update: if staff()
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['staffNotes', 'notesUpdatedAt', 'notesUpdatedBy', 'customerTier', 'deferredCreditLimitSar']);
@@ -132,7 +166,7 @@ service cloud.firestore {
 
       // صلاحيات الطاقم المقسمة بدقة حسب الدور:
       allow update: if isManager();
-      allow update: if roleOf() == 'accounting'
+      allow update: if hasRole('accounting')
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['status', 'payment', 'paidTotalLocal', 'remainingLocal', 'upfrontDueLocal',
                        'refunds', 'refundedTotalSar', 'editingLocked', 'approvedAt', 'approvedByName',
@@ -145,7 +179,7 @@ service cloud.firestore {
                        'courierName', 'courierPhone', 'proofImageUrl',
                        'customerSignatureUrl', 'signedAt', 'signedByUid', 'signedByName', 'deliverySigned',
                        'deliveryPinVerified', 'timeline', 'updatedAt']);
-      allow update: if roleOf() == 'support'
+      allow update: if hasRole('support')
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['priceSyncStatus', 'priceSyncNote', 'proposedItems', 'proposedSubtotalSar',
                        'proposedTotalSar', 'proposedTotalLocal', 'replacementStatus', 'replacementAlert', 'replacementProposal',
@@ -168,7 +202,7 @@ service cloud.firestore {
           && request.resource.data.amountLocal is number
           && request.resource.data.amountLocal > 0
           && get(/databases/$(database)/documents/orders/$(o)).data.userId == me();
-        allow update: if isManager() || roleOf() == 'accounting';
+        allow update: if isManager() || hasRole('accounting');
         allow delete: if isManager();
       }
       match /messages/{m} {
@@ -212,7 +246,7 @@ service cloud.firestore {
     match /products/{g} { allow read: if true; allow write: if staff(); }
     match /catalog/{c} {
       allow read: if true;
-      allow create, update: if auth() && (isManager() || roleOf() == 'marketer');
+      allow create, update: if auth() && (isManager() || hasRole('marketer'));
       allow delete: if isManager();
     }
     match /coupons/{c} {
@@ -228,7 +262,7 @@ service cloud.firestore {
 
     match /checkout_alerts/{a} {
       allow read: if true;
-      allow create, update: if auth() && roleOf() in ['manager', 'support', 'shipping'];
+      allow create, update: if auth() && hasAnyRole(['manager', 'support', 'shipping']);
       allow delete: if isManager();
     }
 
@@ -267,7 +301,7 @@ service cloud.firestore {
     }
     match /wallets/{uid} {
       allow read: if auth() && (uid == me() || staff());
-      allow create, update: if isManager() || roleOf() == 'accounting';
+      allow create, update: if isManager() || hasRole('accounting');
       allow update: if auth() && uid == me()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balanceSar', 'movements', 'updatedAt'])
         && request.resource.data.balanceSar is number
@@ -283,7 +317,7 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && request.resource.data.amountSar is number
         && request.resource.data.amountSar > 0;
-      allow update: if isManager() || roleOf() == 'accounting';
+      allow update: if isManager() || hasRole('accounting');
       allow delete: if isManager();
     }
     match /reviews/{r} {
@@ -312,12 +346,16 @@ service cloud.firestore {
       allow read, write: if isManager();
     }
     match /shein_account_coupons/{c} {
-      allow read, create, update: if staff();
-      allow delete: if isManager();
+      allow read: if staff();
+      allow create, update: if hasAnyRole(['manager', 'couponer', 'divider', 'uploader']);
+      allow delete: if isManager() || hasRole('couponer');
     }
     match /sorting_records/{r} {
       allow read, create, update: if staff();
-      allow delete: if isManager();
+      allow delete: if isManager()
+        || (hasRole('sorter') && resource.data.get('status', '') == 'sorted')
+        || (hasRole('consolidator') && resource.data.get('status', '') in ['sorted', 'consolidated'])
+        || (hasRole('shipping') && resource.data.get('status', '') == 'assigned');
     }
     match /delivery_notes/{n} {
       allow read, create, update: if staff();
@@ -325,11 +363,14 @@ service cloud.firestore {
     }
     match /delivery_collections/{d} {
       allow read, create, update: if staff();
-      allow delete: if isManager();
+      allow delete: if isManager()
+        || (hasAnyRole(['courier', 'gov_shipping']) && resource.data.get('accountingApproved', false) == false);
     }
     match /shein_shipments/{s} {
       allow read, create, update: if staff();
-      allow delete: if isManager();
+      allow delete: if isManager()
+        || (hasRole('divider') && resource.data.get('statusStage', '') == 'division_prep')
+        || (hasRole('uploader') && resource.data.get('statusStage', '') == 'ordered');
     }
     match /{document=**} { allow read, write: if false; }
   }

@@ -12,11 +12,13 @@ import '../../core/services/auth_service.dart';
 import '../../core/services/manager_ops_service.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 import '../../core/widgets/signature_pad_widget.dart';
+import 'admin_shell.dart';
 import 'role_guard.dart';
 
 /// مصنع الفرز والتجميع والتبليغ والتوصيل (المراحل 6 إلى 9):
-/// 1) تحضيرات أولية للفرز (المرحلة 6 — شحنات السعودية)
+/// 1) تحضيرات أولية للفرز (المرحلة 6 — شحنات السعودية + شحن المحافظات)
 /// 2) قيد الفرز والباركود (المرحلة 7 — مُرسل + مُفرِز + كشف الفرز + كرت الفرز)
 /// 3) المُجمّع والقطع الناقصة (المرحلة 7ج — تجميع الكيس + بلاغ وخصم الناقص)
 /// 4) تم التجهيز والتبليغ (المرحلة 8 — فريق خدمة العملاء)
@@ -34,9 +36,28 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
   late final ManagerOpsService _ops = Get.isRegistered<ManagerOpsService>()
       ? Get.find<ManagerOpsService>()
       : Get.put(ManagerOpsService(), permanent: true);
+  Worker? _navWorker;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncNavSubTab();
+    _navWorker = ever<int>(AdminNav.navNonce, (_) => _syncNavSubTab());
+  }
+
+  void _syncNavSubTab() {
+    if (AdminNav.current.value != 'الفرز والتوصيل') return;
+    final sub = AdminNav.subTab.value;
+    if (sub >= 0 && sub < _tabs.length && _tabs.index != sub) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _tabs.index != sub) _tabs.animateTo(sub);
+      });
+    }
+  }
 
   @override
   void dispose() {
+    _navWorker?.dispose();
     _tabs.dispose();
     super.dispose();
   }
@@ -83,7 +104,7 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
               child: InteractiveViewer(
                 minScale: 0.7,
                 maxScale: 5.0,
-                child: _SortImg(url: url, fit: BoxFit.contain),
+                child: SelooCachedImage(imageUrl: url, fit: BoxFit.contain),
               ),
             ),
           ],
@@ -96,13 +117,25 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
   Widget build(BuildContext context) {
     final auth = Get.find<AuthService>();
     final isManager = auth.isManager;
-    final canAccounting = isManager || auth.role == 'accounting';
+    final canAccounting =
+        isManager || auth.hasAnyRole(const ['accounting', 'owner']);
+    final canGovShipping =
+        isManager || auth.hasAnyRole(const ['gov_shipping', 'shipping']);
     final staffName = (auth.user.value?.displayName ?? '').trim().isNotEmpty
         ? auth.user.value!.displayName
         : (auth.user.value?.email ?? '');
 
     return RoleGuard(
-      allow: const ['manager', 'shipping', 'support', 'courier', 'accounting'],
+      allow: const [
+        'manager',
+        'shipping',
+        'sorter',
+        'consolidator',
+        'gov_shipping',
+        'courier',
+        'support',
+        'accounting',
+      ],
       child: StreamBuilder<List<SheinShipment>>(
         stream: _ops.watchShipments(),
         builder: (context, shipSnap) {
@@ -176,6 +209,8 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
                                   ops: _ops,
                                   shipments: shipments,
                                   records: records,
+                                  isManager: isManager,
+                                  canGovShipping: canGovShipping,
                                   onCopy: _copy,
                                   onZoom: _zoomImage,
                                 ),
@@ -192,6 +227,7 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
                                   ops: _ops,
                                   records: records,
                                   orders: orders,
+                                  isManager: isManager,
                                   canAccounting: canAccounting,
                                   pickImage: _pickCompressedImage,
                                   onCopy: _copy,
@@ -207,6 +243,7 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
                                   ops: _ops,
                                   collections: collections,
                                   orders: orders,
+                                  isManager: isManager,
                                   canAccounting: canAccounting,
                                   staffName: staffName,
                                   pickImage: _pickCompressedImage,
@@ -237,6 +274,8 @@ class _Stage6PrepView extends StatefulWidget {
   final ManagerOpsService ops;
   final List<SheinShipment> shipments;
   final List<SortingRecord> records;
+  final bool isManager;
+  final bool canGovShipping;
   final void Function(String text, String label) onCopy;
   final void Function(BuildContext ctx, String url, String title) onZoom;
 
@@ -244,6 +283,8 @@ class _Stage6PrepView extends StatefulWidget {
     required this.ops,
     required this.shipments,
     required this.records,
+    required this.isManager,
+    required this.canGovShipping,
     required this.onCopy,
     required this.onZoom,
   });
@@ -255,11 +296,7 @@ class _Stage6PrepView extends StatefulWidget {
 class _Stage6PrepViewState extends State<_Stage6PrepView> {
   bool _showAllInTransit = false;
 
-  String _last4(String raw) {
-    final clean = raw.trim();
-    if (clean.length <= 4) return clean;
-    return clean.substring(clean.length - 4);
-  }
+  String _last4(String raw) => ManagerOpsParser.extractSkuLast4(raw);
 
   String _saudiDispatchText(SheinShipment s) {
     final t4 = _last4(s.trackingNo);
@@ -275,6 +312,10 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
           '📆 تاريخ الاستلام: ${s.saudiReceivedDate.isNotEmpty ? s.saudiReceivedDate : s.trackingDateLabel}');
     }
     b.writeln('👤 القسم: ${s.divisionType.emoji} ${s.customerLabel}');
+    if (s.govShippingOffice.isNotEmpty || s.govWaybillNo.isNotEmpty) {
+      b.writeln(
+          '🚌 مكتب المحافظات: ${s.govShippingOffice.isEmpty ? "—" : s.govShippingOffice}${s.govWaybillNo.isNotEmpty ? " · بوليصة: ${s.govWaybillNo}" : ""}');
+    }
     if (s.linkedItems.isNotEmpty) {
       final byOrder = <String, List<ShipmentItemLink>>{};
       for (final item in s.linkedItems) {
@@ -290,6 +331,74 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
       b.writeln('⚙️ المفرز المسند: ${s.assignedSorterName}');
     }
     return b.toString().trim();
+  }
+
+  Future<void> _govShippingDialog(SheinShipment s) async {
+    final officeCtrl = TextEditingController(text: s.govShippingOffice);
+    final waybillCtrl = TextEditingController(text: s.govWaybillNo);
+    const offices = [
+      'أبو هادي للشحن',
+      'الراجحي للنقل',
+      'النجم السريع',
+      'الهدى للنقل',
+      'صنعاء / عدن السريع',
+    ];
+    await showDialog<void>(
+      context: context,
+      builder: (dctx) => StatefulBuilder(
+        builder: (dctx, setSt) => AlertDialog(
+          title: const Text('🚌 شحن المحافظات — مكتب وبوليصة',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: offices
+                      .map((o) => ActionChip(
+                            label: Text(o, style: const TextStyle(fontSize: 10.5)),
+                            onPressed: () => setSt(() => officeCtrl.text = o),
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: officeCtrl,
+                  decoration: const InputDecoration(labelText: 'اسم مكتب النقل / الشحن'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: waybillCtrl,
+                  decoration: const InputDecoration(labelText: 'رقم البوليصة / السند'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dctx).pop(),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton.icon(
+              icon: const Icon(Icons.save_outlined, size: 16),
+              label: const Text('حفظ شحن المحافظات'),
+              onPressed: () async {
+                Navigator.of(dctx).pop();
+                await widget.ops.updateGovShippingDetails(
+                  shipment: s,
+                  officeName: officeCtrl.text.trim(),
+                  waybillNo: waybillCtrl.text.trim(),
+                );
+                Get.snackbar('تم الحفظ ✓', 'تحديث بيانات مكتب المحافظات للشحنة');
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _assignSorterDialog(SheinShipment s) async {
@@ -361,45 +470,8 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
                 await widget.ops.assignShipmentToSorter(
                   shipment: s,
                   sorterName: sorter,
+                  saudiReceivedDate: dateCtrl.text.trim(),
                 );
-                if (dateCtrl.text.trim().isNotEmpty &&
-                    dateCtrl.text.trim() != s.saudiReceivedDate) {
-                  await widget.ops.saveShipment(SheinShipment(
-                    id: s.id,
-                    divisionType: s.divisionType,
-                    customerLabel: s.customerLabel,
-                    sectionPieces: s.sectionPieces,
-                    orderTotalPieces: s.orderTotalPieces,
-                    repeatCount: s.repeatCount,
-                    couponLabel: s.couponLabel,
-                    afterCouponSar: s.afterCouponSar,
-                    collectedSar: s.collectedSar,
-                    accountCode: s.accountCode,
-                    cartUrl: s.cartUrl,
-                    backupScreenshotUrl: s.backupScreenshotUrl,
-                    invoiceImageUrl: s.invoiceImageUrl,
-                    trackingImageUrl: s.trackingImageUrl,
-                    sheinOrderNo: s.sheinOrderNo,
-                    trackingNo: s.trackingNo,
-                    bankCommission: s.bankCommission,
-                    cardId: s.cardId,
-                    cardChargedUsd: s.cardChargedUsd,
-                    cardUnitRateYer: s.cardUnitRateYer,
-                    shippingCostYer: s.shippingCostYer,
-                    milestone: s.milestone,
-                    shipmentDateLabel: s.shipmentDateLabel,
-                    trackingDateLabel: s.trackingDateLabel,
-                    statusStage: 'saudi_received',
-                    linkedItems: s.linkedItems,
-                    assignedSorterName: sorter,
-                    sortingStage: 'assigned',
-                    saudiReceivedDate: dateCtrl.text.trim(),
-                    note: s.note,
-                    createdAt: s.createdAt,
-                    updatedAt: DateTime.now(),
-                    createdBy: s.createdBy,
-                  ), syncOrders: false);
-                }
                 Get.snackbar('تم الإسناد ✓', 'أُسندت الشحنة إلى $sorter');
               },
             ),
@@ -538,6 +610,10 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
                     _chip('🔢 ${s.sectionPieces} قطع (المفروز $sortedCount)'),
                     if (s.accountCode.isNotEmpty) _chip('👑 ${s.accountCode}'),
                     if (s.trackingNo.isNotEmpty) _chip('🟡 ${s.trackingNo}'),
+                    if (s.govShippingOffice.isNotEmpty)
+                      _chip('🚌 ${s.govShippingOffice}'),
+                    if (s.govWaybillNo.isNotEmpty)
+                      _chip('📄 بوليصة ${s.govWaybillNo}'),
                     _chip(s.milestone.labelAr),
                   ],
                 ),
@@ -593,6 +669,12 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
                         'تم نسخ بيانات تحضير الفرز للإرسال',
                       ),
                     ),
+                    if (widget.canGovShipping)
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.directions_bus_outlined, size: 16),
+                        label: const Text('مكتب المحافظات'),
+                        onPressed: () => _govShippingDialog(s),
+                      ),
                     if (s.trackingImageUrl.isNotEmpty)
                       OutlinedButton.icon(
                         icon: const Icon(Icons.image_outlined, size: 16),
@@ -600,7 +682,37 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
                         onPressed: () => widget.onZoom(
                             context, s.trackingImageUrl, 'تتبع ${s.sheinOrderNo}'),
                       ),
+                    if (widget.isManager)
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.undo_outlined, size: 16),
+                        label: const Text('إرجاع للمتابعة'),
+                        onPressed: () async {
+                          final reason = await _askReasonAndConfirm(
+                            context,
+                            title: 'إرجاع الشحنة للمتابعة',
+                            message: 'سيتم إرجاع الشحنة إلى مرحلة «المتابعة بالسعودية».',
+                            confirmLabel: 'تأكيد الإرجاع',
+                          );
+                          if (reason == null) return;
+                          await widget.ops.revertShipmentStage(
+                            shipment: s,
+                            targetStage: 'tracking',
+                            targetMilestone: ShippingMilestone.inTransitSaudi,
+                            reason: reason,
+                          );
+                          Get.snackbar('تم الإرجاع ✓', 'أُعيدت الشحنة إلى مرحلة المتابعة');
+                        },
+                      ),
                   ],
+                ),
+                const SizedBox(height: 8),
+                _LivePreviewCard(
+                  title: 'معاينة بلاغ تحضير الفرز (واتساب)',
+                  text: _saudiDispatchText(s),
+                  onCopy: () => widget.onCopy(
+                    _saudiDispatchText(s),
+                    'تم نسخ بيانات تحضير الفرز للإرسال',
+                  ),
                 ),
               ],
             ),
@@ -689,11 +801,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
     super.dispose();
   }
 
-  String _last4(String raw) {
-    final clean = raw.trim();
-    if (clean.length <= 4) return clean;
-    return clean.substring(clean.length - 4);
-  }
+  String _last4(String raw) => ManagerOpsParser.extractSkuLast4(raw);
 
   String _sortingCardText(SortingRecord r) {
     final b = StringBuffer();
@@ -802,6 +910,8 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
 
   bool _matchesQuery(_SearchCandidate c, String q) {
     if (q.isEmpty) return c.shipmentId.isNotEmpty;
+    final extracted = ManagerOpsParser.extractSkuCode(q);
+    final extracted4 = ManagerOpsParser.extractSkuLast4(q);
     final hay = [
       c.productCode,
       _last4(c.productCode),
@@ -812,7 +922,10 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
       c.sheinOrderNo,
       c.description,
     ].join(' ').toLowerCase();
-    return hay.contains(q);
+    if (hay.contains(q)) return true;
+    if (extracted.isNotEmpty && hay.contains(extracted.toLowerCase())) return true;
+    if (extracted4.length >= 4 && hay.contains(extracted4.toLowerCase())) return true;
+    return false;
   }
 
   Future<void> _openSortingSheet({
@@ -1000,7 +1113,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
               TextField(
                 controller: codeCtrl,
                 decoration: const InputDecoration(
-                    labelText: 'كود المنتج (SKU مثل sk25092872270772302)'),
+                    labelText: 'كود المنتج (SKU مثل se2512... أو sk2509...)'),
               ),
               const SizedBox(height: 8),
               Row(
@@ -1178,7 +1291,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                 onChanged: (_) => setState(() {}),
                 decoration: InputDecoration(
                   prefixIcon: const Icon(Icons.qr_code_scanner, size: 20),
-                  hintText: 'ابحث بآخر 4 أرقام SKU (مثل 2302) أو العميل / الطلب...',
+                  hintText: 'ابحث بآخر 4 أرقام SKU (se/sk/sg...) أو العميل / الطلب...',
                   suffixIcon: _searchCtrl.text.isNotEmpty
                       ? IconButton(
                           icon: const Icon(Icons.clear, size: 18),
@@ -1379,13 +1492,36 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                         label: const Text('تعديل'),
                         onPressed: () => _openSortingSheet(existing: r),
                       ),
-                      if (widget.isManager)
+                      if (widget.isManager ||
+                          (r.status == 'sorted' || r.status == 'assigned'))
                         IconButton(
+                          tooltip: 'حذف آمن',
                           icon: const Icon(Icons.delete_outline,
                               size: 18, color: AppColors.danger),
-                          onPressed: () => widget.ops.deleteSortingRecord(r.id),
+                          onPressed: () async {
+                            final reason = await _askReasonAndConfirm(
+                              context,
+                              title: 'حذف سجل الفرز بأمان',
+                              message: 'سيتم توثيق الحذف في سجل الرقابة.',
+                              confirmLabel: 'حذف السجل',
+                            );
+                            if (reason == null) return;
+                            await widget.ops.safeDeleteSortingRecord(
+                              rec: r,
+                              reason: reason,
+                            );
+                          },
                         ),
                     ],
+                  ),
+                  const SizedBox(height: 8),
+                  _LivePreviewCard(
+                    title: 'معاينة كرت الفرز (للمُجمّع)',
+                    text: _sortingCardText(r),
+                    onCopy: () => widget.onCopy(
+                      _sortingCardText(r),
+                      'تم نسخ كرت الفرز لإرساله للمُجمّع',
+                    ),
                   ),
                 ],
               ),
@@ -1402,6 +1538,7 @@ class _Stage7ConsolidatorView extends StatefulWidget {
   final ManagerOpsService ops;
   final List<SortingRecord> records;
   final List<Order> orders;
+  final bool isManager;
   final bool canAccounting;
   final Future<String> Function() pickImage;
   final void Function(String text, String label) onCopy;
@@ -1411,6 +1548,7 @@ class _Stage7ConsolidatorView extends StatefulWidget {
     required this.ops,
     required this.records,
     required this.orders,
+    required this.isManager,
     required this.canAccounting,
     required this.pickImage,
     required this.onCopy,
@@ -1681,6 +1819,16 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 8),
+                _LivePreviewCard(
+                  title: 'معاينة ملخص الكيس (واتساب)',
+                  text:
+                      '🟩 تم التجميع — ${first.customerName} (${first.orderNo})\nالأقسام: $divisions\nعدد القطع: $sortedPieces / $expectedPieces',
+                  onCopy: () => widget.onCopy(
+                    '🟩 تم التجميع — ${first.customerName} (${first.orderNo})\nالأقسام: $divisions\nعدد القطع: $sortedPieces / $expectedPieces',
+                    'تم نسخ ملخص التجميع',
+                  ),
+                ),
               ],
             ),
           );
@@ -1737,7 +1885,7 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                           child: SizedBox(
                             width: 48,
                             height: 48,
-                            child: _SortImg(url: m.missingPhotoUrl),
+                            child: SelooCachedImage(imageUrl: m.missingPhotoUrl),
                           ),
                         ),
                       ),
@@ -1765,6 +1913,25 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                             fontSize: 12.5,
                             fontWeight: FontWeight.w900,
                             color: AppColors.danger)),
+                    if (widget.isManager)
+                      IconButton(
+                        tooltip: 'حذف البلاغ بأمان',
+                        icon: const Icon(Icons.delete_outline,
+                            size: 18, color: AppColors.danger),
+                        onPressed: () async {
+                          final reason = await _askReasonAndConfirm(
+                            context,
+                            title: 'حذف بلاغ القطعة الناقصة',
+                            message: 'سيتم توثيق الحذف في سجل الرقابة.',
+                            confirmLabel: 'حذف البلاغ',
+                          );
+                          if (reason == null) return;
+                          await widget.ops.safeDeleteSortingRecord(
+                            rec: m,
+                            reason: reason,
+                          );
+                        },
+                      ),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -1995,6 +2162,12 @@ class _Stage8NotifyView extends StatelessWidget {
                     ),
                   ],
                 ),
+                const SizedBox(height: 8),
+                _LivePreviewCard(
+                  title: 'معاينة رسالة التبليغ للعميل',
+                  text: readyText,
+                  onCopy: () => onCopy(readyText, 'تم نسخ رسالة الجاهزية'),
+                ),
               ],
             ),
           );
@@ -2011,6 +2184,7 @@ class _Stage9DeliveryView extends StatefulWidget {
   final ManagerOpsService ops;
   final List<DeliveryCollectionRecord> collections;
   final List<Order> orders;
+  final bool isManager;
   final bool canAccounting;
   final String staffName;
   final Future<String> Function() pickImage;
@@ -2021,6 +2195,7 @@ class _Stage9DeliveryView extends StatefulWidget {
     required this.ops,
     required this.collections,
     required this.orders,
+    required this.isManager,
     required this.canAccounting,
     required this.staffName,
     required this.pickImage,
@@ -2374,10 +2549,10 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
               ),
               if (widget.collections.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.copy_all_outlined, size: 16),
-                  label: const Text('نسخ كشف التحصيل للواتساب'),
-                  onPressed: () => widget.onCopy(
+                _LivePreviewCard(
+                  title: 'معاينة كشف تحصيل المندوب (واتساب)',
+                  text: _collectionSummaryText(),
+                  onCopy: () => widget.onCopy(
                       _collectionSummaryText(), 'تم نسخ كشف تحصيل المندوب'),
                 ),
               ],
@@ -2454,7 +2629,7 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                             child: SizedBox(
                               width: 56,
                               height: 56,
-                              child: _SortImg(url: c.receiptImageUrl),
+                              child: SelooCachedImage(imageUrl: c.receiptImageUrl),
                             ),
                           ),
                         ),
@@ -2473,8 +2648,8 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(color: T.border),
                             ),
-                            child: _SortImg(
-                                url: c.signatureUrl, fit: BoxFit.contain),
+                            child: SelooCachedImage(
+                                imageUrl: c.signatureUrl, fit: BoxFit.contain),
                           ),
                         ),
                     ],
@@ -2493,6 +2668,30 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                         widget.ops.approveDeliveryCollection(c.id, v),
                   ),
                 ],
+                if (widget.isManager)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.delete_outline,
+                          size: 16, color: AppColors.danger),
+                      label: const Text('حذف السجل بأمان',
+                          style: TextStyle(
+                              fontSize: 11, color: AppColors.danger)),
+                      onPressed: () async {
+                        final reason = await _askReasonAndConfirm(
+                          context,
+                          title: 'حذف سجل التحصيل بأمان',
+                          message: 'سيتم توثيق الحذف في سجل الرقابة المحاسبية.',
+                          confirmLabel: 'حذف السجل',
+                        );
+                        if (reason == null) return;
+                        await widget.ops.safeDeleteDeliveryCollection(
+                          rec: c,
+                          reason: reason,
+                        );
+                      },
+                    ),
+                  ),
               ],
             ),
           );
@@ -2535,25 +2734,110 @@ Widget _emptyBox(IconData icon, String title, String desc) => Container(
       ),
     );
 
-class _SortImg extends StatelessWidget {
-  final String url;
-  final BoxFit fit;
-  const _SortImg({required this.url, this.fit = BoxFit.cover});
+Future<String?> _askReasonAndConfirm(
+  BuildContext ctx, {
+  required String title,
+  required String message,
+  required String confirmLabel,
+}) async {
+  final reasonCtrl = TextEditingController();
+  return showDialog<String>(
+    context: ctx,
+    builder: (dctx) => AlertDialog(
+      title: Text(title,
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(message, style: TextStyle(fontSize: 11.5, color: T.muted)),
+          const SizedBox(height: 10),
+          TextField(
+            controller: reasonCtrl,
+            decoration: const InputDecoration(
+              labelText: 'السبب (لتوثيق الرقابة)',
+              hintText: 'مثال: إدخال مكرر أو تعديل مرحلة',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dctx).pop(null),
+          child: const Text('إلغاء'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.of(dctx).pop(reasonCtrl.text.trim()),
+          child: Text(confirmLabel),
+        ),
+      ],
+    ),
+  );
+}
+
+class _LivePreviewCard extends StatelessWidget {
+  final String title;
+  final String text;
+  final VoidCallback onCopy;
+
+  const _LivePreviewCard({
+    required this.title,
+    required this.text,
+    required this.onCopy,
+  });
 
   @override
   Widget build(BuildContext context) {
-    if (url.startsWith('data:')) {
-      try {
-        final idx = url.indexOf(',');
-        final bytes = base64Decode(idx >= 0 ? url.substring(idx + 1) : url);
-        return Image.memory(bytes, fit: fit);
-      } catch (_) {
-        return const Center(child: Icon(Icons.broken_image_outlined));
-      }
-    }
-    return Image.network(url,
-        fit: fit,
-        errorBuilder: (_, __, ___) =>
-            const Center(child: Icon(Icons.broken_image_outlined)));
+    return Container(
+      decoration: BoxDecoration(
+        color: T.soft.withOpacity(.7),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: T.border),
+      ),
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          tilePadding: const EdgeInsets.symmetric(horizontal: 10),
+          childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+          dense: true,
+          title: Row(
+            children: [
+              const Icon(Icons.visibility_outlined,
+                  size: 15, color: AppColors.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(title,
+                    style: const TextStyle(
+                        fontSize: 11, fontWeight: FontWeight.w800)),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6)),
+                icon: const Icon(Icons.copy, size: 13),
+                label: const Text('نسخ', style: TextStyle(fontSize: 10.5)),
+                onPressed: onCopy,
+              ),
+            ],
+          ),
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: T.card,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: T.border),
+              ),
+              child: SelectableText(
+                text,
+                style: const TextStyle(
+                    fontSize: 10.5, height: 1.4, fontFamily: 'monospace'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

@@ -8,6 +8,7 @@ import '../../core/controllers/payment_controller.dart';
 import '../../core/models/currency.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 
 /// المرحلة 2 — «الدفع»: اختيار الحساب وإثبات الحوالة.
 class PaymentScreen extends GetView<PaymentController> {
@@ -347,12 +348,12 @@ class PaymentScreen extends GetView<PaymentController> {
 
   static Widget _proofThumb(String uri, {double height = 160}) {
     if (uri.startsWith('http')) {
-      return Image.network(
-        uri,
+      return SelooCachedImage(
+        url: uri,
         height: height,
         width: double.infinity,
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => Text('تعذر عرض الصورة',
+        errorWidget: Text('تعذر عرض الصورة',
             style: TextStyle(fontSize: 11, color: T.danger)),
       );
     }

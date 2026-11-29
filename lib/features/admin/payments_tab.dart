@@ -7,6 +7,7 @@ import '../../core/models/currency.dart';
 import '../../core/models/order.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 import '../orders/order_detail_screen.dart';
 import 'role_guard.dart';
 
@@ -110,12 +111,14 @@ class PaymentsTab extends StatelessWidget {
                                         style: TextStyle(
                                             fontSize: 11, color: T.muted)),
                                   )
-                                : Image.network(o.payment.proofUrl,
-                                    height: 140, fit: BoxFit.cover,
-                                    errorBuilder: (_, __, ___) => Text(
-                                        'تعذر تحميل الصورة',
+                                : SelooCachedImage(
+                                    url: o.payment.proofUrl,
+                                    height: 140,
+                                    fit: BoxFit.cover,
+                                    errorWidget: Text('تعذر تحميل الصورة',
                                         style: TextStyle(
-                                            fontSize: 11, color: T.muted))),
+                                            fontSize: 11, color: T.muted)),
+                                  ),
                           ),
                         ),
                       const SizedBox(height: 10),

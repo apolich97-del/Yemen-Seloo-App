@@ -13,6 +13,7 @@ import '../../../core/services/order_documents.dart';
 import '../../../core/services/order_service.dart';
 import '../../../core/services/receipt_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/seloo_cached_image.dart';
 import '../../guide/interactive_guide.dart';
 
 /// «إيصالاتي» (واجهة إيصال الكاملة): عرض الإيصالات، رفع إيصال سداد مباشرة،
@@ -284,12 +285,12 @@ class _MyReceiptsScreenState extends State<MyReceiptsScreen> {
                       fit: BoxFit.cover,
                       errorBuilder: (_, __, ___) => const SizedBox(),
                     )
-                  : Image.network(
-                      r.proofUrl,
+                  : SelooCachedImage(
+                      url: r.proofUrl,
                       height: 110,
                       width: double.infinity,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => const SizedBox(),
+                      errorWidget: const SizedBox(),
                     ),
             ),
           ],

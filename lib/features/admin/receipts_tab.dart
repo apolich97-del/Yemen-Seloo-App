@@ -13,6 +13,7 @@ import '../../core/services/order_documents.dart';
 import '../../core/services/order_service.dart';
 import '../../core/services/receipt_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 
 /// تبويب «إيصال»: مراجعة إيصالات العملاء وإصدار إيصالات مباشرة.
 class ReceiptsTab extends StatefulWidget {
@@ -364,8 +365,9 @@ class _ReceiptsTabState extends State<ReceiptsTab> {
         return const SizedBox.shrink();
       }
     }
-    return Image.network(src, height: height, fit: BoxFit.contain,
-        errorBuilder: (_, __, ___) => const SizedBox.shrink());
+    return SelooCachedImage(
+        url: src, height: height, fit: BoxFit.contain,
+        errorWidget: const SizedBox.shrink());
   }
 
   Future<void> _issueAdmin() async {

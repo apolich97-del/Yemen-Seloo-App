@@ -22,7 +22,7 @@ class ShippingTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final orders = Get.find<OrderService>();
     return RoleGuard(
-      allow: ['shipping', 'courier'],
+      allow: ['manager', 'shipping', 'gov_shipping', 'courier'],
       child: StreamBuilder<List<Order>>(
         stream: allOrdersStream(),
         builder: (context, snap) {

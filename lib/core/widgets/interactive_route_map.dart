@@ -1,9 +1,9 @@
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/order.dart';
 import '../theme/app_theme.dart';
+import 'seloo_cached_image.dart';
 
 /// خريطة مسار تفاعلية للشحنة: الصين 🇨🇳 ← الإمارات 🇦🇪 ← الجمارك السعودية 🇸🇦 ← اليمن 🇾🇪 ← مدينة العميل.
 class InteractiveRouteMap extends StatefulWidget {
@@ -218,12 +218,7 @@ class _InteractiveRouteMapState extends State<InteractiveRouteMap> {
                                 ],
                               ),
                               InteractiveViewer(
-                                child: o.trackingImageUrl.startsWith('data:')
-                                    ? Image.memory(
-                                        base64Decode(o.trackingImageUrl.substring(o.trackingImageUrl.indexOf(',') + 1)),
-                                        fit: BoxFit.contain,
-                                      )
-                                    : Image.network(o.trackingImageUrl, fit: BoxFit.contain),
+                                child: SelooCachedImage(url: o.trackingImageUrl, fit: BoxFit.contain),
                               ),
                             ],
                           ),

@@ -193,23 +193,9 @@ Widget _salesReport(List<QueryDocumentSnapshot> docs) {
 }
 
 /// ينتقل إلى تبويب داخل لوحة الإدارة بالاسم.
-void adminGo(String label) {
+void adminGo(String label, {int subTab = -1, String filter = ''}) {
   if (!Get.isRegistered<AdminNav>()) return;
-  const order = [
-    'لوحة المعلومات',
-    'الطلبات',
-    'المدفوعات',
-    'إيصال',
-    'دعم العملاء',
-    'غرفة المشتريات',
-    'الفرز والتوصيل',
-    'الرقابة والاستثناءات',
-    'دفتر البطاقة والأرباح',
-    'التقارير المالية',
-    'الشحن',
-    'الإعدادات',
-  ];
-  if (order.contains(label)) Get.find<AdminNav>().goTo(label);
+  Get.find<AdminNav>().goTo(label, tab: subTab, filter: filter);
 }
 
 class _Kpi extends StatelessWidget {

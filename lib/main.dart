@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -256,6 +257,12 @@ void _handleShared(List<SharedMediaFile> items) {
 Future<String?> _initFirebase() async {
   try {
     await Firebase.initializeApp().timeout(const Duration(seconds: 20));
+    try {
+      FirebaseFirestore.instance.settings = const Settings(
+        persistenceEnabled: true,
+        cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
+      );
+    } catch (_) {}
     debugPrint('[Seloo] Firebase OK ✓');
     return null;
   } catch (e) {

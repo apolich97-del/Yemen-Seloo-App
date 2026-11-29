@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../../core/services/refund_policy.dart';
 import '../../../core/services/settings_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/seloo_cached_image.dart';
 import '../../cart/data/seloo_cart_service.dart';
 import '../../cart/domain/cart_item.dart';
 import '../../shein/data/shein_product_scraper.dart';
@@ -33,12 +34,12 @@ Widget _studioThumb(String src, double w, double h) {
       );
     } catch (_) {}
   }
-  return Image.network(
-    src,
+  return SelooCachedImage(
+    url: src,
     width: w,
     height: h,
     fit: BoxFit.cover,
-    errorBuilder: (_, __, ___) => Container(
+    errorWidget: Container(
       width: w,
       height: h,
       color: T.soft,

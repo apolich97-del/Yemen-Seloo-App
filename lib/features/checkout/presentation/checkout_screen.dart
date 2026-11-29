@@ -12,6 +12,7 @@ import '../../../core/services/notification_service.dart';
 import '../../../core/services/settings_service.dart';
 import '../../cart/presentation/cart_share_card.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/seloo_cached_image.dart';
 import '../../../core/services/wallet_service.dart';
 
 /// المرحلة 1 — «ملخص الطلب / إكمال الطلب»
@@ -546,12 +547,12 @@ class CheckoutScreen extends GetView<CheckoutController> {
               separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (_, i) => ClipRRect(
                 borderRadius: BorderRadius.circular(10),
-                child: Image.network(
-                  controller.thumbnails[i],
+                child: SelooCachedImage(
+                  url: controller.thumbnails[i],
                   width: 64,
                   height: 64,
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Container(
+                  errorWidget: Container(
                     width: 64,
                     height: 64,
                     color: const Color(0xFFEDF1EF),

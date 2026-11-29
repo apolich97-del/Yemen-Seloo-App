@@ -30,6 +30,7 @@ import '../../core/services/order_documents.dart';
 import '../../core/services/order_service.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_cached_image.dart';
 
 /// تفاصيل الطلب: الخط الزمني + المنتجات + إثبات التسليم + تسريع الشحن.
 class OrderDetailScreen extends StatelessWidget {
@@ -679,12 +680,7 @@ class OrderDetailScreen extends StatelessWidget {
                   ),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(11),
-                    child: o.customerSignatureUrl.startsWith('data:')
-                        ? Image.memory(
-                            base64Decode(o.customerSignatureUrl.substring(o.customerSignatureUrl.indexOf(',') + 1)),
-                            fit: BoxFit.contain,
-                          )
-                        : Image.network(o.customerSignatureUrl, fit: BoxFit.contain),
+                    child: SelooCachedImage(url: o.customerSignatureUrl, fit: BoxFit.contain),
                   ),
                 ),
               ],
@@ -692,24 +688,6 @@ class OrderDetailScreen extends StatelessWidget {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (o.deliveryPin.isNotEmpty)
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: T.soft,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: T.softBorder),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.pin_outlined, size: 17, color: T.primary),
-                        const SizedBox(width: 8),
-                        Text('رمز تأكيد التسليم الخاص بك: ${o.deliveryPin}',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: T.primary)),
-                      ],
-                    ),
-                  ),
                 Text(
                   'عند استلام شحنتك، وقّع إلكترونياً بالإصبع لتأكيد الاستلام وتضمين توقيعك في بوليصة التسليم الرسمية.',
                   style: TextStyle(fontSize: 11.5, height: 1.5, color: T.muted),
@@ -727,7 +705,6 @@ class OrderDetailScreen extends StatelessWidget {
 
   Future<void> _openSignatureSheet(Order o, OrderService svc) async {
     final nameCtrl = TextEditingController(text: o.address.receiverName);
-    final pinCtrl = TextEditingController();
     await Get.bottomSheet(
       Directionality(
         textDirection: TextDirection.rtl,
@@ -749,15 +726,6 @@ class OrderDetailScreen extends StatelessWidget {
                   controller: nameCtrl,
                   decoration: const InputDecoration(labelText: 'اسم المستلم الموقّع', isDense: true),
                 ),
-                if (o.deliveryPin.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: pinCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                        labelText: 'رمز التأكيد (4 أرقام — اختياري)', isDense: true),
-                  ),
-                ],
                 const SizedBox(height: 12),
                 SignaturePadWidget(
                   onConfirm: (bytes) async {
@@ -766,7 +734,6 @@ class OrderDetailScreen extends StatelessWidget {
                         order: o,
                         pngBytes: bytes,
                         signerName: nameCtrl.text.trim(),
-                        enteredPin: pinCtrl.text.trim(),
                       );
                       Get.back();
                       Get.snackbar('تم التسليم ✓', 'تم حفظ توقيعك الإلكتروني بنجاح');
@@ -993,12 +960,12 @@ class OrderDetailScreen extends StatelessWidget {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
-                    child: Image.network(
-                      it.imageUrl,
+                    child: SelooCachedImage(
+                      url: it.imageUrl,
                       width: 52,
                       height: 52,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Container(
+                      errorWidget: Container(
                         width: 52,
                         height: 52,
                         color: const Color(0xFFEDF1EF),
@@ -1274,10 +1241,11 @@ class OrderDetailScreen extends StatelessWidget {
             height: 60, child: Center(child: Text('تعذر عرض صورة الحوالة')));
       }
     }
-    return Image.network(src,
+    return SelooCachedImage(
+        url: src,
         height: 220,
         fit: BoxFit.contain,
-        errorBuilder: (_, __, ___) => const SizedBox(
+        errorWidget: const SizedBox(
             height: 60,
             child: Center(child: Text('تعذر تحميل صورة الحوالة'))));
   }
@@ -1305,10 +1273,10 @@ class OrderDetailScreen extends StatelessWidget {
         title: 'إثبات التسليم',
         child: ClipRRect(
           borderRadius: BorderRadius.circular(12),
-          child: Image.network(
-            o.proofImageUrl,
+          child: SelooCachedImage(
+            url: o.proofImageUrl,
             fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => const SizedBox(
+            errorWidget: const SizedBox(
               height: 80,
               child: Center(child: Text('تعذر تحميل صورة الإثبات')),
             ),
@@ -1525,10 +1493,11 @@ class _ProofSection extends StatelessWidget {
                 height: 60,
                 child: Center(child: Text('تعذر عرض صورة الحوالة'))));
       }
-      return Image.network(src,
+      return SelooCachedImage(
+          url: src,
           height: 230,
           fit: BoxFit.contain,
-          errorBuilder: (_, __, ___) => const SizedBox(
+          errorWidget: const SizedBox(
               height: 60,
               child: Center(child: Text('تعذر تحميل صورة الحوالة'))));
     } catch (_) {
