@@ -403,12 +403,14 @@ class OrderService extends GetxService {
       'updatedAt': FieldValue.serverTimestamp(),
     });
 
-    await AuditService.log(
-      action: 'create_external_order',
-      orderId: ref.id,
-      orderNo: orderNo,
-      note: 'طلب خارجي للعميل ${customerName.trim()} ($normPhone)',
-    );
+    if (Get.isRegistered<AuditService>()) {
+      await Get.find<AuditService>().logAction(
+        action: 'create_external_order',
+        collectionName: 'orders',
+        docId: ref.id,
+        summary: 'طلب خارجي $orderNo للعميل ${customerName.trim()} ($normPhone)',
+      );
+    }
     return SubmittedOrderRef(ref.id, orderNo);
   }
 

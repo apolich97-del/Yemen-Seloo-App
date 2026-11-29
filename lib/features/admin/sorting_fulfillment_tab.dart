@@ -889,7 +889,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
         // بحث شحنة مرتبطة بالطلب لإثراء رقم طلب شي إن والتتبع في الكرت الاحتياطي
         SheinShipment? orderShip;
         for (final s in widget.shipments) {
-          if (s.linkedOrderIds.contains(o.id) ||
+          if (s.yemenOrderRefs.contains(o.orderNo) ||
               s.linkedItems.any((l) => l.orderId == o.id)) {
             orderShip = s;
             break;
