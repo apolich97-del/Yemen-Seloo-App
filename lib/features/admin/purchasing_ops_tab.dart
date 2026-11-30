@@ -718,19 +718,19 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                     Container(
                       padding: const EdgeInsets.all(9),
                       decoration: BoxDecoration(
-                        color: AppColors.warning.withOpacity(.08),
+                        color: T.warning.withOpacity(.08),
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.warning.withOpacity(.45)),
+                        border: Border.all(color: T.warning.withOpacity(.45)),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
                             '⚠️ قطع غير مشمولة أو مرفوضة (${_smartPlan!.unassignedItems.length})',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w900,
-                              color: AppColors.warning,
+                              color: T.warning,
                             ),
                           ),
                           const SizedBox(height: 4),
