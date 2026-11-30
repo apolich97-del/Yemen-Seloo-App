@@ -66,6 +66,7 @@ class CheckoutController extends GetxController {
   final acknowledgedAlertIds = <String>{}.obs;
   final estimate = Rxn<PriceEstimate>();
   final coupon = Rxn<Coupon>();
+  final userCouponUsedCount = 0.obs;
   final couponMessage = ''.obs;
   final couponAccepted = false.obs;
   final busy = false.obs;
@@ -175,6 +176,7 @@ class CheckoutController extends GetxController {
       currency: currency.value,
       settings: _settings.settings.value,
       coupon: couponAccepted.value ? coupon.value : null,
+      userUsedCount: couponAccepted.value ? userCouponUsedCount.value : 0,
     );
   }
 
@@ -230,14 +232,18 @@ class CheckoutController extends GetxController {
       final c = await _orders.lookupCoupon(code);
       if (c == null) {
         coupon.value = null;
+        userCouponUsedCount.value = 0;
         couponAccepted.value = false;
         couponMessage.value = 'كود غير موجود';
       } else {
+        final usedByUser = await _orders.getUserCouponUsageCount(c.code);
+        userCouponUsedCount.value = usedByUser;
         final probe = _pricing.estimate(
           lines: lines,
           currency: currency.value,
           settings: _settings.settings.value,
           coupon: c,
+          userUsedCount: usedByUser,
         );
         if (probe.couponError != null) {
           coupon.value = c;
@@ -246,7 +252,10 @@ class CheckoutController extends GetxController {
         } else {
           coupon.value = c;
           couponAccepted.value = true;
-          couponMessage.value = 'تم تطبيق ${c.descriptionAr}';
+          final exclNote = probe.excludedItemsCount > 0
+              ? ' (استُثنيت ${probe.excludedItemsCount} قطع)'
+              : '';
+          couponMessage.value = 'تم تطبيق ${c.descriptionAr}$exclNote';
         }
       }
     } catch (_) {
@@ -259,6 +268,7 @@ class CheckoutController extends GetxController {
 
   void removeCoupon() {
     coupon.value = null;
+    userCouponUsedCount.value = 0;
     couponAccepted.value = false;
     couponCtrl.clear();
     couponMessage.value = '';

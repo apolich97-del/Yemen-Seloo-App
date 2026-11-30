@@ -151,8 +151,11 @@ class OrderService extends GetxService {
         : e.totalLocal;
     final paidLocal = payment == null ? 0.0 : upfrontLocal;
     final remainingLocal = payment == null ? e.totalLocal : (e.totalLocal - paidLocal);
+    final appliedCoupon = (e.couponCode.isNotEmpty ? e.couponCode : couponCode)
+        .trim()
+        .toUpperCase();
 
-    await ref.set({
+    final orderData = <String, dynamic>{
       'orderNo': orderNo,
       'userId': _uid,
       'customerEmail': _email,
@@ -198,17 +201,19 @@ class OrderService extends GetxService {
       'deliveryMinDays': 15,
       'deliveryMaxDays': 20,
       'subtotalSar': e.subtotalSar,
+      'eligibleSubtotalSar': e.eligibleSubtotalSar > 0 ? e.eligibleSubtotalSar : e.subtotalSar,
       'shippingFeeSar': e.shippingFeeSar,
       'serviceFeeSar': e.serviceFeeSar,
       'deliveryFeeSar': e.deliveryFeeSar,
       'discountSar': e.discountSar,
+      if (e.itemDiscounts.isNotEmpty) 'itemDiscounts': e.itemDiscounts,
       'totalSar': e.totalSar,
       'totalLocal': e.totalLocal,
       'paymentPlan': paymentPlan,
       'upfrontDueLocal': upfrontLocal,
       'paidTotalLocal': paidLocal,
       'remainingLocal': remainingLocal < 0 ? 0.0 : remainingLocal,
-      'couponCode': e.couponCode.isEmpty ? couponCode : e.couponCode,
+      'couponCode': appliedCoupon,
       'address': address.toMap(),
       'status': st,
       'payment': payment,
@@ -232,7 +237,58 @@ class OrderService extends GetxService {
       'editingLocked': payment != null,
       'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
-    });
+    };
+
+    if (appliedCoupon.isNotEmpty && e.discountSar > 0) {
+      final cRef = _db.collection('coupons').doc(appliedCoupon);
+      final uRef = _db
+          .collection('coupon_usage')
+          .doc(appliedCoupon)
+          .collection('users')
+          .doc(_uid);
+      await _db.runTransaction((tx) async {
+        final cSnap = await tx.get(cRef);
+        if (!cSnap.exists) {
+          throw 'الكوبون $appliedCoupon غير موجود أو تم حذفه';
+        }
+        final c = Coupon.fromMap(appliedCoupon, cSnap.data()!);
+        if (!c.active) {
+          throw 'الكوبون $appliedCoupon غير مُفعّل حالياً';
+        }
+        if (c.expiresAt != null && c.expiresAt!.isBefore(DateTime.now())) {
+          throw 'انتهت صلاحية الكوبون $appliedCoupon';
+        }
+        if (c.maxUses > 0 && c.usedCount >= c.maxUses) {
+          throw 'تم استنفاد الحد الأقصى لاستخدام الكوبون $appliedCoupon';
+        }
+        final uSnap = await tx.get(uRef);
+        final prevUserCount = ((uSnap.data()?['count'] as num?)?.toInt() ?? 0);
+        if (c.maxUsesPerUser > 0 && prevUserCount >= c.maxUsesPerUser) {
+          throw 'تجاوزت الحد المسموح لاستخدام الكوبون $appliedCoupon';
+        }
+        tx.set(ref, orderData);
+        tx.update(cRef, {
+          'usedCount': c.usedCount + 1,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        if (!uSnap.exists) {
+          tx.set(uRef, {
+            'userId': _uid,
+            'count': 1,
+            'lastOrderNo': orderNo,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } else {
+          tx.update(uRef, {
+            'count': prevUserCount + 1,
+            'lastOrderNo': orderNo,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      });
+    } else {
+      await ref.set(orderData);
+    }
     // تحديث آخر نشاط وتفاصيل العميل في قاعدة بيانات عملاء يمن سيلو تلقائياً
     try {
       await _db.collection('users').doc(_uid).set({
@@ -595,6 +651,44 @@ class OrderService extends GetxService {
     double? collectedLocal,
   }) async {
     final r = _db.collection('orders').doc(orderId);
+    if (to == OrderStatus.cancelled) {
+      try {
+        final oSnap = await r.get();
+        final od = oSnap.data();
+        final code = (od?['couponCode'] ?? '').toString().trim().toUpperCase();
+        final disc = ((od?['discountSar'] as num?)?.toDouble() ?? 0);
+        final oUid = (od?['userId'] ?? '').toString().trim();
+        final released = (od?['couponReleased'] as bool?) ?? false;
+        if (code.isNotEmpty && disc > 0 && !released) {
+          final cRef = _db.collection('coupons').doc(code);
+          final uRef = oUid.isNotEmpty
+              ? _db.collection('coupon_usage').doc(code).collection('users').doc(oUid)
+              : null;
+          await _db.runTransaction((tx) async {
+            final cSnap = await tx.get(cRef);
+            final uSnap = uRef != null ? await tx.get(uRef) : null;
+            if (cSnap.exists) {
+              final cur = ((cSnap.data()?['usedCount'] as num?)?.toInt() ?? 0);
+              tx.update(cRef, {
+                'usedCount': cur > 0 ? cur - 1 : 0,
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
+            }
+            if (uSnap != null && uSnap.exists && uRef != null) {
+              final curU = ((uSnap.data()?['count'] as num?)?.toInt() ?? 0);
+              tx.update(uRef, {
+                'count': curU > 0 ? curU - 1 : 0,
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
+            }
+            tx.update(r, {
+              'couponReleased': true,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          });
+        }
+      } catch (_) {}
+    }
     await r.update({
       'status': to.key,
       if (trackingNo.isNotEmpty) 'trackingNo': trackingNo,
@@ -1065,6 +1159,23 @@ class OrderService extends GetxService {
     final d = await _db.collection('coupons').doc(c).get();
     if (!d.exists) return null;
     return Coupon.fromMap(c, d.data() as Map<String, dynamic>);
+  }
+
+  Future<int> getUserCouponUsageCount(String code) async {
+    final c = code.trim().toUpperCase();
+    final uid = _auth.currentUser?.uid;
+    if (c.isEmpty || uid == null) return 0;
+    try {
+      final snap = await _db
+          .collection('coupon_usage')
+          .doc(c)
+          .collection('users')
+          .doc(uid)
+          .get();
+      return ((snap.data()?['count'] as num?)?.toInt() ?? 0);
+    } catch (_) {
+      return 0;
+    }
   }
 }
 

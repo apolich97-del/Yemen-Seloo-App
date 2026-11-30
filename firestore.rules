@@ -88,6 +88,37 @@ service cloud.firestore {
       return d.upfrontDueLocal is number && d.upfrontDueLocal > 0
         ? d.upfrontDueLocal : d.totalLocal;
     }
+    function couponCodeOf(d) {
+      return (d.get('couponCode', '') is string)
+        ? d.get('couponCode', '').upper()
+        : '';
+    }
+    function couponDocExists(code) {
+      return exists(/databases/$(database)/documents/coupons/$(code));
+    }
+    function couponDocData(code) {
+      return get(/databases/$(database)/documents/coupons/$(code)).data;
+    }
+    function couponValidOnCreate(d) {
+      return (couponCodeOf(d) == '' && d.get('discountSar', 0) == 0)
+        || (couponCodeOf(d) != ''
+            && couponDocExists(couponCodeOf(d))
+            && couponDocData(couponCodeOf(d)).get('active', true) == true
+            && (!(couponDocData(couponCodeOf(d)).get('expiresAt', null) is timestamp)
+                || couponDocData(couponCodeOf(d)).expiresAt > request.time)
+            && (couponDocData(couponCodeOf(d)).get('maxUses', 0) <= 0
+                || couponDocData(couponCodeOf(d)).get('usedCount', 0) < couponDocData(couponCodeOf(d)).get('maxUses', 0))
+            && (d.get('discountSar', 0) == 0
+                || d.get('subtotalSar', 0) >= couponDocData(couponCodeOf(d)).get('minOrderSar', 0))
+            && d.get('discountSar', 0) is number
+            && d.get('discountSar', 0) >= 0
+            && d.get('discountSar', 0) <= d.get('subtotalSar', 0) + 0.05
+            && (couponDocData(couponCodeOf(d)).get('maxDiscountSar', 0) <= 0
+                || d.get('discountSar', 0) <= couponDocData(couponCodeOf(d)).get('maxDiscountSar', 0) + 0.05)
+            && (couponDocData(couponCodeOf(d)).get('type', 'percent') == 'percent'
+                ? d.get('discountSar', 0) <= (d.get('subtotalSar', 0) * (couponDocData(couponCodeOf(d)).get('value', 0) / 100.0)) + 0.05
+                : d.get('discountSar', 0) <= couponDocData(couponCodeOf(d)).get('value', 0) + 0.05));
+    }
 
     match /users/{uid} {
       allow read: if auth() && (uid == me() || staff());
@@ -131,6 +162,7 @@ service cloud.firestore {
         && request.resource.data.items.size() > 0
         && request.resource.data.items.size() <= 120
         && request.resource.data.totalSar is number
+        && couponValidOnCreate(request.resource.data)
         && (request.resource.data.status != 'verifying'
             || proofOk(request.resource.data.payment, dueOf(request.resource.data)));
       // إنشاء الطلبات الخارجية بواسطة خدمة العملاء أو الإدارة
@@ -276,8 +308,33 @@ service cloud.firestore {
     }
     match /coupons/{c} {
       allow read: if auth();
-      allow create, update: if staff();
-      allow delete: if isManager();
+      allow create, delete: if isManager() || hasRole('couponer');
+      allow update: if isManager() || hasRole('couponer')
+        || (auth()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
+            && request.resource.data.usedCount is number
+            && request.resource.data.usedCount == resource.data.get('usedCount', 0) + 1
+            && (resource.data.get('maxUses', 0) <= 0
+                || resource.data.get('usedCount', 0) < resource.data.get('maxUses', 0)))
+        || (staff()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
+            && request.resource.data.usedCount is number
+            && request.resource.data.usedCount >= 0);
+    }
+    match /coupon_usage/{c}/users/{uid} {
+      allow read: if auth() && (uid == me() || staff());
+      allow create: if auth() && uid == me()
+        && request.resource.data.userId == me()
+        && request.resource.data.count == 1;
+      allow update: if (auth() && uid == me()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['count', 'lastOrderNo', 'updatedAt'])
+            && request.resource.data.count is number
+            && request.resource.data.count == resource.data.get('count', 0) + 1
+            && (!couponDocExists(c)
+                || couponDocData(c).get('maxUsesPerUser', 0) <= 0
+                || resource.data.get('count', 0) < couponDocData(c).get('maxUsesPerUser', 0)))
+        || staff();
+      allow delete: if staff();
     }
     match /settings/{s} {
       allow read: if true;

@@ -229,12 +229,21 @@ class AppSettings {
       };
 }
 
-/// كوبون خصم — يُقرأ للعرض من التطبيق ويُتحقق منه نهائياً على السيرفر.
+/// كوبون خصم — يُقرأ للعرض من التطبيق ويُفرض على مستوى القواعد والمعاملات الذرّية (Spark).
 class Coupon {
   final String code;
   final String type; // 'percent' | 'fixedSar'
   final double value;
   final double minOrderSar;
+  final double maxDiscountSar;
+  final int maxUses;
+  final int usedCount;
+  final int maxUsesPerUser;
+  final int maxItems;
+  final int maxQtyPerSku;
+  final bool excludeDiscountedItems;
+  final List<String> excludedKeywords;
+  final List<String> includedCategories;
   final bool active;
   final DateTime? expiresAt;
 
@@ -243,6 +252,15 @@ class Coupon {
     required this.type,
     required this.value,
     this.minOrderSar = 0,
+    this.maxDiscountSar = 0,
+    this.maxUses = 0,
+    this.usedCount = 0,
+    this.maxUsesPerUser = 0,
+    this.maxItems = 0,
+    this.maxQtyPerSku = 0,
+    this.excludeDiscountedItems = false,
+    this.excludedKeywords = const [],
+    this.includedCategories = const [],
     this.active = true,
     this.expiresAt,
   });
@@ -250,18 +268,59 @@ class Coupon {
   bool get isPercent => type == 'percent';
 
   factory Coupon.fromMap(String code, Map<String, dynamic> m) => Coupon(
-        code: code,
-        type: (m['type'] ?? 'percent') as String,
+        code: code.trim().toUpperCase(),
+        type: (m['type'] ?? 'percent').toString(),
         value: ((m['value'] ?? 0) as num).toDouble(),
         minOrderSar: ((m['minOrderSar'] ?? 0) as num).toDouble(),
+        maxDiscountSar: ((m['maxDiscountSar'] ?? 0) as num).toDouble(),
+        maxUses: ((m['maxUses'] ?? 0) as num).toInt(),
+        usedCount: ((m['usedCount'] ?? 0) as num).toInt(),
+        maxUsesPerUser: ((m['maxUsesPerUser'] ?? 0) as num).toInt(),
+        maxItems: ((m['maxItems'] ?? 0) as num).toInt(),
+        maxQtyPerSku: ((m['maxQtyPerSku'] ?? 0) as num).toInt(),
+        excludeDiscountedItems: (m['excludeDiscountedItems'] as bool?) ?? false,
+        excludedKeywords: (m['excludedKeywords'] as List?)
+                ?.map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList() ??
+            const [],
+        includedCategories: (m['includedCategories'] as List?)
+                ?.map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList() ??
+            const [],
         active: (m['active'] ?? true) as bool,
         expiresAt: m['expiresAt'] == null
             ? null
-            : DateTime.fromMillisecondsSinceEpoch(
-                (m['expiresAt'] as dynamic).millisecondsSinceEpoch as int),
+            : (m['expiresAt'] is String
+                ? DateTime.tryParse(m['expiresAt'] as String)
+                : DateTime.fromMillisecondsSinceEpoch(
+                    (m['expiresAt'] as dynamic).millisecondsSinceEpoch as int)),
       );
 
-  String get descriptionAr => isPercent
-      ? 'خصم ${value.toStringAsFixed(0)}%'
-      : 'خصم ${value.toStringAsFixed(2)} ر.س';
+  Map<String, dynamic> toMap() => {
+        'type': type,
+        'value': value,
+        'minOrderSar': minOrderSar,
+        'maxDiscountSar': maxDiscountSar,
+        'maxUses': maxUses,
+        'usedCount': usedCount,
+        'maxUsesPerUser': maxUsesPerUser,
+        'maxItems': maxItems,
+        'maxQtyPerSku': maxQtyPerSku,
+        'excludeDiscountedItems': excludeDiscountedItems,
+        'excludedKeywords': excludedKeywords,
+        'includedCategories': includedCategories,
+        'active': active,
+      };
+
+  String get descriptionAr {
+    final base = isPercent
+        ? 'خصم ${value.toStringAsFixed(0)}%'
+        : 'خصم ${value.toStringAsFixed(2)} ر.س';
+    if (maxDiscountSar > 0 && isPercent) {
+      return '$base (بحد أقصى ${maxDiscountSar.toStringAsFixed(0)} ر.س)';
+    }
+    return base;
+  }
 }

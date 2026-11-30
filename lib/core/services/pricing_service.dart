@@ -17,6 +17,9 @@ class PriceEstimate {
   final CurrencyMatrix matrix;
   final String couponCode;
   final String? couponError;
+  final double eligibleSubtotalSar;
+  final int excludedItemsCount;
+  final Map<String, double> itemDiscounts;
 
   const PriceEstimate({
     required this.subtotalSar,
@@ -32,6 +35,9 @@ class PriceEstimate {
     required this.matrix,
     this.couponCode = '',
     this.couponError,
+    this.eligibleSubtotalSar = 0,
+    this.excludedItemsCount = 0,
+    this.itemDiscounts = const <String, double>{},
   });
 
   bool get shippingIsFree => shippingFeeSar == 0;
@@ -39,11 +45,94 @@ class PriceEstimate {
 }
 
 class PricingService {
+  static final RegExp _flashSalePattern = RegExp(
+    r'عرض\s*سريع|فلاش|تخفيض|خصم|تصفية|flash|sale|clearance|deal',
+    caseSensitive: false,
+  );
+
+  static bool isCartLineExcluded(CartLine line, Coupon coupon) {
+    if (line.isFlashOrExcluded) return true;
+    final titleLower = line.titleAr.toLowerCase();
+    if (coupon.excludeDiscountedItems && _flashSalePattern.hasMatch(titleLower)) {
+      return true;
+    }
+    for (final kw in coupon.excludedKeywords) {
+      final k = kw.trim().toLowerCase();
+      if (k.isNotEmpty && titleLower.contains(k)) return true;
+    }
+    if (coupon.includedCategories.isNotEmpty) {
+      final matched = coupon.includedCategories.any((cat) {
+        final c = cat.trim().toLowerCase();
+        return c.isNotEmpty &&
+            (titleLower.contains(c) || line.sellerType.toLowerCase().contains(c));
+      });
+      if (!matched) return true;
+    }
+    return false;
+  }
+
+  /// توزيع الخصم على البنود المشمولة بالهللة (largest-remainder) بحيث مجموع الأنصبة = الخصم بدقة.
+  static Map<String, double> allocateDiscountProRata(
+    List<CartLine> eligibleLines,
+    double totalDiscountSar,
+  ) {
+    final out = <String, double>{};
+    if (eligibleLines.isEmpty || totalDiscountSar <= 0) {
+      for (final l in eligibleLines) {
+        out[l.variantKey] = 0;
+      }
+      return out;
+    }
+
+    final bases = eligibleLines
+        .map((l) => (l.lineTotalSar * 100).round().clamp(0, 999999999))
+        .toList();
+    final sumBase = bases.fold<int>(0, (s, b) => s + b);
+    final totalHalalas =
+        (totalDiscountSar * 100).round().clamp(0, sumBase > 0 ? sumBase : 0);
+
+    if (sumBase <= 0 || totalHalalas <= 0) {
+      for (final l in eligibleLines) {
+        out[l.variantKey] = 0;
+      }
+      return out;
+    }
+
+    final allocs = List<int>.filled(eligibleLines.length, 0);
+    final rems = <({int idx, double rem})>[];
+    int assigned = 0;
+    for (int i = 0; i < eligibleLines.length; i++) {
+      final exact = (totalHalalas * bases[i]) / sumBase;
+      final fl = exact.floor();
+      allocs[i] = fl;
+      assigned += fl;
+      rems.add((idx: i, rem: exact - fl));
+    }
+
+    int left = totalHalalas - assigned;
+    rems.sort((a, b) {
+      final c = b.rem.compareTo(a.rem);
+      return c != 0 ? c : a.idx.compareTo(b.idx);
+    });
+    for (final r in rems) {
+      if (left <= 0) break;
+      if (allocs[r.idx] < bases[r.idx]) {
+        allocs[r.idx] += 1;
+        left -= 1;
+      }
+    }
+    for (int i = 0; i < eligibleLines.length; i++) {
+      out[eligibleLines[i].variantKey] = allocs[i] / 100.0;
+    }
+    return out;
+  }
+
   PriceEstimate estimate({
     required List<CartLine> lines,
     required AppCurrency currency,
     required AppSettings settings,
     Coupon? coupon,
+    int userUsedCount = 0,
   }) {
     final subtotal = lines.fold<double>(0, (s, l) => s + l.lineTotalSar);
     final units = lines.fold<int>(0, (s, l) => s + l.qty);
@@ -60,7 +149,12 @@ class PricingService {
         : 0.0;
 
     var discount = 0.0;
+    var eligibleSubtotal = subtotal;
+    var excludedCount = 0;
+    var itemDiscounts = const <String, double>{};
     String? couponError;
+    String appliedCode = '';
+
     if (coupon != null) {
       final expired =
           coupon.expiresAt != null && coupon.expiresAt!.isBefore(DateTime.now());
@@ -68,15 +162,52 @@ class PricingService {
         couponError = 'الكود غير مُفعّل';
       } else if (expired) {
         couponError = 'انتهت صلاحية الكود';
-      } else if (subtotal < coupon.minOrderSar) {
+      } else if (coupon.maxUses > 0 && coupon.usedCount >= coupon.maxUses) {
+        couponError = 'تم الوصول للحد الأقصى لاستخدام هذا الكوبون';
+      } else if (coupon.maxUsesPerUser > 0 &&
+          userUsedCount >= coupon.maxUsesPerUser) {
+        couponError = 'تجاوزت الحد المسموح لاستخدام هذا الكوبون لحسابك';
+      } else if (coupon.maxItems > 0 && lines.length > coupon.maxItems) {
         couponError =
-            'الحد الأدنى للكود ${coupon.minOrderSar.toStringAsFixed(0)} ر.س';
-      } else if (coupon.isPercent) {
-        discount = subtotal * (coupon.value / 100);
+            'عدد أصناف السلة يتجاوز الحد المسموح (${coupon.maxItems})';
+      } else if (coupon.maxQtyPerSku > 0 &&
+          lines.any((l) => l.qty > coupon.maxQtyPerSku)) {
+        couponError =
+            'الكمية القصوى لكل منتج بهذا الكوبون هي ${coupon.maxQtyPerSku}';
       } else {
-        discount = coupon.value;
+        final eligibleLines = <CartLine>[];
+        for (final l in lines) {
+          if (isCartLineExcluded(l, coupon)) {
+            excludedCount++;
+          } else {
+            eligibleLines.add(l);
+          }
+        }
+        eligibleSubtotal = roundMoney(
+          eligibleLines.fold<double>(0, (s, l) => s + l.lineTotalSar),
+          AppCurrency.sar,
+        );
+        if (eligibleLines.isEmpty || eligibleSubtotal <= 0) {
+          couponError = 'لا توجد قطع مشمولة بهذا الكوبون في السلة';
+        } else if (coupon.minOrderSar > 0 &&
+            eligibleSubtotal < coupon.minOrderSar) {
+          final missing =
+              roundMoney(coupon.minOrderSar - eligibleSubtotal, AppCurrency.sar);
+          couponError =
+              'قيمة القطع المشمولة أقل من الحد الأدنى للكوبون — ينقص ${missing.toStringAsFixed(2)} ر.س';
+        } else {
+          discount = coupon.isPercent
+              ? eligibleSubtotal * (coupon.value / 100.0)
+              : coupon.value;
+          if (coupon.maxDiscountSar > 0 && discount > coupon.maxDiscountSar) {
+            discount = coupon.maxDiscountSar;
+          }
+          if (discount > eligibleSubtotal) discount = eligibleSubtotal;
+          discount = roundMoney(discount, AppCurrency.sar);
+          itemDiscounts = allocateDiscountProRata(eligibleLines, discount);
+          appliedCode = coupon.code;
+        }
       }
-      if (discount > subtotal) discount = subtotal;
     }
 
     final baseTotalSar =
@@ -102,8 +233,11 @@ class PricingService {
       currency: currency,
       rate: rate0,
       matrix: matrix,
-      couponCode: coupon?.code ?? '',
+      couponCode: appliedCode,
       couponError: couponError,
+      eligibleSubtotalSar: eligibleSubtotal,
+      excludedItemsCount: excludedCount,
+      itemDiscounts: itemDiscounts,
     );
   }
 }

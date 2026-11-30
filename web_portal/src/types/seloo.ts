@@ -94,6 +94,11 @@ export interface Coupon {
   active: boolean;
   expiresAt?: string | null;
   maxDiscountSar?: number;
+  maxUses?: number;
+  usedCount?: number;
+  maxUsesPerUser?: number;
+  maxItems?: number;
+  maxQtyPerSku?: number;
   priority?: number;
   excludeDiscountedItems?: boolean;
   excludedKeywords?: string[];
@@ -114,6 +119,9 @@ export interface PriceEstimate {
   rate: number;
   couponCode: string;
   couponError?: string | null;
+  eligibleSubtotalSar?: number;
+  excludedItemsCount?: number;
+  itemDiscounts?: Record<string, number>;
 }
 
 export interface Address {

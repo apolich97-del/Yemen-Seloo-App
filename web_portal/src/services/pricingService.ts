@@ -515,8 +515,9 @@ export function estimateCheckoutPrice(params: {
   settings: AppSettings;
   coupon?: Coupon | null;
   deliveryMethod?: DeliveryMethod;
+  userUsedCount?: number;
 }): PriceEstimate {
-  const { items, currency, settings, coupon, deliveryMethod = 'local' } = params;
+  const { items, currency, settings, coupon, deliveryMethod = 'local', userUsedCount = 0 } = params;
   const subtotalSar = roundMoney(
     items.reduce((sum, item) => sum + item.sourcePrice * item.quantity, 0),
     'sar',
@@ -536,22 +537,19 @@ export function estimateCheckoutPrice(params: {
   let discountSar = 0;
   let couponError: string | null = null;
   let appliedCode = '';
+  let eligibleSubtotalSar = subtotalSar;
+  let excludedItemsCount = 0;
+  let itemDiscounts: Record<string, number> = {};
 
   if (coupon) {
-    const expired =
-      Boolean(coupon.expiresAt) && new Date(coupon.expiresAt!).getTime() < Date.now();
-    if (!coupon.active) {
-      couponError = 'الكود غير مُفعّل';
-    } else if (expired) {
-      couponError = 'انتهت صلاحية الكود';
-    } else if (subtotalSar < coupon.minOrderSar) {
-      couponError = `الحد الأدنى للكود ${coupon.minOrderSar.toFixed(0)} ر.س`;
+    const evalRes = evaluateCheckoutCoupon({ items, coupon, userUsedCount });
+    eligibleSubtotalSar = evalRes.eligibleSubtotalSar;
+    excludedItemsCount = evalRes.excludedItemsCount;
+    if (!evalRes.eligible) {
+      couponError = evalRes.errorAr;
     } else {
-      discountSar =
-        coupon.type === 'percent'
-          ? subtotalSar * (coupon.value / 100)
-          : coupon.value;
-      if (discountSar > subtotalSar) discountSar = subtotalSar;
+      discountSar = evalRes.discountSar;
+      itemDiscounts = evalRes.itemDiscounts;
       appliedCode = coupon.code;
     }
   }
@@ -582,6 +580,9 @@ export function estimateCheckoutPrice(params: {
     rate,
     couponCode: appliedCode,
     couponError,
+    eligibleSubtotalSar,
+    excludedItemsCount,
+    itemDiscounts,
   };
 }
 
@@ -1453,6 +1454,208 @@ export function evaluateItemCouponEligibility(
   }
 
   return { eligible: true, stage: null, reasonAr: `مشمولة بكوبون ${coupon.code}` };
+}
+
+export function allocateDiscountProRata(
+  lines: Array<{ id: string; lineTotalSar: number }>,
+  totalDiscountSar: number,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (lines.length === 0 || totalDiscountSar <= 0) {
+    lines.forEach((l) => {
+      out[l.id] = 0;
+    });
+    return out;
+  }
+
+  const totalHalalas = Math.max(
+    0,
+    Math.min(
+      Math.round(totalDiscountSar * 100),
+      lines.reduce((s, l) => s + Math.max(0, Math.round(l.lineTotalSar * 100)), 0),
+    ),
+  );
+  const sumBaseHalalas = lines.reduce(
+    (s, l) => s + Math.max(0, Math.round(l.lineTotalSar * 100)),
+    0,
+  );
+  if (sumBaseHalalas <= 0 || totalHalalas <= 0) {
+    lines.forEach((l) => {
+      out[l.id] = 0;
+    });
+    return out;
+  }
+
+  const shares = lines.map((l, idx) => {
+    const base = Math.max(0, Math.round(l.lineTotalSar * 100));
+    const exact = (totalHalalas * base) / sumBaseHalalas;
+    const floored = Math.floor(exact);
+    return { id: l.id, idx, base, alloc: floored, rem: exact - floored };
+  });
+
+  let remaining = totalHalalas - shares.reduce((s, x) => s + x.alloc, 0);
+  const byRem = [...shares].sort((a, b) => b.rem - a.rem || a.idx - b.idx);
+  for (const s of byRem) {
+    if (remaining <= 0) break;
+    if (s.alloc < s.base) {
+      s.alloc += 1;
+      remaining -= 1;
+    }
+  }
+  shares.forEach((s) => {
+    out[s.id] = Math.round(s.alloc) / 100;
+  });
+  return out;
+}
+
+export function evaluateCheckoutCoupon(params: {
+  items: CartItem[];
+  coupon: Coupon;
+  userUsedCount?: number;
+  nowMs?: number;
+}): {
+  eligible: boolean;
+  discountSar: number;
+  eligibleSubtotalSar: number;
+  excludedItemsCount: number;
+  missingAmountSar: number;
+  errorAr: string | null;
+  itemDiscounts: Record<string, number>;
+} {
+  const { items, coupon, userUsedCount = 0, nowMs = Date.now() } = params;
+  const expired = Boolean(coupon.expiresAt) && new Date(coupon.expiresAt!).getTime() < nowMs;
+  if (!coupon.active) {
+    return {
+      eligible: false,
+      discountSar: 0,
+      eligibleSubtotalSar: 0,
+      excludedItemsCount: 0,
+      missingAmountSar: 0,
+      errorAr: 'الكود غير مُفعّل',
+      itemDiscounts: {},
+    };
+  }
+  if (expired) {
+    return {
+      eligible: false,
+      discountSar: 0,
+      eligibleSubtotalSar: 0,
+      excludedItemsCount: 0,
+      missingAmountSar: 0,
+      errorAr: 'انتهت صلاحية الكود',
+      itemDiscounts: {},
+    };
+  }
+  if (coupon.maxUses && coupon.maxUses > 0 && (coupon.usedCount ?? 0) >= coupon.maxUses) {
+    return {
+      eligible: false,
+      discountSar: 0,
+      eligibleSubtotalSar: 0,
+      excludedItemsCount: 0,
+      missingAmountSar: 0,
+      errorAr: 'تم الوصول للحد الأقصى لاستخدام هذا الكوبون',
+      itemDiscounts: {},
+    };
+  }
+  if (coupon.maxUsesPerUser && coupon.maxUsesPerUser > 0 && userUsedCount >= coupon.maxUsesPerUser) {
+    return {
+      eligible: false,
+      discountSar: 0,
+      eligibleSubtotalSar: 0,
+      excludedItemsCount: 0,
+      missingAmountSar: 0,
+      errorAr: 'تجاوزت الحد المسموح لاستخدام هذا الكوبون لحسابك',
+      itemDiscounts: {},
+    };
+  }
+  if (coupon.maxItems && coupon.maxItems > 0 && items.length > coupon.maxItems) {
+    return {
+      eligible: false,
+      discountSar: 0,
+      eligibleSubtotalSar: 0,
+      excludedItemsCount: 0,
+      missingAmountSar: 0,
+      errorAr: `عدد أصناف السلة يتجاوز الحد المسموح (${coupon.maxItems})`,
+      itemDiscounts: {},
+    };
+  }
+  if (coupon.maxQtyPerSku && coupon.maxQtyPerSku > 0 && items.some((i) => i.quantity > coupon.maxQtyPerSku!)) {
+    return {
+      eligible: false,
+      discountSar: 0,
+      eligibleSubtotalSar: 0,
+      excludedItemsCount: 0,
+      missingAmountSar: 0,
+      errorAr: `الكمية القصوى لكل منتج بهذا الكوبون هي ${coupon.maxQtyPerSku}`,
+      itemDiscounts: {},
+    };
+  }
+
+  const eligibleLines: Array<{ id: string; lineTotalSar: number }> = [];
+  let excludedItemsCount = 0;
+
+  items.forEach((it, idx) => {
+    const lineId = it.lineId || it.variantId || it.goodsId || `line_${idx}`;
+    const check = evaluateItemCouponEligibility(
+      {
+        itemKey: lineId,
+        title: it.title,
+        unitPriceSar: it.sourcePrice,
+        nonRefundable: Boolean(it.nonRefundable),
+      },
+      coupon,
+    );
+    if (!check.eligible) {
+      excludedItemsCount += 1;
+    } else {
+      eligibleLines.push({
+        id: lineId,
+        lineTotalSar: roundMoney(it.sourcePrice * it.quantity, 'sar'),
+      });
+    }
+  });
+
+  const eligibleSubtotalSar = roundMoney(
+    eligibleLines.reduce((s, l) => s + l.lineTotalSar, 0),
+    'sar',
+  );
+
+  if (eligibleLines.length === 0 || eligibleSubtotalSar <= 0) {
+    return {
+      eligible: false,
+      discountSar: 0,
+      eligibleSubtotalSar: 0,
+      excludedItemsCount,
+      missingAmountSar: coupon.minOrderSar > 0 ? coupon.minOrderSar : 0,
+      errorAr: 'لا توجد قطع مشمولة بهذا الكوبون في السلة',
+      itemDiscounts: {},
+    };
+  }
+
+  if (coupon.minOrderSar > 0 && eligibleSubtotalSar < coupon.minOrderSar) {
+    const missingAmountSar = roundMoney(coupon.minOrderSar - eligibleSubtotalSar, 'sar');
+    return {
+      eligible: false,
+      discountSar: 0,
+      eligibleSubtotalSar,
+      excludedItemsCount,
+      missingAmountSar,
+      errorAr: `قيمة القطع المشمولة أقل من الحد الأدنى للكوبون — ينقص ${missingAmountSar.toFixed(2)} ر.س`,
+      itemDiscounts: {},
+    };
+  }
+
+  const { discountSar } = computeCouponDiscountForSubtotal(eligibleSubtotalSar, coupon);
+  const itemDiscounts = allocateDiscountProRata(eligibleLines, discountSar);
+  return {
+    eligible: true,
+    discountSar,
+    eligibleSubtotalSar,
+    excludedItemsCount,
+    missingAmountSar: 0,
+    errorAr: null,
+    itemDiscounts,
+  };
 }
 
 function computeCouponDiscountForSubtotal(subtotalSar: number, coupon: Coupon): {

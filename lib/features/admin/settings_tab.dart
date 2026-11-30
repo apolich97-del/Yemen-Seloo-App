@@ -47,7 +47,13 @@ class _SettingsTabState extends State<SettingsTab> {
 
   final _couponCode = TextEditingController();
   final _couponValue = TextEditingController();
+  final _couponMinOrder = TextEditingController();
+  final _couponMaxDisc = TextEditingController();
+  final _couponMaxUses = TextEditingController();
+  final _couponMaxPerUser = TextEditingController();
+  final _couponExcludedKws = TextEditingController();
   String _couponType = 'percent';
+  bool _couponExclDiscounted = false;
 
   bool _loaded = false;
   bool _busy = false;
@@ -59,7 +65,9 @@ class _SettingsTabState extends State<SettingsTab> {
       _defThreshold, _defPercent, _shipping, _delivery,
       _deliveryNorth, _deliverySouth, _freeOver,
       _serviceFee, _perPiece, _minDays, _maxDays,
-      _senderName, _waybillPhone, _whatsapp, _whatsappAlt, _phone, _couponCode, _couponValue
+      _senderName, _waybillPhone, _whatsapp, _whatsappAlt, _phone,
+      _couponCode, _couponValue, _couponMinOrder, _couponMaxDisc,
+      _couponMaxUses, _couponMaxPerUser, _couponExcludedKws
     ]) {
       c.dispose();
     }
@@ -148,15 +156,37 @@ class _SettingsTabState extends State<SettingsTab> {
       Get.snackbar('بيانات ناقصة', 'أدخل الكود وقيمة صحيحة');
       return;
     }
+    final minOrd = double.tryParse(_couponMinOrder.text.trim()) ?? 0;
+    final maxDisc = double.tryParse(_couponMaxDisc.text.trim()) ?? 0;
+    final maxUses = int.tryParse(_couponMaxUses.text.trim()) ?? 0;
+    final maxPerUser = int.tryParse(_couponMaxPerUser.text.trim()) ?? 0;
+    final kws = _couponExcludedKws.text
+        .split(RegExp(r'[,،\n]'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
     await _db.collection('coupons').doc(code).set({
       'type': _couponType,
       'value': value,
-      'minOrderSar': 0,
+      'minOrderSar': minOrd < 0 ? 0 : minOrd,
+      'maxDiscountSar': maxDisc < 0 ? 0 : maxDisc,
+      'maxUses': maxUses < 0 ? 0 : maxUses,
+      'maxUsesPerUser': maxPerUser < 0 ? 0 : maxPerUser,
+      'excludeDiscountedItems': _couponExclDiscounted,
+      'excludedKeywords': kws,
       'active': true,
+      'updatedAt': FieldValue.serverTimestamp(),
       'createdAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
     _couponCode.clear();
     _couponValue.clear();
+    _couponMinOrder.clear();
+    _couponMaxDisc.clear();
+    _couponMaxUses.clear();
+    _couponMaxPerUser.clear();
+    _couponExcludedKws.clear();
+    setState(() => _couponExclDiscounted = false);
     Get.snackbar('تم', 'أُضيف الكود $code');
   }
 
@@ -518,7 +548,7 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
             const SizedBox(height: 12),
             SectionCard(
-              title: 'إضافة كوبون',
+              title: 'كوبونات الخصم للعملاء (Spark)',
               child: Column(
                 children: [
                   Row(
@@ -552,11 +582,117 @@ class _SettingsTabState extends State<SettingsTab> {
                     onChanged: (v) => setState(() => _couponType = v ?? 'percent'),
                     decoration: const InputDecoration(labelText: 'نوع الخصم'),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _couponMinOrder,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'الحد الأدنى للمشمول (ر.س)',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _couponMaxDisc,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'سقف الخصم (ر.س)',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _couponMaxUses,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'الحد الكلي (0=مفتوح)',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _couponMaxPerUser,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'حد لكل عميل (0=مفتوح)',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _couponExcludedKws,
+                    decoration: const InputDecoration(
+                      labelText: 'كلمات مستثناة (مفصولة بفاصلة)',
+                    ),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'استثناء العروض السريعة والمخفضة من الحد الأدنى والخصم',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    value: _couponExclDiscounted,
+                    onChanged: (v) => setState(() => _couponExclDiscounted = v),
+                  ),
+                  const SizedBox(height: 6),
                   OutlinedButton.icon(
                     onPressed: _addCoupon,
                     icon: const Icon(Icons.add),
-                    label: const Text('إضافة كود'),
+                    label: const Text('إضافة / تحديث الكوبون'),
+                  ),
+                  const SizedBox(height: 10),
+                  StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    stream: _db.collection('coupons').limit(40).snapshots(),
+                    builder: (context, snap) {
+                      final docs = snap.data?.docs ?? const [];
+                      if (docs.isEmpty) return const SizedBox.shrink();
+                      return Column(
+                        children: docs.map((d) {
+                          final c = Coupon.fromMap(d.id, d.data());
+                          final cap = c.maxUses > 0 ? '${c.usedCount}/${c.maxUses}' : '${c.usedCount}';
+                          return ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              '${c.code} · ${c.descriptionAr}',
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+                            ),
+                            subtitle: Text(
+                              'الاستخدام: $cap${c.maxUsesPerUser > 0 ? " · للعميل: ${c.maxUsesPerUser}" : ""}${c.minOrderSar > 0 ? " · أدنى: ${c.minOrderSar.toStringAsFixed(0)} ر.س" : ""}',
+                              style: TextStyle(fontSize: 11, color: T.muted),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Switch(
+                                  value: c.active,
+                                  onChanged: (v) => d.reference.update({
+                                    'active': v,
+                                    'updatedAt': FieldValue.serverTimestamp(),
+                                  }),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete_outline, size: 18, color: AppColors.danger),
+                                  onPressed: () => d.reference.delete(),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      );
+                    },
                   ),
                 ],
               ),
