@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
@@ -49,6 +50,50 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
   List<Map<String, dynamic>> _queueItems = <Map<String, dynamic>>[];
   int _queueIndex = 0;
   String _queueLabel = '';
+  String _queueCouponCode = '';
+  String _queueCouponLabel = '';
+  String _queueCouponChannel = '';
+
+  Future<void> _tryApplyQueueCoupon() async {
+    final code = _queueCouponCode.trim();
+    if (code.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: code));
+    try {
+      final safeCode = jsonEncode(code);
+      final res = await _webViewController?.evaluateJavascript(source: '''
+        (function(){
+          var code = $safeCode;
+          var inputs = Array.from(document.querySelectorAll('input[type="text"], input:not([type])'));
+          var target = inputs.find(function(el){
+            var s = ((el.placeholder||'') + ' ' + (el.name||'') + ' ' + (el.id||'') + ' ' + (el.className||'')).toLowerCase();
+            return s.indexOf('coupon') !== -1 || s.indexOf('promo') !== -1 || s.indexOf('voucher') !== -1 ||
+                   s.indexOf('كوبون') !== -1 || s.indexOf('خصم') !== -1 || s.indexOf('رمز') !== -1;
+          });
+          if (!target) return 'COPIED_ONLY';
+          var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(target, code);
+          target.dispatchEvent(new Event('input', { bubbles: true }));
+          target.dispatchEvent(new Event('change', { bubbles: true }));
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          target.focus();
+          return 'FILLED';
+        })();
+      ''');
+      if ('$res'.contains('FILLED')) {
+        Get.snackbar(
+          'تم تعبئة الكوبون ✓',
+          'وُضع الكود $code في خانة الكوبون بالصفحة (اضغط تطبيق في شي إن)',
+        );
+        return;
+      }
+    } catch (_) {}
+    Get.snackbar(
+      'تم نسخ الكوبون: $code ✓',
+      _queueCouponChannel == 'app'
+          ? 'ملاحظة: هذا كوبون تطبيق شي إن — الصقه في سلة التطبيق أو صفحة الدفع'
+          : 'افتح السلة / صفحة الدفع والصق الكود مباشرة',
+    );
+  }
 
   /// يحوّل أي رابط وارد (sheinlink:// أو رابط مشاركة) إلى صفحة سلة صالحة
   static String? _shareUrlFrom(Object? raw) {
@@ -226,6 +271,9 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
             .map((m) => Map<String, dynamic>.from(m))
             .toList();
         _queueLabel = (args['queueLabel'] ?? '').toString();
+        _queueCouponCode = (args['couponCode'] ?? '').toString().trim();
+        _queueCouponLabel = (args['couponLabel'] ?? '').toString().trim();
+        _queueCouponChannel = (args['couponChannel'] ?? '').toString().trim();
         if (_queueItems.isNotEmpty && _editUrl == null && _shareCartUrl == null) {
           final firstGid = (_queueItems.first['goodsId'] ?? '').toString().trim();
           final firstUrl = (_queueItems.first['productUrl'] ?? '').toString().trim();
@@ -601,25 +649,28 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
             Container(
               color: const Color(0xFF7C3AED).withOpacity(0.1),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          '${_queueLabel.isNotEmpty ? _queueLabel : "طابور القسم"} · قطعة ${_queueIndex + 1} من ${_queueItems.length}',
-                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: Color(0xFF5B21B6)),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              '${_queueLabel.isNotEmpty ? _queueLabel : "طابور القسم"} · قطعة ${_queueIndex + 1} من ${_queueItems.length}',
+                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: Color(0xFF5B21B6)),
+                            ),
+                            Text(
+                              '${_queueItems[_queueIndex]['title'] ?? ''} · ×${_queueItems[_queueIndex]['qty'] ?? 1}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          ],
                         ),
-                        Text(
-                          '${_queueItems[_queueIndex]['title'] ?? ''} · ×${_queueItems[_queueIndex]['qty'] ?? 1}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11),
-                        ),
-                      ],
-                    ),
-                  ),
+                      ),
                   IconButton(
                     tooltip: 'السابق',
                     icon: const Icon(Icons.chevron_right),
@@ -666,6 +717,46 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                       style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
                     ),
                   ),
+                    ],
+                  ),
+                  if (_queueCouponCode.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.85),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFF7C3AED).withOpacity(0.28)),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              '🎟️ كوبون القسم: $_queueCouponCode'
+                              '${_queueCouponLabel.isNotEmpty ? " ($_queueCouponLabel)" : ""}'
+                              '${_queueCouponChannel == "web" ? " 🌐 ويب" : (_queueCouponChannel == "app" ? " 📱 تطبيق" : "")}',
+                              style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF4C1D95)),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: _tryApplyQueueCoupon,
+                            icon: const Icon(Icons.content_paste_go, size: 14),
+                            label: const Text('نسخ / تطبيق',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

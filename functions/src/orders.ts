@@ -41,7 +41,7 @@ const ALERTS = "alerts";
  */
 const baseOpts = { region: REGION, enforceAppCheck: false, cors: true } as const;
 
-const MAX_QTY = 50;
+const MAX_QTY = 99;
 const MAX_ITEMS = 120;
 const EXPEDITE_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 

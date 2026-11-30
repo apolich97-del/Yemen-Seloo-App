@@ -1602,20 +1602,46 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
             children: [
               if (s.linkedItems.isNotEmpty)
                 OutlinedButton.icon(
-                  onPressed: () => Get.toNamed('/shein', arguments: {
-                    'queueItems': s.linkedItems
-                        .map((it) => {
-                              'goodsId': it.goodsId,
-                              'productUrl': it.effectiveProductUrl,
-                              'title': it.title,
-                              'qty': it.qty,
-                            })
-                        .toList(),
-                    'queueLabel': '${s.divisionType.emoji} ${s.customerLabel}',
-                  }),
+                  onPressed: () {
+                    final matchedCoup = coupons.cast<SheinCouponEntry?>().firstWhere(
+                          (c) =>
+                              c != null &&
+                              (c.id == s.couponId ||
+                                  (s.couponCode.isNotEmpty &&
+                                      c.couponCode.toUpperCase() ==
+                                          s.couponCode.toUpperCase())),
+                          orElse: () => null,
+                        );
+                    Get.toNamed('/shein', arguments: {
+                      'queueItems': s.linkedItems
+                          .map((it) => {
+                                'goodsId': it.goodsId,
+                                'productUrl': it.effectiveProductUrl,
+                                'title': it.title,
+                                'qty': it.qty,
+                              })
+                          .toList(),
+                      'queueLabel': '${s.divisionType.emoji} ${s.customerLabel}',
+                      'couponCode': s.couponCode,
+                      'couponLabel': s.couponLabel.isNotEmpty
+                          ? s.couponLabel
+                          : (matchedCoup?.discountLabel ?? ''),
+                      'couponChannel': matchedCoup?.channel ?? 'app',
+                    });
+                  },
                   icon: const Icon(Icons.shopping_cart_checkout, size: 14),
                   label: const Text('تجهيز بمتصفح شي إن 🚀',
                       style: TextStyle(fontSize: 11)),
+                ),
+              if (s.couponCode.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: () => _copy(
+                    s.couponCode,
+                    'تم نسخ كود الكوبون ${s.couponCode} — الصقه عند الدفع في شي إن',
+                  ),
+                  icon: const Icon(Icons.confirmation_number_outlined, size: 14),
+                  label: Text('نسخ الكوبون (${s.couponCode})',
+                      style: const TextStyle(fontSize: 11)),
                 ),
               OutlinedButton.icon(
                 onPressed: () => _copy(tpl, 'نسخ قالب التجهيز لـ ${s.customerLabel}'),
@@ -2608,17 +2634,37 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
               ),
               if (_linked.isNotEmpty)
                 OutlinedButton.icon(
-                  onPressed: () => Get.toNamed('/shein', arguments: {
-                    'queueItems': _linked
-                        .map((it) => {
-                              'goodsId': it.goodsId,
-                              'productUrl': it.effectiveProductUrl,
-                              'title': it.title,
-                              'qty': it.qty,
-                            })
-                        .toList(),
-                    'queueLabel': '${_sym.emoji} ${_custCtrl.text.trim()}',
-                  }),
+                  onPressed: () {
+                    final matchedCoup = widget.coupons
+                        .cast<SheinCouponEntry?>()
+                        .firstWhere(
+                          (c) =>
+                              c != null &&
+                              (c.id == _couponId ||
+                                  (_couponCodeCtrl.text.trim().isNotEmpty &&
+                                      c.couponCode.toUpperCase() ==
+                                          _couponCodeCtrl.text
+                                              .trim()
+                                              .toUpperCase())),
+                          orElse: () => null,
+                        );
+                    Get.toNamed('/shein', arguments: {
+                      'queueItems': _linked
+                          .map((it) => {
+                                'goodsId': it.goodsId,
+                                'productUrl': it.effectiveProductUrl,
+                                'title': it.title,
+                                'qty': it.qty,
+                              })
+                          .toList(),
+                      'queueLabel': '${_sym.emoji} ${_custCtrl.text.trim()}',
+                      'couponCode': _couponCodeCtrl.text.trim(),
+                      'couponLabel': _couponLabelCtrl.text.trim().isNotEmpty
+                          ? _couponLabelCtrl.text.trim()
+                          : (matchedCoup?.discountLabel ?? ''),
+                      'couponChannel': matchedCoup?.channel ?? 'app',
+                    });
+                  },
                   icon: const Icon(Icons.shopping_cart_checkout, size: 16),
                   label: const Text('تجهيز تلقائي بمتصفح شي إن (الطريقة 2)'),
                 ),

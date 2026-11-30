@@ -963,11 +963,58 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
     return false;
   }
 
+  Future<void> _quickSortCandidate(_SearchCandidate cand) async {
+    final rec = SortingRecord(
+      id: '',
+      shipmentId: cand.shipmentId,
+      sheinOrderNo: cand.sheinOrderNo,
+      trackingNo: cand.trackingNo,
+      trackingLast4: _last4(cand.trackingNo),
+      accountCode: cand.accountCode,
+      orderId: cand.orderId,
+      orderNo: cand.orderNo,
+      customerName: cand.customerName,
+      customerPhone: cand.customerPhone,
+      userId: cand.userId,
+      divisionLabel: cand.divisionLabel,
+      itemIndex: cand.itemIndex,
+      qty: cand.qty,
+      unitPriceSar: cand.unitPriceSar > 0.02 ? cand.unitPriceSar : 0,
+      productCode: cand.productCode,
+      skuLast4: _last4(cand.productCode),
+      size: cand.size,
+      ageLabel: '',
+      color: cand.color,
+      description: cand.description,
+      itemNotes: '',
+      sorterName: cand.sorterName.isNotEmpty ? cand.sorterName : widget.staffName,
+      status: 'sorted',
+      missingPhotoUrl: '',
+      missingReason: '',
+      missingRefundedSar: 0,
+      customerNotified: false,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+    );
+    await widget.ops.saveSortingRecord(rec);
+    widget.onCopy(
+      _sortingCardText(rec),
+      'تم الفرز الفوري ونسخ كرت ${cand.customerName} ✓',
+    );
+  }
+
   Future<void> _openBarcodeScannerSheet() async {
     final controller = MobileScannerController(
       detectionSpeed: DetectionSpeed.noDuplicates,
     );
-    bool handled = false;
+    bool handledSingle = false;
+    bool continuousMode = true;
+    String lastCode = '';
+    List<_SearchCandidate> liveMatches = const <_SearchCandidate>[];
+    int batchSortedCount = 0;
+    bool savingQuick = false;
+    _SearchCandidate? selectedForForm;
+
     final scanned = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -977,21 +1024,35 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
         return StatefulBuilder(
           builder: (ctx, setLocal) => SafeArea(
             child: SizedBox(
-              height: MediaQuery.of(ctx).size.height * 0.72,
+              height: MediaQuery.of(ctx).size.height * 0.82,
               child: Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     child: Row(
                       children: [
                         const Expanded(
                           child: Text(
-                            '📷 وجّه الكاميرا نحو باركود القطعة أو ملصق SKU',
+                            '📷 مسح باركود الفرز',
                             style: TextStyle(
                                 color: Colors.white,
-                                fontSize: 13,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w900),
+                          ),
+                        ),
+                        FilterChip(
+                          selected: continuousMode,
+                          selectedColor: AppColors.success,
+                          checkmarkColor: Colors.white,
+                          backgroundColor: Colors.white12,
+                          label: Text(
+                            continuousMode ? '⚡ متتالي ($batchSortedCount)' : 'قطعة واحدة',
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
                                 fontWeight: FontWeight.w800),
                           ),
+                          onSelected: (v) => setLocal(() => continuousMode = v),
                         ),
                         IconButton(
                           tooltip: 'تشغيل/إطفاء الفلاش',
@@ -1006,48 +1067,209 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                         ),
                         IconButton(
                           icon: const Icon(Icons.close, color: Colors.white),
-                          onPressed: () => Navigator.of(sctx).pop(),
+                          onPressed: () => Navigator.of(sctx).pop(lastCode),
                         ),
                       ],
                     ),
                   ),
                   Expanded(
+                    flex: 5,
                     child: Stack(
                       alignment: Alignment.center,
                       children: [
                         MobileScanner(
                           controller: controller,
                           onDetect: (capture) {
-                            if (handled) return;
                             final codes = capture.barcodes;
                             for (final b in codes) {
                               final raw = (b.rawValue ?? '').trim();
-                              if (raw.isNotEmpty) {
-                                handled = true;
-                                Navigator.of(sctx).pop(raw);
+                              if (raw.isEmpty) continue;
+                              final extracted = ManagerOpsParser.extractSkuCode(raw);
+                              final clean = extracted.isNotEmpty ? extracted : raw;
+                              if (!continuousMode) {
+                                if (handledSingle) return;
+                                handledSingle = true;
+                                HapticFeedback.mediumImpact();
+                                Navigator.of(sctx).pop(clean);
                                 return;
                               }
+                              if (clean != lastCode) {
+                                HapticFeedback.selectionClick();
+                                final found = _buildCandidates(clean);
+                                setLocal(() {
+                                  lastCode = clean;
+                                  liveMatches = found;
+                                });
+                              }
+                              return;
                             }
                           },
                         ),
                         Container(
-                          width: 240,
-                          height: 130,
+                          width: 245,
+                          height: 120,
                           decoration: BoxDecoration(
-                            border: Border.all(color: AppColors.accent, width: 2.5),
+                            border: Border.all(
+                              color: liveMatches.isNotEmpty
+                                  ? AppColors.success
+                                  : AppColors.accent,
+                              width: 2.5,
+                            ),
                             borderRadius: BorderRadius.circular(14),
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: Text(
-                      'يدعم قراءة Barcode و QR Code (آخر 4 أرقام SKU أو كود شي إن أو رقم التتبع)',
-                      style: TextStyle(color: Colors.white70, fontSize: 11.5),
-                      textAlign: TextAlign.center,
-                    ),
+                  Container(
+                    width: double.infinity,
+                    color: const Color(0xFF14111D),
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+                    child: lastCode.isEmpty
+                        ? const Text(
+                            'وجّه الكاميرا نحو باركود SKU أو QR أو التتبع — وضع المسح المتتالي يبقي الكاميرا مفتوحة لفرز كل الأكياس بسرعة',
+                            style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                            textAlign: TextAlign.center,
+                          )
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.primary.withOpacity(.25),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      lastCode,
+                                      style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w900),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      liveMatches.isEmpty
+                                          ? 'لا توجد مطابقة — وجّه لباركود آخر'
+                                          : 'عُثر على ${liveMatches.length} مطابقة',
+                                      style: TextStyle(
+                                        color: liveMatches.isEmpty
+                                            ? Colors.amber
+                                            : AppColors.success,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => setLocal(() {
+                                      lastCode = '';
+                                      liveMatches = const [];
+                                    }),
+                                    child: const Text('مسح التالي',
+                                        style: TextStyle(fontSize: 11)),
+                                  ),
+                                ],
+                              ),
+                              if (liveMatches.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                ...liveMatches.take(2).map((c) => Container(
+                                      margin: const EdgeInsets.only(bottom: 6),
+                                      padding: const EdgeInsets.all(9),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white.withOpacity(0.08),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                            color: Colors.white.withOpacity(0.15)),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '${c.customerName} · ${c.orderNo} · ×${c.qty}',
+                                            style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w900),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          Text(
+                                            '${c.description} ${c.size.isNotEmpty ? "· ${c.size}" : ""} ${c.color.isNotEmpty ? "· ${c.color}" : ""}',
+                                            style: const TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: 11),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: FilledButton.icon(
+                                                  style: FilledButton.styleFrom(
+                                                    backgroundColor:
+                                                        AppColors.success,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                  ),
+                                                  onPressed: savingQuick
+                                                      ? null
+                                                      : () async {
+                                                          setLocal(() =>
+                                                              savingQuick = true);
+                                                          await _quickSortCandidate(
+                                                              c);
+                                                          HapticFeedback
+                                                              .mediumImpact();
+                                                          setLocal(() {
+                                                            savingQuick = false;
+                                                            batchSortedCount++;
+                                                            lastCode = '';
+                                                            liveMatches =
+                                                                const [];
+                                                          });
+                                                        },
+                                                  icon: const Icon(Icons.check,
+                                                      size: 16),
+                                                  label: const Text(
+                                                      'فرز فوري + نسخ الكرت',
+                                                      style: TextStyle(
+                                                          fontSize: 11)),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 6),
+                                              OutlinedButton(
+                                                style: OutlinedButton.styleFrom(
+                                                  foregroundColor: Colors.white,
+                                                  side: const BorderSide(
+                                                      color: Colors.white30),
+                                                  visualDensity:
+                                                      VisualDensity.compact,
+                                                ),
+                                                onPressed: () {
+                                                  selectedForForm = c;
+                                                  Navigator.of(sctx)
+                                                      .pop(lastCode);
+                                                },
+                                                child: const Text('تعديل',
+                                                    style: TextStyle(
+                                                        fontSize: 11)),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    )),
+                              ],
+                            ],
+                          ),
                   ),
                 ],
               ),
@@ -1057,19 +1279,30 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
       },
     );
     await controller.dispose();
-    if (!mounted || scanned == null || scanned.trim().isEmpty) return;
+    if (!mounted) return;
+    if (selectedForForm != null) {
+      _searchCtrl.text = lastCode;
+      setState(() {});
+      await _openSortingSheet(cand: selectedForForm);
+      return;
+    }
+    if (scanned == null || scanned.trim().isEmpty) return;
     final clean = ManagerOpsParser.extractSkuCode(scanned).isNotEmpty
         ? ManagerOpsParser.extractSkuCode(scanned)
         : scanned.trim();
     _searchCtrl.text = clean;
     setState(() {});
-    final matches = _buildCandidates(clean);
-    if (matches.length == 1) {
-      await _openSortingSheet(cand: matches.first);
-    } else if (matches.isEmpty) {
-      Get.snackbar('تم مسح الباركود: $clean', 'لم تُطابق أي قطعة تلقائياً — يمكنك الفرز اليدوي');
-    } else {
-      Get.snackbar('تم مسح الباركود: $clean', 'عُثر على ${matches.length} قطع مطابقة بالأسفل');
+    if (!continuousMode) {
+      final matches = _buildCandidates(clean);
+      if (matches.length == 1) {
+        await _openSortingSheet(cand: matches.first);
+      } else if (matches.isEmpty) {
+        Get.snackbar('تم مسح الباركود: $clean',
+            'لم تُطابق أي قطعة تلقائياً — يمكنك الفرز اليدوي');
+      } else {
+        Get.snackbar('تم مسح الباركود: $clean',
+            'عُثر على ${matches.length} قطع مطابقة بالأسفل');
+      }
     }
   }
 
