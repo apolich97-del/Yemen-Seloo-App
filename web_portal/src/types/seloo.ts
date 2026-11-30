@@ -93,6 +93,12 @@ export interface Coupon {
   minOrderSar: number;
   active: boolean;
   expiresAt?: string | null;
+  maxDiscountSar?: number;
+  priority?: number;
+  excludeDiscountedItems?: boolean;
+  excludedKeywords?: string[];
+  includedCategories?: string[];
+  preferredAccountTag?: string;
 }
 
 export interface PriceEstimate {
@@ -729,4 +735,49 @@ export interface WalletWithdrawalRequest {
 }
 
 export type CouponSplitStrategy = 'max_discount' | 'balanced' | 'fewest_shipments';
+
+export type MultiCouponDistributionMode =
+  | 'max_savings'
+  | 'priority_waterfall'
+  | 'manual';
+
+export type CouponItemSortStatus = 'pending' | 'sorted' | 'missing';
+
+export interface PurchasingBatchItem {
+  itemKey: string;
+  goodsId: string;
+  title: string;
+  qty: number;
+  unitPriceSar: number;
+  color: string;
+  size: string;
+  productUrl: string;
+  imageUrl: string;
+  orderId: string;
+  orderNo: string;
+  shortCode: string;
+  customerName: string;
+  appliedCouponCode: string;
+  eligibilityReasonAr?: string;
+  sortStatus?: CouponItemSortStatus;
+  sortedAt?: string;
+}
+
+export interface ConfirmedPurchasingBatch {
+  id: string;
+  confirmedAt: string;
+  couponCode: string;
+  accountTag: string;
+  piecesCount: number;
+  subtotalSar: number;
+  discountSar: number;
+  netSar: number;
+  shortCodes: string[];
+  shareUrl: string;
+  templateText: string;
+  orderIds: string[];
+  sheinOrderRef?: string;
+  trackingNo?: string;
+  items?: PurchasingBatchItem[];
+}
 

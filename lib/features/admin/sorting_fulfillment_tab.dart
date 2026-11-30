@@ -300,6 +300,7 @@ class _Stage6PrepView extends StatefulWidget {
 
 class _Stage6PrepViewState extends State<_Stage6PrepView> {
   bool _showAllInTransit = false;
+  String _couponFilter = 'الكل';
 
   String _last4(String raw) => ManagerOpsParser.extractSkuLast4(raw);
 
@@ -499,6 +500,21 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
           s.milestone == ShippingMilestone.yemenArrival;
     }).toList();
 
+    String shipCouponTag(SheinShipment sh) =>
+        sh.couponCode.isNotEmpty ? sh.couponCode : sh.couponLabel;
+    final couponTags = <String>[
+      'الكل',
+      ...saudiList
+          .map(shipCouponTag)
+          .where((t) => t.isNotEmpty)
+          .toSet(),
+    ];
+    final activeCoupon =
+        couponTags.contains(_couponFilter) ? _couponFilter : 'الكل';
+    final filteredSaudi = activeCoupon == 'الكل'
+        ? saudiList
+        : saudiList.where((sh) => shipCouponTag(sh) == activeCoupon).toList();
+
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
@@ -535,14 +551,60 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
             ],
           ),
         ),
-        const SizedBox(height: 10),
-        if (saudiList.isEmpty)
+        const SizedBox(height: 8),
+        if (couponTags.length > 1) ...[
+          Row(
+            children: [
+              const Text('🎟️ صواني الكوبونات:',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900)),
+              const Spacer(),
+              if (activeCoupon != 'الكل')
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.content_copy, size: 14),
+                  label: Text('كشف $activeCoupon',
+                      style: const TextStyle(fontSize: 11)),
+                  onPressed: () => widget.onCopy(
+                    ManagerOpsParser.buildCouponSortManifestText(
+                      couponLabel: activeCoupon,
+                      shipments: filteredSaudi,
+                      records: widget.records,
+                    ),
+                    'تم نسخ كشف فرز كوبون $activeCoupon ✓',
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: couponTags.map((tag) {
+                final count = tag == 'الكل'
+                    ? saudiList.length
+                    : saudiList.where((sh) => shipCouponTag(sh) == tag).length;
+                return Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: ChoiceChip(
+                    label: Text(
+                      tag == 'الكل' ? 'الكل ($count)' : '🎟️ $tag ($count)',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    selected: activeCoupon == tag,
+                    onSelected: (_) => setState(() => _couponFilter = tag),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (filteredSaudi.isEmpty)
           _emptyBox(
             Icons.flight_land_outlined,
             'لا توجد شحنات واصلة للسعودية حالياً',
             'عند تحويل أي شحنة من «غرفة المشتريات ← المتابعة» إلى السعودية ستظهر هنا تلقائياً، أو فعّل «كل الشحنات النشطة».',
           ),
-        ...saudiList.map((s) {
+        ...filteredSaudi.map((s) {
           final t4 = _last4(s.trackingNo);
           final sortedCount = widget.records
               .where((r) => r.shipmentId == s.id && r.status != 'missing_reported')
@@ -613,6 +675,8 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
                   runSpacing: 6,
                   children: [
                     _chip('🔢 ${s.sectionPieces} قطع (المفروز $sortedCount)'),
+                    if (s.couponCode.isNotEmpty || s.couponLabel.isNotEmpty)
+                      _chip('🎟️ ${s.couponCode.isNotEmpty ? s.couponCode : s.couponLabel}'),
                     if (s.accountCode.isNotEmpty) _chip('👑 ${s.accountCode}'),
                     if (s.trackingNo.isNotEmpty) _chip('🟡 ${s.trackingNo}'),
                     if (s.govShippingOffice.isNotEmpty)
@@ -736,6 +800,7 @@ class _SearchCandidate {
   final String sheinOrderNo;
   final String trackingNo;
   final String accountCode;
+  final String couponCode;
   final String sorterName;
   final String orderId;
   final String orderNo;
@@ -756,6 +821,7 @@ class _SearchCandidate {
     this.sheinOrderNo = '',
     this.trackingNo = '',
     this.accountCode = '',
+    this.couponCode = '',
     this.sorterName = '',
     this.orderId = '',
     this.orderNo = '',
@@ -799,6 +865,7 @@ class _Stage7SorterView extends StatefulWidget {
 class _Stage7SorterViewState extends State<_Stage7SorterView> {
   final _searchCtrl = TextEditingController();
   String _sorterFilter = 'الكل';
+  String _couponFilter = 'الكل';
 
   @override
   void dispose() {
@@ -814,6 +881,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
     b.writeln('👤 العميل: ${r.customerName}');
     b.writeln('🧾 رقم الطلب: ${r.orderNo.isEmpty ? "—" : r.orderNo}');
     b.writeln('📂 القسم: ${r.divisionLabel.isEmpty ? "—" : r.divisionLabel}');
+    if (r.couponCode.isNotEmpty) b.writeln('🎟️ الكوبون: ${r.couponCode}');
     b.writeln('🔢 عدد القطع: ${r.qty}');
     if (r.skuLast4.isNotEmpty || r.productCode.isNotEmpty) {
       b.writeln(
@@ -851,6 +919,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
           sheinOrderNo: s.sheinOrderNo,
           trackingNo: s.trackingNo,
           accountCode: s.accountCode,
+          couponCode: s.couponCode.isNotEmpty ? s.couponCode : s.couponLabel,
           sorterName: s.assignedSorterName,
           orderId: link.orderId,
           orderNo: link.orderNo,
@@ -915,6 +984,9 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                 ? itemShip!.trackingNo
                 : o.trackingNo,
             accountCode: itemShip?.accountCode ?? '',
+            couponCode: (itemShip?.couponCode ?? '').isNotEmpty
+                ? itemShip!.couponCode
+                : (itemShip?.couponLabel ?? ''),
             sorterName: itemShip?.assignedSorterName ?? '',
             orderId: o.id,
             orderNo: o.orderNo,
@@ -955,6 +1027,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
       c.trackingNo,
       _last4(c.trackingNo),
       c.sheinOrderNo,
+      c.couponCode,
       c.description,
     ].join(' ').toLowerCase();
     if (hay.contains(q)) return true;
@@ -971,6 +1044,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
       trackingNo: cand.trackingNo,
       trackingLast4: _last4(cand.trackingNo),
       accountCode: cand.accountCode,
+      couponCode: cand.couponCode,
       orderId: cand.orderId,
       orderNo: cand.orderNo,
       customerName: cand.customerName,
@@ -1192,13 +1266,35 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
-                                          Text(
-                                            '${c.customerName} · ${c.orderNo} · ×${c.qty}',
-                                            style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w900),
-                                            overflow: TextOverflow.ellipsis,
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  '${c.customerName} · ${c.orderNo} · ×${c.qty}',
+                                                  style: const TextStyle(
+                                                      color: Colors.white,
+                                                      fontSize: 12,
+                                                      fontWeight: FontWeight.w900),
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                              if (c.couponCode.isNotEmpty)
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(
+                                                      horizontal: 6, vertical: 2),
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(0xFF7C3AED),
+                                                    borderRadius: BorderRadius.circular(6),
+                                                  ),
+                                                  child: Text(
+                                                    '🎟️ ${c.couponCode}',
+                                                    style: const TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 10,
+                                                        fontWeight: FontWeight.w800),
+                                                  ),
+                                                ),
+                                            ],
                                           ),
                                           Text(
                                             '${c.description} ${c.size.isNotEmpty ? "· ${c.size}" : ""} ${c.color.isNotEmpty ? "· ${c.color}" : ""}',
@@ -1361,6 +1457,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
             ? track4Ctrl.text.trim()
             : _last4(trackCtrl.text),
         accountCode: accCtrl.text.trim(),
+        couponCode: existing?.couponCode ?? cand?.couponCode ?? '',
         orderId: existing?.orderId ?? cand?.orderId ?? '',
         orderNo: ordCtrl.text.trim(),
         customerName: custCtrl.text.trim(),
@@ -1569,12 +1666,37 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
 
   @override
   Widget build(BuildContext context) {
-    final assignedShips = widget.shipments
+    final shipsById = {for (final s in widget.shipments) s.id: s};
+    String shipCouponTag(SheinShipment sh) =>
+        sh.couponCode.isNotEmpty ? sh.couponCode : sh.couponLabel;
+    String recordCouponTag(SortingRecord r) {
+      if (r.couponCode.isNotEmpty) return r.couponCode;
+      final sh = shipsById[r.shipmentId];
+      return sh != null ? shipCouponTag(sh) : '';
+    }
+
+    final allAssignedShips = widget.shipments
         .where((s) =>
             s.assignedSorterName.isNotEmpty ||
             s.sortingStage == 'assigned' ||
             s.sortingStage == 'sorted')
         .toList();
+
+    final couponTrays = <String>[
+      'الكل',
+      ...<String>{
+        ...widget.shipments.map(shipCouponTag).where((t) => t.isNotEmpty),
+        ...widget.records.map(recordCouponTag).where((t) => t.isNotEmpty),
+      },
+    ];
+    final activeCoupon =
+        couponTrays.contains(_couponFilter) ? _couponFilter : 'الكل';
+
+    final assignedShips = activeCoupon == 'الكل'
+        ? allAssignedShips
+        : allAssignedShips
+            .where((s) => shipCouponTag(s) == activeCoupon)
+            .toList();
 
     final sorterNames = <String>{
       'الكل',
@@ -1584,17 +1706,109 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
       ...widget.records.map((r) => r.sorterName).where((n) => n.isNotEmpty),
     }.toList();
 
-    final candidates = _buildCandidates(_searchCtrl.text);
+    final rawCandidates = _buildCandidates(_searchCtrl.text);
+    final candidates = activeCoupon == 'الكل'
+        ? rawCandidates
+        : rawCandidates.where((c) => c.couponCode == activeCoupon).toList();
 
     final activeRecords = widget.records.where((r) {
       if (r.status != 'sorted' && r.status != 'assigned') return false;
       if (_sorterFilter != 'الكل' && r.sorterName != _sorterFilter) return false;
+      if (activeCoupon != 'الكل' && recordCouponTag(r) != activeCoupon) {
+        return false;
+      }
       return true;
     }).toList();
 
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
+        // ── صواني فرز الكوبونات المستقلة (فرز قطع كل كوبون على حده)
+        if (couponTrays.length > 1) ...[
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF7C3AED).withOpacity(.06),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                  color: const Color(0xFF7C3AED).withOpacity(.22)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        '🎟️ صواني فرز الكوبونات (كل كوبون على حده)',
+                        style: TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                    if (activeCoupon != 'الكل')
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.content_copy, size: 14),
+                        label: Text('كشف $activeCoupon',
+                            style: const TextStyle(fontSize: 11)),
+                        onPressed: () {
+                          final trayShips = widget.shipments
+                              .where((s) => shipCouponTag(s) == activeCoupon)
+                              .toList();
+                          widget.onCopy(
+                            ManagerOpsParser.buildCouponSortManifestText(
+                              couponLabel: activeCoupon,
+                              shipments: trayShips,
+                              records: widget.records,
+                            ),
+                            'تم نسخ كشف فرز كوبون $activeCoupon ✓',
+                          );
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: couponTrays.map((tray) {
+                      final totalPieces = tray == 'الكل'
+                          ? widget.shipments
+                              .fold<int>(0, (sum, s) => sum + s.sectionPieces)
+                          : widget.shipments
+                              .where((s) => shipCouponTag(s) == tray)
+                              .fold<int>(0, (sum, s) => sum + s.sectionPieces);
+                      final donePieces = tray == 'الكل'
+                          ? widget.records
+                              .where((r) => r.status != 'missing_reported')
+                              .fold<int>(0, (sum, r) => sum + r.qty)
+                          : widget.records
+                              .where((r) =>
+                                  recordCouponTag(r) == tray &&
+                                  r.status != 'missing_reported')
+                              .fold<int>(0, (sum, r) => sum + r.qty);
+                      return Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: ChoiceChip(
+                          label: Text(
+                            tray == 'الكل'
+                                ? 'الكل ($donePieces/$totalPieces)'
+                                : '🎟️ $tray ($donePieces/$totalPieces)',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          selected: activeCoupon == tray,
+                          onSelected: (_) =>
+                              setState(() => _couponFilter = tray),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+
         // ── شريط المُرسِل: الشحنات المسندة لكل مفرز
         if (assignedShips.isNotEmpty) ...[
           const Text('📤 شحنات المُرسِل المسندة للمفرزين',
@@ -1640,7 +1854,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${s.divisionType.emoji} ${s.customerLabel}',
+                        '${s.divisionType.emoji} ${s.customerLabel}${shipCouponTag(s).isNotEmpty ? " · 🎟️ ${shipCouponTag(s)}" : ""}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 11),
@@ -1758,9 +1972,14 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          if (c.productCode.isNotEmpty)
-                            Text(c.productCode,
-                                style: TextStyle(fontSize: 10, color: T.muted)),
+                          if (c.productCode.isNotEmpty || c.couponCode.isNotEmpty)
+                            Text(
+                              [
+                                if (c.productCode.isNotEmpty) c.productCode,
+                                if (c.couponCode.isNotEmpty) '🎟️ ${c.couponCode}',
+                              ].join(' · '),
+                              style: TextStyle(fontSize: 10, color: T.muted),
+                            ),
                         ],
                       ),
                     ),
@@ -1834,6 +2053,23 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w900,
                                   color: AppColors.primary)),
+                        ),
+                      if (recordCouponTag(r).isNotEmpty)
+                        Container(
+                          margin: const EdgeInsets.only(left: 6),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF7C3AED).withOpacity(.12),
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                          child: Text(
+                            '🎟️ ${recordCouponTag(r)}',
+                            style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF6D28D9)),
+                          ),
                         ),
                       Expanded(
                         child: Text(

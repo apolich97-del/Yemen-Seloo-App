@@ -86,6 +86,7 @@ class ParsedCouponInfo {
   final String expiresAtLabel;
   final String channel; // app | web
   final bool excludesFlash;
+  final List<String> excludedKeywords;
   final String note;
 
   const ParsedCouponInfo({
@@ -99,6 +100,7 @@ class ParsedCouponInfo {
     this.expiresAtLabel = '',
     this.channel = 'app',
     this.excludesFlash = false,
+    this.excludedKeywords = const [],
     this.note = '',
   });
 }
@@ -388,9 +390,20 @@ class ManagerOpsParser {
 
     final isWeb = RegExp(r'\bweb\b|المتصفح|الويب', caseSensitive: false).hasMatch(text);
     final noFlash = RegExp(
-      r'عدا\s*(?:الفلاش|العروض)|مستثنى|selected\s*items|غير\s*شامل\s*الفلاش|no\s*flash',
+      r'لا\s*يشمل\s*(?:منتجات\s*)?(?:العرض\s*السريع|التخفيضات|الخصومات|الفلاش)|عدا\s*(?:الفلاش|العروض)|مستثنى|selected\s*items|غير\s*شامل\s*الفلاش|no\s*flash|exclude\s*(?:flash|sale|discounted)',
       caseSensitive: false,
     ).hasMatch(text);
+
+    final excludedKws = <String>[];
+    if (RegExp(r'فلاش|عرض\s*سريع|flash', caseSensitive: false).hasMatch(text)) {
+      excludedKws.addAll(['فلاش', 'flash']);
+    }
+    if (RegExp(r'لا\s*يشمل\s*الإكسسوار|بدون\s*اكسسوار|exclude\s*accessor', caseSensitive: false).hasMatch(text)) {
+      excludedKws.addAll(['إكسسوار', 'اكسسوار']);
+    }
+    if (RegExp(r'لا\s*يشمل\s*الأحذية|exclude\s*shoes', caseSensitive: false).hasMatch(text)) {
+      excludedKws.addAll(['حذاء', 'أحذية', 'صندل']);
+    }
 
     return ParsedCouponInfo(
       couponCode: (codeM?.group(1) ?? codeM?.group(2) ?? '').toUpperCase().trim(),
@@ -403,6 +416,7 @@ class ManagerOpsParser {
       expiresAtLabel: (expM?.group(1) ?? '').trim(),
       channel: isWeb ? 'web' : 'app',
       excludesFlash: noFlash,
+      excludedKeywords: excludedKws.toSet().toList(),
       note: noFlash ? 'يستثني عروض الفلاش/بعض المنتجات' : '',
     );
   }
@@ -647,6 +661,58 @@ class ManagerOpsParser {
   }
 
   /// معاينة نص الحالة الجاهزة للنسخ في المراحل 4–8 (الشحن والفرز والتوصيل).
+  static String buildCouponSortManifestText({
+    required String couponLabel,
+    required List<SheinShipment> shipments,
+    List<SortingRecord> records = const [],
+  }) {
+    final sortedMap = <String, int>{};
+    final missingMap = <String, int>{};
+    for (final r in records) {
+      final k = '${r.shipmentId}:${r.orderId}:${r.itemIndex}';
+      if (r.status == 'missing_reported') {
+        missingMap[k] = (missingMap[k] ?? 0) + r.qty;
+      } else if (r.status == 'sorted' || r.status == 'consolidated') {
+        sortedMap[k] = (sortedMap[k] ?? 0) + r.qty;
+      }
+    }
+    final allItems = <({SheinShipment s, ShipmentItemLink item})>[];
+    for (final s in shipments) {
+      for (final it in s.linkedItems) {
+        allItems.add((s: s, item: it));
+      }
+    }
+    final totalPieces = allItems.fold<int>(0, (sum, e) => sum + e.item.qty);
+    final totalNet = shipments.fold<double>(0, (sum, s) => sum + s.afterCouponSar);
+    final totalSave = shipments.fold<double>(0, (sum, s) => sum + s.couponSavingsSar);
+    final sortedPieces = allItems.fold<int>(0, (sum, e) {
+      final k = '${e.s.id}:${e.item.orderId}:${e.item.itemIndex}';
+      return sum + (sortedMap[k] ?? 0);
+    });
+
+    final lines = <String>[
+      '📦 كشف فرز وشراء كوبون: $couponLabel',
+      '📊 القطع: $totalPieces (مفروز: $sortedPieces) | التوفير: -${totalSave.toStringAsFixed(0)} ر.س | الصافي: ${totalNet.toStringAsFixed(2)} ر.س',
+      '──────────────────────────',
+    ];
+    for (int i = 0; i < allItems.length; i++) {
+      final e = allItems[i];
+      final k = '${e.s.id}:${e.item.orderId}:${e.item.itemIndex}';
+      final st = (missingMap[k] ?? 0) > 0
+          ? '✕ ناقص'
+          : (sortedMap[k] ?? 0) >= e.item.qty
+              ? '✓ مفروز'
+              : '○ بانتظار الفرز';
+      final shortRef = e.item.orderNo.contains('-')
+          ? e.item.orderNo.split('-').last
+          : e.item.orderNo;
+      lines.add(
+        '${i + 1}. [$shortRef] ×${e.item.qty} · ${e.item.title}${e.s.trackingNo.isNotEmpty ? " · تتبع:${extractSkuLast4(e.s.trackingNo)}" : ""} · $st',
+      );
+    }
+    return lines.join('\n');
+  }
+
   static String buildStagePreviewText(SheinShipment s) {
     final lines = <String>[
       '${s.milestone.emoji} ${s.milestone.labelAr}',
@@ -797,19 +863,30 @@ class PlannedSection {
   double get afterCouponSar => math.max(0, subtotalSar - estimatedSavingsSar);
 }
 
+class UnassignedPlanItem {
+  final ShipmentItemLink item;
+  final String reasonAr;
+
+  const UnassignedPlanItem({required this.item, required this.reasonAr});
+}
+
 class SmartPlanResult {
   final List<PlannedSection> sections;
   final double totalBeforeSar;
   final double totalSavingsSar;
+  final List<UnassignedPlanItem> unassignedItems;
+  final int excludedCount;
 
   const SmartPlanResult({
     required this.sections,
     required this.totalBeforeSar,
     required this.totalSavingsSar,
+    this.unassignedItems = const [],
+    this.excludedCount = 0,
   });
 }
 
-/// محرك التقسيم الذكي (أولوية العواجل ⚡ + مطابقة حدود الكوبونات + دمج الطلبات الصغيرة + عزل الفلاش والطلب المسبق).
+/// محرك التقسيم الذكي متعدد الكوبونات (3 مراحل تصفية + 3 أوضاع توزيع + فرز كل كوبون على حده).
 class SmartDivisionPlanner {
   SmartDivisionPlanner._();
 
@@ -818,8 +895,20 @@ class SmartDivisionPlanner {
     required List<SheinShipment> existingShipments,
     required List<SheinCouponEntry> coupons,
     String mode = 'balanced', // max_discount | min_shipments | balanced
+    String distributionMode = 'max_savings', // max_savings | priority_waterfall | manual
+    Set<String> selectedCouponIds = const {},
+    Map<String, String> manualItemCouponMap = const {},
   }) {
-    final activeCoupons = coupons.where((c) => c.active).toList();
+    final rawActive = coupons.where((c) => c.active).toList();
+    final activeCoupons = (selectedCouponIds.isNotEmpty
+            ? rawActive.where((c) => selectedCouponIds.contains(c.id)).toList()
+            : rawActive)
+        ..sort((a, b) {
+          final pa = a.priority;
+          final pb = b.priority;
+          if (pa != pb) return pa.compareTo(pb);
+          return b.parsedNumericDiscount.compareTo(a.parsedNumericDiscount);
+        });
 
     // حساب القطع غير المغطاة بعد في الطلبات النشطة
     final coveredQty = <String, int>{};
@@ -877,13 +966,12 @@ class SmartDivisionPlanner {
     CouponEval? pickBestCoupon(List<ShipmentItemLink> items, {required bool hasFlash}) {
       final sum = items.fold<double>(0, (s, i) => s + i.lineTotalSar);
       if (sum <= 0 || activeCoupons.isEmpty) return null;
-      final itemGids = items.map((i) => i.goodsId).where((g) => g.isNotEmpty).toSet();
 
       CouponEval? best;
       double bestScore = -1;
       for (final c in activeCoupons) {
         if (hasFlash && c.excludesFlash) continue;
-        if (itemGids.any((g) => c.rejectedGoodsIds.contains(g))) continue;
+        if (items.any((it) => !c.evaluateItemEligibility(it).eligible)) continue;
         final ev = c.evaluateFor(sum);
         if (!ev.meetsMin) continue;
         final favBonus = c.favoriteBy.isNotEmpty ? 4.0 : 0.0;
@@ -897,6 +985,7 @@ class SmartDivisionPlanner {
     }
 
     final planned = <PlannedSection>[];
+    final unassigned = <UnassignedPlanItem>[];
 
     // 1) أولوية قصوى: عواجل ⚡ (تُجمع معاً لسرعة الرفع والشحن)
     if (uncoveredUrgent.isNotEmpty) {
@@ -915,40 +1004,87 @@ class SmartDivisionPlanner {
       ));
     }
 
-    // 2) القطع العادية: تقسيم أو دمج ذكي حسب الوضع
+    // 2) القطع العادية: تصفية ثلاثية المراحل وتوزيع متعدد الكوبونات (أعلى توفير / أولوية / يدوي)
     if (uncoveredNormal.isNotEmpty) {
-      if (mode == 'min_shipments') {
-        final ev = pickBestCoupon(uncoveredNormal, hasFlash: false);
+      if (activeCoupons.isEmpty) {
         planned.add(PlannedSection(
           symbol: DivisionSymbol.full,
-          title: '📦 قسم موحّد (${uncoveredNormal.map((e) => e.orderNo).toSet().length} طلبات)',
+          title: '📦 قسم موحّد بدون كوبون (${uncoveredNormal.length} بند)',
           items: uncoveredNormal,
-          coupon: ev?.coupon,
-          couponEval: ev,
-          reasonAr: 'دمج أكبر قدر في شحنة واحدة لتقليل الشحنات',
+          reasonAr: 'لا توجد كوبونات مفعّلة — تجميع في قسم واحد',
         ));
       } else {
-        // تعبئة بحساب أقرب حد أدنى لكوبون عالي (Knapsack greedy)
-        final sorted = [...uncoveredNormal]
-          ..sort((a, b) => b.lineTotalSar.compareTo(a.lineTotalSar));
-        final candidateCoupons = activeCoupons
-            .where((c) => !c.excludesFlash)
-            .toList()
-          ..sort((a, b) => b.parsedNumericDiscount.compareTo(a.parsedNumericDiscount));
-        double targetMin = mode == 'max_discount' ? 220.0 : 350.0;
-        if (candidateCoupons.isNotEmpty) {
-          final top = candidateCoupons.first;
-          if (top.minSpendSar > 0) {
-            targetMin = top.minSpendSar;
-          } else if (top.maxDiscountSar > 0 && top.discountType == 'percent' && top.discountValue > 0) {
-            // كوبون مفتوح بسقف خصم: نُحسب الحد المثالي الذي يستفيد من كامل سقف الخصم
-            targetMin = (top.maxDiscountSar / (top.discountValue / 100.0)).clamp(150.0, 600.0);
+        final byCoupon = <String, List<ShipmentItemLink>>{
+          for (final c in activeCoupons) c.id: <ShipmentItemLink>[],
+        };
+        final runningSar = <String, double>{
+          for (final c in activeCoupons) c.id: 0.0,
+        };
+
+        double estItemSave(double lineTotal, SheinCouponEntry c) {
+          if (lineTotal <= 0) return 0;
+          if (c.discountType == 'percent') {
+            final raw = lineTotal * (c.parsedNumericDiscount / 100.0);
+            return c.maxDiscountSar > 0 ? math.min(raw, c.maxDiscountSar * 0.45) : raw;
           }
+          final denom = math.max(lineTotal, c.minSpendSar > 0 ? c.minSpendSar : 250.0);
+          return (lineTotal / denom) * c.parsedNumericDiscount;
         }
 
-        final bucket = <ShipmentItemLink>[];
-        double bucketSum = 0;
-        int secIdx = 0;
+        final sorted = [...uncoveredNormal]
+          ..sort((a, b) => b.lineTotalSar.compareTo(a.lineTotalSar));
+
+        for (final item in sorted) {
+          final eligibleCoupons = <SheinCouponEntry>[];
+          final rejectionReasons = <String>[];
+          for (final c in activeCoupons) {
+            final chk = c.evaluateItemEligibility(item);
+            if (chk.eligible) {
+              eligibleCoupons.add(c);
+            } else {
+              rejectionReasons.add(chk.reasonAr);
+            }
+          }
+
+          if (eligibleCoupons.isEmpty) {
+            unassigned.add(UnassignedPlanItem(
+              item: item,
+              reasonAr: rejectionReasons.join(' · '),
+            ));
+            continue;
+          }
+
+          final manualKey = '${item.orderId}_${item.itemIndex}';
+          final manualCid = manualItemCouponMap[manualKey];
+          SheinCouponEntry chosen = eligibleCoupons.first;
+
+          if (manualCid != null &&
+              eligibleCoupons.any((c) => c.id == manualCid)) {
+            chosen = eligibleCoupons.firstWhere((c) => c.id == manualCid);
+          } else if (distributionMode == 'max_savings') {
+            eligibleCoupons.sort((a, b) {
+              final diff = estItemSave(item.lineTotalSar, b) -
+                  estItemSave(item.lineTotalSar, a);
+              if (diff.abs() > 0.05) return diff > 0 ? 1 : -1;
+              return a.priority.compareTo(b.priority);
+            });
+            chosen = eligibleCoupons.first;
+          } else if (distributionMode == 'priority_waterfall') {
+            chosen = eligibleCoupons.firstWhere(
+              (c) {
+                final cap = c.minSpendSar > 0 ? c.minSpendSar * 1.6 : 550.0;
+                return (runningSar[c.id] ?? 0) < cap ||
+                    eligibleCoupons.length == 1;
+              },
+              orElse: () => eligibleCoupons.last,
+            );
+          }
+
+          byCoupon[chosen.id]!.add(item);
+          runningSar[chosen.id] =
+              (runningSar[chosen.id] ?? 0) + item.lineTotalSar;
+        }
+
         final symbols = [
           DivisionSymbol.partA,
           DivisionSymbol.partB,
@@ -956,37 +1092,74 @@ class SmartDivisionPlanner {
           DivisionSymbol.partD,
           DivisionSymbol.partE,
         ];
+        int secIdx = 0;
 
-        for (final item in sorted) {
-          bucket.add(item);
-          bucketSum += item.lineTotalSar;
-          if (bucketSum >= targetMin) {
-            final ev = pickBestCoupon(bucket, hasFlash: false);
+        for (final c in activeCoupons) {
+          final itemsForCoupon = byCoupon[c.id] ?? const <ShipmentItemLink>[];
+          if (itemsForCoupon.isEmpty) continue;
+
+          if (mode == 'min_shipments') {
+            final sum = itemsForCoupon.fold<double>(0, (s, i) => s + i.lineTotalSar);
+            final ev = c.evaluateFor(sum);
             final sym = symbols[secIdx % symbols.length];
             planned.add(PlannedSection(
               symbol: sym,
-              title: '${sym.emoji} قسم ذكي ${secIdx + 1}',
-              items: List<ShipmentItemLink>.from(bucket),
-              coupon: ev?.coupon,
+              title: '${sym.emoji} صينية ${c.couponCode.isNotEmpty ? c.couponCode : c.discountLabel}',
+              items: itemsForCoupon,
+              coupon: c,
               couponEval: ev,
-              reasonAr: 'تعبئة مثالية على حد الكوبون (${bucketSum.toStringAsFixed(0)} ر.س)',
+              reasonAr: 'فرز مستقل لكوبون ${c.couponCode.isNotEmpty ? c.couponCode : c.discountLabel}',
             ));
-            bucket.clear();
-            bucketSum = 0;
+            secIdx++;
+            continue;
+          }
+
+          double targetMin = mode == 'max_discount' ? 220.0 : 350.0;
+          if (c.minSpendSar > 0) {
+            targetMin = c.minSpendSar;
+          } else if (c.maxDiscountSar > 0 &&
+              c.discountType == 'percent' &&
+              c.discountValue > 0) {
+            targetMin =
+                (c.maxDiscountSar / (c.discountValue / 100.0)).clamp(150.0, 600.0);
+          }
+
+          final bucket = <ShipmentItemLink>[];
+          double bucketSum = 0;
+          for (final item in itemsForCoupon) {
+            bucket.add(item);
+            bucketSum += item.lineTotalSar;
+            if (bucketSum >= targetMin) {
+              final ev = c.evaluateFor(bucketSum);
+              final sym = symbols[secIdx % symbols.length];
+              final codeTitle = c.couponCode.isNotEmpty ? c.couponCode : c.discountLabel;
+              planned.add(PlannedSection(
+                symbol: sym,
+                title: '${sym.emoji} صينية $codeTitle · دفعة ${secIdx + 1}',
+                items: List<ShipmentItemLink>.from(bucket),
+                coupon: c,
+                couponEval: ev,
+                reasonAr: 'مستقل لكوبون $codeTitle (${bucketSum.toStringAsFixed(0)} ر.س)',
+              ));
+              bucket.clear();
+              bucketSum = 0;
+              secIdx++;
+            }
+          }
+          if (bucket.isNotEmpty) {
+            final ev = c.evaluateFor(bucketSum);
+            final sym = secIdx == 0 ? DivisionSymbol.full : symbols[secIdx % symbols.length];
+            final codeTitle = c.couponCode.isNotEmpty ? c.couponCode : c.discountLabel;
+            planned.add(PlannedSection(
+              symbol: sym,
+              title: '${sym.emoji} صينية $codeTitle · دفعة ${secIdx + 1}',
+              items: bucket,
+              coupon: c,
+              couponEval: ev,
+              reasonAr: 'مستقل لكوبون $codeTitle (${bucketSum.toStringAsFixed(0)} ر.س)',
+            ));
             secIdx++;
           }
-        }
-        if (bucket.isNotEmpty) {
-          final ev = pickBestCoupon(bucket, hasFlash: false);
-          final sym = secIdx == 0 ? DivisionSymbol.full : symbols[secIdx % symbols.length];
-          planned.add(PlannedSection(
-            symbol: sym,
-            title: '${sym.emoji} قسم مدمج ${secIdx + 1}',
-            items: bucket,
-            coupon: ev?.coupon,
-            couponEval: ev,
-            reasonAr: 'دمج المتبقي للاستفادة من أعلى كوبون متاح',
-          ));
         }
       }
     }
@@ -1023,6 +1196,8 @@ class SmartDivisionPlanner {
       sections: planned,
       totalBeforeSar: totalBefore,
       totalSavingsSar: totalSav,
+      unassignedItems: unassigned,
+      excludedCount: unassigned.length,
     );
   }
 }
@@ -1300,6 +1475,144 @@ class ManagerOpsService extends GetxService {
     await _couponsCol.doc(couponId).update({
       'rejectedGoodsIds': FieldValue.arrayUnion(clean),
     });
+  }
+
+  /// المرحلة 3: تسجيل رفض شي إن للقطعة تحت الكوبون الحالي ونقلها إلى أفضل كوبون بديل أو صينية غير مشمولة.
+  Future<SheinCouponEntry?> rejectItemAndReassignDivision({
+    required SheinShipment division,
+    required ShipmentItemLink item,
+    required List<SheinCouponEntry> allCoupons,
+  }) async {
+    if (division.couponId.isNotEmpty && item.goodsId.isNotEmpty) {
+      await markItemsRejectedForCoupon(division.couponId, [item.goodsId]);
+    }
+    final remaining = division.linkedItems
+        .where((it) =>
+            !(it.orderId == item.orderId && it.itemIndex == item.itemIndex))
+        .toList();
+
+    SheinCouponEntry? altCoupon;
+    for (final c in allCoupons
+        .where((x) => x.active && x.id != division.couponId)
+        .toList()
+      ..sort((a, b) => a.priority.compareTo(b.priority))) {
+      if (item.goodsId.isNotEmpty && c.rejectedGoodsIds.contains(item.goodsId)) {
+        continue;
+      }
+      if (c.evaluateItemEligibility(item).eligible) {
+        altCoupon = c;
+        break;
+      }
+    }
+
+    String shortOf(String ord) =>
+        ord.contains('-') ? ord.split('-').last : ord;
+
+    final itemTotal = item.lineTotalSar;
+    final altSav = altCoupon?.evaluateFor(itemTotal).netSavingsSar ?? 0.0;
+    final altTag = (altCoupon?.couponCode.isNotEmpty ?? false)
+        ? altCoupon!.couponCode
+        : (altCoupon?.discountLabel ?? '');
+
+    if (remaining.isNotEmpty) {
+      final remSum =
+          remaining.fold<double>(0, (sum, e) => sum + e.lineTotalSar);
+      final curCoupon = allCoupons.cast<SheinCouponEntry?>().firstWhere(
+            (c) => c != null && c.id == division.couponId,
+            orElse: () => null,
+          );
+      final remSav = curCoupon?.evaluateFor(remSum).netSavingsSar ?? 0.0;
+      await saveShipment(
+        SheinShipment(
+          id: division.id,
+          divisionType: division.divisionType,
+          customerLabel:
+              remaining.map((e) => e.customerName).toSet().join(' + '),
+          sectionPieces: remaining.fold<int>(0, (sum, e) => sum + e.qty),
+          orderTotalPieces: division.orderTotalPieces,
+          couponId: division.couponId,
+          couponCode: division.couponCode,
+          couponLabel: division.couponLabel,
+          beforeDiscountSar: remSum,
+          couponSavingsSar: remSav,
+          afterCouponSar: math.max(0, remSum - remSav),
+          accountCode: division.accountCode,
+          divisionAccountCode: division.divisionAccountCode,
+          uploadAccountCode: division.uploadAccountCode,
+          yemenOrderRefs:
+              remaining.map((e) => shortOf(e.orderNo)).toSet().toList(),
+          linkedItems: remaining,
+          isUrgentPriority: division.isUrgentPriority,
+          isUrgentYemen: division.isUrgentYemen,
+          statusStage: division.statusStage,
+          note: division.note,
+          createdAt: division.createdAt,
+          updatedAt: DateTime.now(),
+          createdBy: division.createdBy,
+        ),
+        syncOrders: false,
+      );
+      await saveShipment(
+        SheinShipment(
+          id: '',
+          divisionType: DivisionSymbol.partE,
+          customerLabel:
+              '${item.customerName} (${altTag.isNotEmpty ? "محوّلة لـ $altTag" : "غير مشمولة بكوبون"})',
+          sectionPieces: item.qty,
+          orderTotalPieces: item.qty,
+          couponId: altCoupon?.id ?? '',
+          couponCode: altCoupon?.couponCode ?? '',
+          couponLabel: altCoupon?.discountLabel ?? '',
+          beforeDiscountSar: itemTotal,
+          couponSavingsSar: altSav,
+          afterCouponSar: math.max(0, itemTotal - altSav),
+          accountCode: altCoupon?.accountCode ?? division.accountCode,
+          divisionAccountCode:
+              altCoupon?.accountCode ?? division.divisionAccountCode,
+          yemenOrderRefs: [shortOf(item.orderNo)],
+          linkedItems: [item],
+          isUrgentPriority: item.isUrgent,
+          statusStage: 'division_prep',
+          note:
+              'رُفضت من ${division.couponCode.isNotEmpty ? division.couponCode : division.couponLabel} وتم توجيهها تلقائياً',
+          createdAt: DateTime.now(),
+          updatedAt: DateTime.now(),
+        ),
+        syncOrders: false,
+      );
+    } else {
+      await saveShipment(
+        SheinShipment(
+          id: division.id,
+          divisionType: division.divisionType,
+          customerLabel: division.customerLabel,
+          sectionPieces: item.qty,
+          orderTotalPieces: division.orderTotalPieces,
+          couponId: altCoupon?.id ?? '',
+          couponCode: altCoupon?.couponCode ?? '',
+          couponLabel: altCoupon?.discountLabel ?? '',
+          beforeDiscountSar: itemTotal,
+          couponSavingsSar: altSav,
+          afterCouponSar: math.max(0, itemTotal - altSav),
+          accountCode: altCoupon?.accountCode ?? division.accountCode,
+          divisionAccountCode:
+              altCoupon?.accountCode ?? division.divisionAccountCode,
+          uploadAccountCode: division.uploadAccountCode,
+          yemenOrderRefs: division.yemenOrderRefs,
+          linkedItems: division.linkedItems,
+          isUrgentPriority: division.isUrgentPriority,
+          isUrgentYemen: division.isUrgentYemen,
+          statusStage: division.statusStage,
+          note:
+              'تحويل تلقائي بعد استثناء ${division.couponCode.isNotEmpty ? division.couponCode : "الكوبون"}',
+          createdAt: division.createdAt,
+          updatedAt: DateTime.now(),
+          createdBy: division.createdBy,
+        ),
+        syncOrders: false,
+      );
+    }
+    return altCoupon;
   }
 
   /// تبديل علم «عاجل ⚡» على قطعة محددة داخل طلب العميل لتظهر فوراً في قسم عواجل.

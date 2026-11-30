@@ -1335,6 +1335,25 @@ async function startServer() {
         value = Number(sarMatch[1]) || 0;
       }
 
+      const maxCapMatch = text.match(
+        /(?:حد\s*[أاإ]قصى\s*(?:للخصم)?|بحد\s*[أاإ]قصى|سقف\s*الخصم|max(?:imum)?\s*discount|capped\s*at|up\s*to)\D{0,15}(\d{1,5}(?:\.\d{1,2})?)/i,
+      );
+      const maxDiscountSar = maxCapMatch?.[1] ? Math.max(0, Number(maxCapMatch[1]) || 0) : 0;
+
+      const excludeDiscountedItems =
+        /لا\s*يشمل\s*(?:منتجات\s*)?(?:العرض\s*السريع|التخفيضات|الخصومات|الفلاش)|غير\s*مشمول\s*بالتخفيض|exclude\s*(?:flash|sale|discounted)|non-?sale/i.test(
+          lower,
+        );
+
+      const excludedKeywords: string[] = [];
+      if (/فلاش|عرض\s*سريع|flash/i.test(lower)) excludedKeywords.push('فلاش', 'flash');
+      if (/لا\s*يشمل\s*الإكسسوار|بدون\s*اكسسوار|exclude\s*accessor/i.test(lower)) {
+        excludedKeywords.push('إكسسوار', 'اكسسوار');
+      }
+      if (/لا\s*يشمل\s*الأحذية|exclude\s*shoes/i.test(lower)) {
+        excludedKeywords.push('حذاء', 'أحذية', 'صندل');
+      }
+
       const codeCandidate =
         text.match(/(?:كود|رمز|الكوبون|code|coupon)\s*[:#\-]?\s*([A-Z0-9_-]{3,20})/i)?.[1] ||
         text.match(/\b([A-Z][A-Z0-9_-]{3,16})\b/)?.[1] ||
@@ -1345,6 +1364,9 @@ async function startServer() {
         type,
         value,
         minOrderSar,
+        maxDiscountSar,
+        excludeDiscountedItems,
+        excludedKeywords,
         noMinimumDetected,
         detectedText: text.slice(0, 400),
       };
@@ -1400,13 +1422,16 @@ async function startServer() {
       });
 
       const prompt = [
-        'اقرأ لقطة شاشة كوبون الخصم المرفقة بدقة (خاصة النصوص العربية مثل: «بدون حد أدنى»، «على جميع المنتجات»، «لا يوجد حد أدنى»، أو حدود الريال السعودي).',
+        'اقرأ لقطة شاشة كوبون الخصم المرفقة بدقة (خاصة النصوص العربية مثل: «بدون حد أدنى»، «على جميع المنتجات»، «لا يوجد حد أدنى»، «حد أقصى للخصم»، «لا يشمل العرض السريع» أو حدود الريال السعودي).',
         'استخرج:',
         '- code: كود الخصم بالإنجليزية والأرقام إن ظهر.',
         '- type: "percent" إذا كان نسبة مئوية % أو ٪، أو "fixedSar" إذا كان مبلغاً ثابتاً بالريال السعودي.',
         '- value: الرقم العددي لقيمة الخصم.',
         '- noMinimumDetected: true إذا وردت عبارة (بدون حد أدنى / دون حد أدنى / لا يوجد حد أدنى / على جميع المنتجات / No minimum).',
         '- minOrderSar: يجب أن يكون 0 تماماً إذا كان noMinimumDetected=true، وإلا الحد الأدنى بالريال السعودي.',
+        '- maxDiscountSar: الحد الأقصى للخصم بالريال السعودي إن وُجد (وإلا 0).',
+        '- excludeDiscountedItems: true إذا ذُكر أن الكوبون لا يشمل المنتجات المخفضة أو العرض السريع (Flash Sale).',
+        '- excludedKeywords: قائمة مصفوفة كلمات قصيرة لأي فئات أو أنواع مستثناة إن ذُكرت.',
         '- detectedText: النص العربي/الإنجليزي المقروء من الكوبون.',
         textHint ? `نص مساعد من المستخدم: ${String(textHint).slice(0, 300)}` : '',
       ]
@@ -1430,6 +1455,9 @@ async function startServer() {
               type: { type: Type.STRING },
               value: { type: Type.NUMBER },
               minOrderSar: { type: Type.NUMBER },
+              maxDiscountSar: { type: Type.NUMBER },
+              excludeDiscountedItems: { type: Type.BOOLEAN },
+              excludedKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
               noMinimumDetected: { type: Type.BOOLEAN },
               detectedText: { type: Type.STRING },
             },
@@ -1442,18 +1470,31 @@ async function startServer() {
         type?: string;
         value?: number;
         minOrderSar?: number;
+        maxDiscountSar?: number;
+        excludeDiscountedItems?: boolean;
+        excludedKeywords?: string[];
         noMinimumDetected?: boolean;
         detectedText?: string;
       };
 
       const detCheck = parseDeterministicCoupon(`${rawJson.detectedText || ''} ${textHint || ''}`);
       const noMin = Boolean(rawJson.noMinimumDetected) || detCheck.noMinimumDetected;
+      const mergedKeywords = Array.from(
+        new Set([
+          ...(Array.isArray(rawJson.excludedKeywords) ? rawJson.excludedKeywords.map((s) => String(s).trim()).filter(Boolean) : []),
+          ...detCheck.excludedKeywords,
+        ]),
+      );
 
       const result = {
         code: String(rawJson.code || detCheck.code || '').toUpperCase().trim(),
         type: rawJson.type === 'fixedSar' ? 'fixedSar' : 'percent',
         value: Number(rawJson.value) > 0 ? Number(rawJson.value) : detCheck.value,
         minOrderSar: noMin ? 0 : Math.max(0, Number(rawJson.minOrderSar ?? detCheck.minOrderSar) || 0),
+        maxDiscountSar: Math.max(0, Number(rawJson.maxDiscountSar ?? detCheck.maxDiscountSar) || 0),
+        excludeDiscountedItems:
+          Boolean(rawJson.excludeDiscountedItems) || detCheck.excludeDiscountedItems,
+        excludedKeywords: mergedKeywords,
         noMinimumDetected: noMin,
         detectedText: String(rawJson.detectedText || detCheck.detectedText || ''),
       };

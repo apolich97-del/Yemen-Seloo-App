@@ -17,9 +17,11 @@ import type {
   Coupon,
   CouponSplitStrategy,
   DeliveryMethod,
+  MultiCouponDistributionMode,
   Order,
   PaymentPlan,
   PriceEstimate,
+  PurchasingBatchItem,
   ShippingDispatchDetails,
 } from '../types/seloo';
 
@@ -1054,6 +1056,9 @@ export interface CouponOcrParsedResult {
   type: 'percent' | 'fixedSar';
   value: number;
   minOrderSar: number;
+  maxDiscountSar?: number;
+  excludeDiscountedItems?: boolean;
+  excludedKeywords?: string[];
   noMinimumDetected: boolean;
   detectedText: string;
 }
@@ -1086,6 +1091,25 @@ export function parseArabicCouponText(rawText: string): CouponOcrParsedResult {
     value = Number(sarMatch[1]) || 0;
   }
 
+  const maxCapMatch = text.match(
+    /(?:حد\s*[أاإ]قصى\s*(?:للخصم)?|بحد\s*[أاإ]قصى|سقف\s*الخصم|max(?:imum)?\s*discount|capped\s*at|up\s*to)\D{0,15}(\d{1,5}(?:\.\d{1,2})?)/i,
+  );
+  const maxDiscountSar = maxCapMatch?.[1] ? Math.max(0, Number(maxCapMatch[1]) || 0) : 0;
+
+  const excludeDiscountedItems =
+    /لا\s*يشمل\s*(?:منتجات\s*)?(?:العرض\s*السريع|التخفيضات|الخصومات|الفلاش)|غير\s*مشمول\s*بالتخفيض|exclude\s*(?:flash|sale|discounted)|non-?sale/i.test(
+      lower,
+    );
+
+  const excludedKeywords: string[] = [];
+  if (/فلاش|عرض\s*سريع|flash/i.test(lower)) excludedKeywords.push('فلاش', 'flash');
+  if (/لا\s*يشمل\s*الإكسسوار|بدون\s*اكسسوار|exclude\s*accessor/i.test(lower)) {
+    excludedKeywords.push('إكسسوار', 'اكسسوار');
+  }
+  if (/لا\s*يشمل\s*الأحذية|exclude\s*shoes/i.test(lower)) {
+    excludedKeywords.push('حذاء', 'أحذية', 'صندل');
+  }
+
   const codeCandidate =
     text.match(/(?:كود|رمز|الكوبون|code|coupon)\s*[:#\-]?\s*([A-Z0-9_-]{3,20})/i)?.[1] ||
     text.match(/\b([A-Z][A-Z0-9_-]{3,16})\b/)?.[1] ||
@@ -1096,6 +1120,9 @@ export function parseArabicCouponText(rawText: string): CouponOcrParsedResult {
     type,
     value,
     minOrderSar,
+    maxDiscountSar,
+    excludeDiscountedItems,
+    excludedKeywords,
     noMinimumDetected,
     detectedText: text.slice(0, 400),
   };
@@ -1322,21 +1349,8 @@ export function getOrderShortCode(orderNo: string): string {
 
 export interface CouponSplitBatch {
   batchIndex: number;
-  items: Array<{
-    itemKey: string;
-    goodsId: string;
-    title: string;
-    qty: number;
-    unitPriceSar: number;
-    color: string;
-    size: string;
-    productUrl: string;
-    imageUrl: string;
-    orderId: string;
-    orderNo: string;
-    shortCode: string;
-    customerName: string;
-  }>;
+  couponCode: string;
+  items: PurchasingBatchItem[];
   shortCodes: string[];
   piecesCount: number;
   subtotalSar: number;
@@ -1346,6 +1360,121 @@ export interface CouponSplitBatch {
   meetsCouponMin: boolean;
   splitAccountTag: string;
   strategyUsed: CouponSplitStrategy;
+  distributionMode?: MultiCouponDistributionMode;
+}
+
+export interface UnassignedCouponItem extends PurchasingBatchItem {
+  reasonAr: string;
+  rejectedCoupons: string[];
+}
+
+export interface PerCouponTraySummary {
+  coupon: Coupon;
+  batches: CouponSplitBatch[];
+  totalPieces: number;
+  totalSubtotalSar: number;
+  totalDiscountSar: number;
+  totalNetSar: number;
+  excludedCount: number;
+}
+
+export interface MultiCouponSplitResult {
+  batches: CouponSplitBatch[];
+  trays: PerCouponTraySummary[];
+  unassignedItems: UnassignedCouponItem[];
+  stageSummary: {
+    totalLines: number;
+    eligibleAssignedLines: number;
+    ruleExcludedLines: number;
+    sheinRejectedLines: number;
+  };
+}
+
+export function evaluateItemCouponEligibility(
+  item: {
+    itemKey: string;
+    title: string;
+    unitPriceSar: number;
+    nonRefundable?: boolean;
+  },
+  coupon: Coupon,
+  sheinRejectedByCoupon?: Record<string, string[]>,
+): { eligible: boolean; stage: 1 | 2 | 3 | null; reasonAr: string } {
+  const rejectedForItem = sheinRejectedByCoupon?.[item.itemKey] || [];
+  if (rejectedForItem.includes(coupon.code)) {
+    return {
+      eligible: false,
+      stage: 3,
+      reasonAr: `مرفوضة من شي إن تحت كوبون ${coupon.code}`,
+    };
+  }
+
+  const haystack = item.title.toLowerCase();
+  if (coupon.excludeDiscountedItems) {
+    if (
+      /عرض\s*سريع|فلاش|تخفيض|خصم|تصفية|flash|sale|clearance|deal/i.test(haystack)
+    ) {
+      return {
+        eligible: false,
+        stage: 1,
+        reasonAr: `مستثناة (عرض سريع / مخفضة) من ${coupon.code}`,
+      };
+    }
+  }
+
+  const excludedKws = (coupon.excludedKeywords || [])
+    .map((k) => k.trim().toLowerCase())
+    .filter(Boolean);
+  for (const kw of excludedKws) {
+    if (haystack.includes(kw)) {
+      return {
+        eligible: false,
+        stage: 2,
+        reasonAr: `مستثناة بشروط الكوبون (${kw})`,
+      };
+    }
+  }
+
+  const includedCats = (coupon.includedCategories || [])
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (includedCats.length > 0) {
+    const { categoryAr } = classifyImportedProduct(item.title, '');
+    const catMatched = includedCats.some(
+      (cat) => categoryAr.includes(cat) || haystack.includes(cat.toLowerCase()),
+    );
+    if (!catMatched) {
+      return {
+        eligible: false,
+        stage: 1,
+        reasonAr: `فئة غير مشمولة بكوبون ${coupon.code} (${categoryAr})`,
+      };
+    }
+  }
+
+  return { eligible: true, stage: null, reasonAr: `مشمولة بكوبون ${coupon.code}` };
+}
+
+function computeCouponDiscountForSubtotal(subtotalSar: number, coupon: Coupon): {
+  meetsMin: boolean;
+  discountSar: number;
+} {
+  const meetsMin = coupon.minOrderSar <= 0 || subtotalSar >= coupon.minOrderSar;
+  if (!meetsMin || subtotalSar <= 0) {
+    return { meetsMin, discountSar: 0 };
+  }
+  const raw =
+    coupon.type === 'percent'
+      ? subtotalSar * (coupon.value / 100)
+      : Math.min(subtotalSar, coupon.value);
+  const capped =
+    coupon.maxDiscountSar && coupon.maxDiscountSar > 0
+      ? Math.min(raw, coupon.maxDiscountSar)
+      : raw;
+  return {
+    meetsMin,
+    discountSar: roundMoney(capped, 'sar'),
+  };
 }
 
 export function buildPurchasingBatchTemplate(params: {
@@ -1364,7 +1493,7 @@ export function buildPurchasingBatchTemplate(params: {
   } = params;
   const codesText = batch.shortCodes.join(', ');
   return [
-    `🅰️ | ${staffPrimaryName} + ${brandLabel} + ${staffSecondaryName} | ${batch.piecesCount} 🔢 (كود: ${couponCode || 'OPEN0'})`,
+    `🅰️ | ${staffPrimaryName} + ${brandLabel} + ${staffSecondaryName} | ${batch.piecesCount} 🔢 (كود: ${couponCode || batch.couponCode || 'OPEN0'})`,
     `${codesText} :📑 | ${batch.piecesCount} 🧶 | ${batch.netSar.toFixed(2)} 💰 | 🔢`,
     '',
     `👑 حساب التقسيم: \`${batch.splitAccountTag || 'S12'}\``,
@@ -1373,52 +1502,73 @@ export function buildPurchasingBatchTemplate(params: {
   ].join('\n');
 }
 
-export function splitOrdersIntoCouponBatches(params: {
-  orders: Order[];
-  coupon: Coupon;
-  maxBatchSar?: number;
-  maxPiecesPerBatch?: number;
-  strategy?: CouponSplitStrategy;
-  excludedItemKeys?: Set<string>;
-  splitAccountTag?: string;
-}): CouponSplitBatch[] {
+export function buildCouponSortManifestText(params: {
+  couponCode: string;
+  accountTag: string;
+  sheinOrderRef?: string;
+  trackingNo?: string;
+  items: PurchasingBatchItem[];
+  subtotalSar: number;
+  discountSar: number;
+  netSar: number;
+}): string {
   const {
-    orders,
-    coupon,
-    maxBatchSar = 0,
-    maxPiecesPerBatch = 99,
-    strategy = 'balanced',
-    excludedItemKeys,
-    splitAccountTag = 'S12',
+    couponCode,
+    accountTag,
+    sheinOrderRef,
+    trackingNo,
+    items,
+    subtotalSar,
+    discountSar,
+    netSar,
   } = params;
+  const totalPieces = items.reduce((s, it) => s + it.qty, 0);
+  const sortedPieces = items
+    .filter((it) => it.sortStatus === 'sorted')
+    .reduce((s, it) => s + it.qty, 0);
 
-  const allLines: CouponSplitBatch['items'] = [];
-  orders.forEach((o) => {
-    const shortCode = getOrderShortCode(o.orderNo);
-    o.items.forEach((it, idx) => {
-      const itemKey = `${o.id}::${it.goodsId}::${idx}`;
-      if (excludedItemKeys?.has(itemKey)) return;
-      allLines.push({
-        itemKey,
-        goodsId: it.goodsId,
-        title: it.title,
-        qty: it.qty,
-        unitPriceSar: it.unitPriceSar,
-        color: it.color || '',
-        size: it.size || '',
-        productUrl:
-          it.productUrl ||
-          (it.goodsId ? `https://m.shein.com/ar/pdsearch/${it.goodsId}/` : ''),
-        imageUrl: it.imageUrl || '',
-        orderId: o.id,
-        orderNo: o.orderNo,
-        shortCode,
-        customerName: o.address.receiverName || 'عميل يمن سيلو',
-      });
-    });
+  const lines: string[] = [
+    `📦 كشف فرز وشراء كوبون: ${couponCode} | حساب: ${accountTag}`,
+    sheinOrderRef ? `🧾 رقم طلب شي إن: ${sheinOrderRef}` : '',
+    trackingNo ? `🚚 رقم التتبع/البوليصة: ${trackingNo}` : '',
+    `📊 القطع: ${totalPieces} (مفروز: ${sortedPieces}) | قبل الخصم: ${subtotalSar.toFixed(2)} ر.س | الخصم: -${discountSar.toFixed(2)} ر.س | الصافي: ${netSar.toFixed(2)} ر.س`,
+    '──────────────────────────',
+  ].filter(Boolean);
+
+  items.forEach((it, i) => {
+    const statusLabel =
+      it.sortStatus === 'sorted' ? '✓ مفروز' : it.sortStatus === 'missing' ? '✕ ناقص' : '○ بانتظار الفرز';
+    const meta = [it.color, it.size].filter(Boolean).join(' / ');
+    lines.push(
+      `${i + 1}. [${it.shortCode}] ×${it.qty} · ${it.title}${meta ? ` (${meta})` : ''} · #${it.goodsId} · ${statusLabel}`,
+    );
   });
 
-  if (allLines.length === 0) return [];
+  return lines.join('\n');
+}
+
+function packLinesIntoBatches(params: {
+  lines: PurchasingBatchItem[];
+  coupon: Coupon;
+  maxBatchSar: number;
+  maxPiecesPerBatch: number;
+  strategy: CouponSplitStrategy;
+  distributionMode: MultiCouponDistributionMode;
+  splitAccountTag: string;
+  startingBatchNumber: number;
+}): CouponSplitBatch[] {
+  const {
+    lines,
+    coupon,
+    maxBatchSar,
+    maxPiecesPerBatch,
+    strategy,
+    distributionMode,
+    splitAccountTag,
+    startingBatchNumber,
+  } = params;
+
+  if (lines.length === 0) return [];
 
   const safeMaxPieces =
     strategy === 'fewest_shipments'
@@ -1427,11 +1577,7 @@ export function splitOrdersIntoCouponBatches(params: {
       ? Math.max(1, Math.min(99, maxPiecesPerBatch || 40))
       : Math.max(1, Math.min(99, maxPiecesPerBatch || 99));
 
-  // Realistic strategy behavior:
-  // - max_discount: packs batches right around coupon minimum (or optimal fixed discount threshold) so each coupon triggers maximum savings %
-  // - balanced: keeps batches comfortable (~450 SAR or maxBatchSar) without splitting single orders unnecessarily
-  // - fewest_shipments: packs as many items as allowed (up to maxPiecesPerBatch & 1800 SAR) into fewest shipments
-  const orderedLines = [...allLines];
+  const orderedLines = [...lines];
   if (strategy === 'max_discount') {
     orderedLines.sort((a, b) => b.unitPriceSar * b.qty - a.unitPriceSar * a.qty);
   }
@@ -1451,8 +1597,8 @@ export function splitOrdersIntoCouponBatches(params: {
       ? Math.max(coupon.minOrderSar * 1.35, coupon.minOrderSar)
       : 450;
 
-  const batches: CouponSplitBatch['items'][] = [];
-  let current: CouponSplitBatch['items'] = [];
+  const batches: PurchasingBatchItem[][] = [];
+  let current: PurchasingBatchItem[] = [];
   let currentSar = 0;
   let currentPieces = 0;
 
@@ -1478,19 +1624,17 @@ export function splitOrdersIntoCouponBatches(params: {
   }
   if (current.length > 0) batches.push(current);
 
+  const preferredTag = (coupon.preferredAccountTag || splitAccountTag || 'S12').trim();
+  const accountPrefix = preferredTag.replace(/\d+$/, '') || 'S';
+  const baseNum = Number(preferredTag.replace(/\D+/g, '')) || 12;
+
   return batches.map((items, idx) => {
     const subtotalSar = roundMoney(
       items.reduce((s, it) => s + it.unitPriceSar * it.qty, 0),
       'sar',
     );
     const piecesCount = items.reduce((s, it) => s + it.qty, 0);
-    const meetsCouponMin = coupon.minOrderSar <= 0 || subtotalSar >= coupon.minOrderSar;
-    const rawDiscount = meetsCouponMin
-      ? coupon.type === 'percent'
-        ? subtotalSar * (coupon.value / 100)
-        : Math.min(subtotalSar, coupon.value)
-      : 0;
-    const discountSar = roundMoney(rawDiscount, 'sar');
+    const { meetsMin, discountSar } = computeCouponDiscountForSubtotal(subtotalSar, coupon);
     const netSar = roundMoney(Math.max(0, subtotalSar - discountSar), 'sar');
     const shortCodes = Array.from(new Set(items.map((it) => it.shortCode)));
     const shareUrl = buildFullCartShareUrl(
@@ -1505,23 +1649,298 @@ export function splitOrdersIntoCouponBatches(params: {
         imageUrl: it.imageUrl,
       })),
     );
-    const accountPrefix = splitAccountTag.replace(/\d+$/, '') || 'S';
-    const baseNum = Number(splitAccountTag.replace(/\D+/g, '')) || 12;
-    const assignedTag = `${accountPrefix}${baseNum + idx}`;
+    const assignedTag = idx === 0 ? preferredTag : `${accountPrefix}${baseNum + idx}`;
     return {
-      batchIndex: idx + 1,
-      items,
+      batchIndex: startingBatchNumber + idx,
+      couponCode: coupon.code,
+      items: items.map((it) => ({ ...it, appliedCouponCode: coupon.code })),
       shortCodes,
       piecesCount,
       subtotalSar,
       discountSar,
       netSar,
       shareUrl,
-      meetsCouponMin,
-      splitAccountTag: idx === 0 ? splitAccountTag : assignedTag,
+      meetsCouponMin: meetsMin,
+      splitAccountTag: assignedTag,
       strategyUsed: strategy,
+      distributionMode,
     };
   });
 }
+
+export function splitOrdersAcrossMultipleCoupons(params: {
+  orders: Order[];
+  coupons: Coupon[];
+  distributionMode?: MultiCouponDistributionMode;
+  strategy?: CouponSplitStrategy;
+  maxBatchSar?: number;
+  maxPiecesPerBatch?: number;
+  excludedItemKeys?: Set<string>;
+  sheinRejectedByCoupon?: Record<string, string[]>;
+  manualAssignments?: Record<string, string>;
+  splitAccountTag?: string;
+}): MultiCouponSplitResult {
+  const {
+    orders,
+    coupons,
+    distributionMode = 'max_savings',
+    strategy = 'balanced',
+    maxBatchSar = 0,
+    maxPiecesPerBatch = 99,
+    excludedItemKeys,
+    sheinRejectedByCoupon,
+    manualAssignments,
+    splitAccountTag = 'S12',
+  } = params;
+
+  const baseLines: Array<PurchasingBatchItem & { nonRefundable?: boolean }> = [];
+  orders.forEach((o) => {
+    const shortCode = getOrderShortCode(o.orderNo);
+    o.items.forEach((it, idx) => {
+      const itemKey = `${o.id}::${it.goodsId}::${idx}`;
+      if (excludedItemKeys?.has(itemKey)) return;
+      baseLines.push({
+        itemKey,
+        goodsId: it.goodsId,
+        title: it.title,
+        qty: it.qty,
+        unitPriceSar: it.unitPriceSar,
+        color: it.color || '',
+        size: it.size || '',
+        productUrl:
+          it.productUrl ||
+          (it.goodsId ? `https://m.shein.com/ar/pdsearch/${it.goodsId}/` : ''),
+        imageUrl: it.imageUrl || '',
+        orderId: o.id,
+        orderNo: o.orderNo,
+        shortCode,
+        customerName: o.address.receiverName || 'عميل يمن سيلو',
+        appliedCouponCode: '',
+        sortStatus: 'pending',
+        nonRefundable: it.nonRefundable,
+      });
+    });
+  });
+
+  const activeList = coupons.length > 0 ? coupons : [];
+  if (baseLines.length === 0 || activeList.length === 0) {
+    return {
+      batches: [],
+      trays: [],
+      unassignedItems: [],
+      stageSummary: {
+        totalLines: baseLines.length,
+        eligibleAssignedLines: 0,
+        ruleExcludedLines: 0,
+        sheinRejectedLines: 0,
+      },
+    };
+  }
+
+  // Order coupons cleanly for priority waterfall: explicit priority -> non-open stronger discounts -> open coupon last
+  const orderedCoupons = [...activeList].sort((a, b) => {
+    const pa = a.priority ?? (a.minOrderSar <= 0 ? 50 : 10);
+    const pb = b.priority ?? (b.minOrderSar <= 0 ? 50 : 10);
+    if (pa !== pb) return pa - pb;
+    const scoreA = a.type === 'percent' ? a.value : a.value / Math.max(100, a.minOrderSar || 200) * 100;
+    const scoreB = b.type === 'percent' ? b.value : b.value / Math.max(100, b.minOrderSar || 200) * 100;
+    return scoreB - scoreA;
+  });
+
+  const bucketByCoupon = new Map<string, PurchasingBatchItem[]>();
+  const excludedCountByCoupon = new Map<string, number>();
+  orderedCoupons.forEach((c) => {
+    bucketByCoupon.set(c.code, []);
+    excludedCountByCoupon.set(c.code, 0);
+  });
+
+  const unassignedItems: UnassignedCouponItem[] = [];
+  let ruleExcludedLines = 0;
+  let sheinRejectedLines = 0;
+
+  // Running coupon totals for priority waterfall & max_discount caps
+  const runningSarByCoupon = new Map<string, number>();
+  const runningPiecesByCoupon = new Map<string, number>();
+  orderedCoupons.forEach((c) => {
+    runningSarByCoupon.set(c.code, 0);
+    runningPiecesByCoupon.set(c.code, 0);
+  });
+
+  const estimateItemSavingsWithCoupon = (lineTotal: number, c: Coupon): number => {
+    if (lineTotal <= 0) return 0;
+    if (c.type === 'percent') {
+      const est = lineTotal * (c.value / 100);
+      return c.maxDiscountSar && c.maxDiscountSar > 0
+        ? Math.min(est, c.maxDiscountSar * 0.45)
+        : est;
+    }
+    const baseTarget = Math.max(lineTotal, c.minOrderSar || 250);
+    return (lineTotal / baseTarget) * c.value;
+  };
+
+  for (const line of baseLines) {
+    const manualCode = manualAssignments?.[line.itemKey];
+    const lineTotal = line.unitPriceSar * line.qty;
+
+    // Evaluate line across all active coupons
+    const evals = orderedCoupons.map((c) => ({
+      coupon: c,
+      check: evaluateItemCouponEligibility(line, c, sheinRejectedByCoupon),
+    }));
+
+    evals.forEach(({ coupon, check }) => {
+      if (!check.eligible) {
+        excludedCountByCoupon.set(coupon.code, (excludedCountByCoupon.get(coupon.code) || 0) + 1);
+      }
+    });
+
+    const eligibleCoupons = evals.filter((e) => e.check.eligible);
+
+    // If user manually moved item to a specific coupon tray
+    if (manualCode && bucketByCoupon.has(manualCode)) {
+      const manualEval = evals.find((e) => e.coupon.code === manualCode);
+      if (manualEval?.check.eligible) {
+        bucketByCoupon.get(manualCode)!.push({
+          ...line,
+          appliedCouponCode: manualCode,
+          eligibilityReasonAr: `معين يدوياً إلى ${manualCode}`,
+        });
+        runningSarByCoupon.set(manualCode, (runningSarByCoupon.get(manualCode) || 0) + lineTotal);
+        runningPiecesByCoupon.set(manualCode, (runningPiecesByCoupon.get(manualCode) || 0) + line.qty);
+        continue;
+      }
+    }
+
+    if (eligibleCoupons.length === 0) {
+      const anyStage3 = evals.some((e) => e.check.stage === 3);
+      if (anyStage3) sheinRejectedLines += 1;
+      else ruleExcludedLines += 1;
+      unassignedItems.push({
+        ...line,
+        appliedCouponCode: '',
+        reasonAr: evals.map((e) => e.check.reasonAr).join(' · '),
+        rejectedCoupons: evals.map((e) => e.coupon.code),
+      });
+      continue;
+    }
+
+    let chosenCoupon: Coupon = eligibleCoupons[0].coupon;
+
+    if (distributionMode === 'max_savings') {
+      eligibleCoupons.sort((a, b) => {
+        const savB = estimateItemSavingsWithCoupon(lineTotal, b.coupon);
+        const savA = estimateItemSavingsWithCoupon(lineTotal, a.coupon);
+        if (Math.abs(savB - savA) > 0.05) return savB - savA;
+        return (a.coupon.priority ?? 20) - (b.coupon.priority ?? 20);
+      });
+      chosenCoupon = eligibleCoupons[0].coupon;
+    } else if (distributionMode === 'priority_waterfall') {
+      const capPieces = Math.max(1, Math.min(99, maxPiecesPerBatch || 99));
+      const found = eligibleCoupons.find(({ coupon }) => {
+        const curSar = runningSarByCoupon.get(coupon.code) || 0;
+        const curPcs = runningPiecesByCoupon.get(coupon.code) || 0;
+        const capSar = maxBatchSar > 0 ? maxBatchSar : coupon.minOrderSar > 0 ? coupon.minOrderSar * 1.6 : 600;
+        return curPcs + line.qty <= capPieces && (curSar < capSar || eligibleCoupons.length === 1);
+      });
+      chosenCoupon = (found || eligibleCoupons[eligibleCoupons.length - 1]).coupon;
+    } else {
+      // 'manual' mode without explicit override defaults to first eligible coupon so nothing gets lost
+      chosenCoupon = eligibleCoupons[0].coupon;
+    }
+
+    bucketByCoupon.get(chosenCoupon.code)!.push({
+      ...line,
+      appliedCouponCode: chosenCoupon.code,
+      eligibilityReasonAr:
+        evals.length > eligibleCoupons.length
+          ? `تم استبعادها من كوبون آخر وتوجيهها إلى ${chosenCoupon.code}`
+          : `مشمولة بكوبون ${chosenCoupon.code}`,
+    });
+    runningSarByCoupon.set(
+      chosenCoupon.code,
+      (runningSarByCoupon.get(chosenCoupon.code) || 0) + lineTotal,
+    );
+    runningPiecesByCoupon.set(
+      chosenCoupon.code,
+      (runningPiecesByCoupon.get(chosenCoupon.code) || 0) + line.qty,
+    );
+  }
+
+  const allBatches: CouponSplitBatch[] = [];
+  const trays: PerCouponTraySummary[] = [];
+  let nextBatchIdx = 1;
+
+  orderedCoupons.forEach((coupon, couponIdx) => {
+    const items = bucketByCoupon.get(coupon.code) || [];
+    const defaultPrefix = splitAccountTag.replace(/\d+$/, '') || 'S';
+    const defaultNum = (Number(splitAccountTag.replace(/\D+/g, '')) || 12) + couponIdx;
+    const trayTag = coupon.preferredAccountTag?.trim() || `${defaultPrefix}${defaultNum}`;
+    const batches = packLinesIntoBatches({
+      lines: items,
+      coupon,
+      maxBatchSar,
+      maxPiecesPerBatch,
+      strategy,
+      distributionMode,
+      splitAccountTag: trayTag,
+      startingBatchNumber: nextBatchIdx,
+    });
+    nextBatchIdx += batches.length;
+    allBatches.push(...batches);
+
+    trays.push({
+      coupon,
+      batches,
+      totalPieces: batches.reduce((s, b) => s + b.piecesCount, 0),
+      totalSubtotalSar: roundMoney(
+        batches.reduce((s, b) => s + b.subtotalSar, 0),
+        'sar',
+      ),
+      totalDiscountSar: roundMoney(
+        batches.reduce((s, b) => s + b.discountSar, 0),
+        'sar',
+      ),
+      totalNetSar: roundMoney(
+        batches.reduce((s, b) => s + b.netSar, 0),
+        'sar',
+      ),
+      excludedCount: excludedCountByCoupon.get(coupon.code) || 0,
+    });
+  });
+
+  return {
+    batches: allBatches,
+    trays,
+    unassignedItems,
+    stageSummary: {
+      totalLines: baseLines.length,
+      eligibleAssignedLines: baseLines.length - unassignedItems.length,
+      ruleExcludedLines,
+      sheinRejectedLines,
+    },
+  };
+}
+
+export function splitOrdersIntoCouponBatches(params: {
+  orders: Order[];
+  coupon: Coupon;
+  maxBatchSar?: number;
+  maxPiecesPerBatch?: number;
+  strategy?: CouponSplitStrategy;
+  excludedItemKeys?: Set<string>;
+  splitAccountTag?: string;
+}): CouponSplitBatch[] {
+  return splitOrdersAcrossMultipleCoupons({
+    orders: params.orders,
+    coupons: [params.coupon],
+    distributionMode: 'priority_waterfall',
+    strategy: params.strategy,
+    maxBatchSar: params.maxBatchSar,
+    maxPiecesPerBatch: params.maxPiecesPerBatch,
+    excludedItemKeys: params.excludedItemKeys,
+    splitAccountTag: params.splitAccountTag,
+  }).batches;
+}
+
 
 

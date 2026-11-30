@@ -301,6 +301,9 @@ class SheinCouponEntry {
   final String channel; // app | web
   final String categoryScope; // all | women | kids | home | no_flash
   final bool excludesFlash;
+  final int priority;
+  final List<String> excludedKeywords;
+  final List<String> includedCategories;
   final String expiresAtLabel;
   final List<String> favoriteBy;
   final List<String> rejectedGoodsIds;
@@ -324,6 +327,9 @@ class SheinCouponEntry {
     this.channel = 'app',
     this.categoryScope = 'all',
     this.excludesFlash = false,
+    this.priority = 10,
+    this.excludedKeywords = const [],
+    this.includedCategories = const [],
     this.expiresAtLabel = '',
     this.favoriteBy = const [],
     this.rejectedGoodsIds = const [],
@@ -358,6 +364,57 @@ class SheinCouponEntry {
     if (maxDiscountSar > 0 && raw > maxDiscountSar) raw = maxDiscountSar;
     if (raw > amountSar) raw = amountSar;
     return raw;
+  }
+
+  ({bool eligible, int stage, String reasonAr}) evaluateItemEligibility(
+      ShipmentItemLink item) {
+    final codeTag = couponCode.isNotEmpty ? couponCode : discountLabel;
+    if (item.goodsId.isNotEmpty && rejectedGoodsIds.contains(item.goodsId)) {
+      return (
+        eligible: false,
+        stage: 3,
+        reasonAr: 'مرفوضة من شي إن تحت كوبون $codeTag',
+      );
+    }
+    final hay = item.title.toLowerCase();
+    if (excludesFlash &&
+        (item.isFlashOrExcluded ||
+            RegExp(
+              r'عرض\s*سريع|فلاش|تخفيض|خصم|تصفية|flash|sale|clearance|deal',
+              caseSensitive: false,
+            ).hasMatch(item.title))) {
+      return (
+        eligible: false,
+        stage: 1,
+        reasonAr: 'مستثناة (عرض سريع / مخفضة) من $codeTag',
+      );
+    }
+    for (final rawKw in excludedKeywords) {
+      final kw = rawKw.trim().toLowerCase();
+      if (kw.isNotEmpty && hay.contains(kw)) {
+        return (
+          eligible: false,
+          stage: 2,
+          reasonAr: 'مستثناة بشروط الكوبون ($rawKw)',
+        );
+      }
+    }
+    final cats = includedCategories
+        .map((c) => c.trim().toLowerCase())
+        .where((c) => c.isNotEmpty)
+        .toList();
+    if (cats.isNotEmpty && !cats.any((cat) => hay.contains(cat))) {
+      return (
+        eligible: false,
+        stage: 1,
+        reasonAr: 'فئة غير مشمولة بكوبون $codeTag',
+      );
+    }
+    return (
+      eligible: true,
+      stage: 0,
+      reasonAr: 'مشمولة بكوبون $codeTag',
+    );
   }
 
   CouponEval evaluateFor(double amountSar) {
@@ -426,6 +483,13 @@ class SheinCouponEntry {
         channel: (m['channel'] ?? 'app').toString(),
         categoryScope: (m['categoryScope'] ?? 'all').toString(),
         excludesFlash: (m['excludesFlash'] as bool?) ?? false,
+        priority: (m['priority'] as num?)?.toInt() ?? 10,
+        excludedKeywords: ((m['excludedKeywords'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        includedCategories: ((m['includedCategories'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
         expiresAtLabel: (m['expiresAtLabel'] ?? '').toString(),
         favoriteBy: ((m['favoriteBy'] as List?) ?? const [])
             .map((e) => e.toString())
@@ -454,6 +518,9 @@ class SheinCouponEntry {
         'channel': channel,
         'categoryScope': categoryScope,
         'excludesFlash': excludesFlash,
+        'priority': priority,
+        'excludedKeywords': excludedKeywords,
+        'includedCategories': includedCategories,
         'expiresAtLabel': expiresAtLabel,
         'favoriteBy': favoriteBy,
         'rejectedGoodsIds': rejectedGoodsIds,
@@ -811,6 +878,7 @@ class SortingRecord {
   final String trackingNo;
   final String trackingLast4;
   final String accountCode;
+  final String couponCode;
   final String orderId;
   final String orderNo;
   final String customerName;
@@ -843,6 +911,7 @@ class SortingRecord {
     this.trackingNo = '',
     this.trackingLast4 = '',
     this.accountCode = '',
+    this.couponCode = '',
     this.orderId = '',
     this.orderNo = '',
     this.customerName = '',
@@ -888,6 +957,7 @@ class SortingRecord {
         trackingNo: (m['trackingNo'] ?? '').toString(),
         trackingLast4: (m['trackingLast4'] ?? '').toString(),
         accountCode: (m['accountCode'] ?? '').toString(),
+        couponCode: (m['couponCode'] ?? '').toString(),
         orderId: (m['orderId'] ?? '').toString(),
         orderNo: (m['orderNo'] ?? '').toString(),
         customerName: (m['customerName'] ?? '').toString(),
@@ -920,6 +990,7 @@ class SortingRecord {
         'trackingNo': trackingNo,
         'trackingLast4': trackingLast4,
         'accountCode': accountCode,
+        'couponCode': couponCode,
         'orderId': orderId,
         'orderNo': orderNo,
         'customerName': customerName,

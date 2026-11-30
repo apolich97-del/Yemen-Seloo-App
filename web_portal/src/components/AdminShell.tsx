@@ -89,6 +89,7 @@ import { T } from '../config/themeTokens';
 import { useSeloo } from '../context/SelooContext';
 import { GUIDE_STAGE_LABELS } from '../data/supportGuide';
 import {
+  buildCouponSortManifestText,
   buildFullCartShareUrl,
   buildPurchasingBatchTemplate,
   buildWhatsAppOrderMessage,
@@ -102,6 +103,7 @@ import {
   parseFullCartShareUrl,
   parseSheinProductUrl,
   rateForCurrency,
+  splitOrdersAcrossMultipleCoupons,
   splitOrdersIntoCouponBatches,
 } from '../services/pricingService';
 import type {
@@ -125,9 +127,12 @@ import type {
   CartItem,
   CatalogProduct,
   CheckoutAlert,
+  ConfirmedPurchasingBatch,
   Coupon,
+  CouponItemSortStatus,
   CouponSplitStrategy,
   CustomerRecord,
+  MultiCouponDistributionMode,
   CustomerTier,
   DeletedRecordArchive,
   GuideFaqItem,
@@ -136,6 +141,7 @@ import type {
   OrderReview,
   OrderStatus,
   PaymentPlan,
+  PurchasingBatchItem,
   RefundReason,
   RefundSettlementMethod,
   RefundedItemLine,
@@ -2582,11 +2588,90 @@ const AdminShippingView: React.FC<{
   showToast,
 }) => {
   const [filterMode, setFilterMode] = useState<
-    'all' | 'prep' | 'outForDelivery' | 'delivered'
+    'all' | 'prep' | 'outForDelivery' | 'delivered' | 'coupon_sort'
   >('all');
   const [shipSearchQuery, setShipSearchQuery] = useState('');
   const [shipScannerOpen, setShipScannerOpen] = useState(false);
   const [scanHistory, setScanHistory] = useState<Array<{ code: string; orderNo?: string; at: string }>>([]);
+  const [couponSortBatches, setCouponSortBatches] = useState<ConfirmedPurchasingBatch[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('seloo_purchasing_confirmed_batches_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as ConfirmedPurchasingBatch[];
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [selectedSortBatchId, setSelectedSortBatchId] = useState<string>('');
+  const [highlightedSortItemKey, setHighlightedSortItemKey] = useState<string>('');
+
+  useEffect(() => {
+    const syncFromStorage = () => {
+      try {
+        const raw = window.localStorage.getItem('seloo_purchasing_confirmed_batches_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as ConfirmedPurchasingBatch[];
+          if (Array.isArray(parsed)) setCouponSortBatches(parsed);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('seloo:purchasing-batches-updated', syncFromStorage);
+    return () => window.removeEventListener('seloo:purchasing-batches-updated', syncFromStorage);
+  }, []);
+
+  const persistCouponSortBatches = (next: ConfirmedPurchasingBatch[]) => {
+    setCouponSortBatches(next);
+    try {
+      window.localStorage.setItem('seloo_purchasing_confirmed_batches_v1', JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent('seloo:purchasing-batches-updated'));
+    } catch {
+      // ignore
+    }
+  };
+
+  const updateCouponBatchItemSortStatus = (
+    batchId: string,
+    itemKey: string,
+    status: CouponItemSortStatus,
+  ) => {
+    const next = couponSortBatches.map((b) => {
+      if (b.id !== batchId) return b;
+      const items = (b.items || []).map((it) =>
+        it.itemKey === itemKey
+          ? {
+              ...it,
+              sortStatus: status,
+              sortedAt: status === 'sorted' ? new Date().toISOString() : it.sortedAt,
+            }
+          : it,
+      );
+      return { ...b, items };
+    });
+    persistCouponSortBatches(next);
+  };
+
+  const markAllCouponBatchSorted = (batchId: string) => {
+    const now = new Date().toISOString();
+    const next = couponSortBatches.map((b) =>
+      b.id !== batchId
+        ? b
+        : {
+            ...b,
+            items: (b.items || []).map((it) => ({
+              ...it,
+              sortStatus: 'sorted' as const,
+              sortedAt: now,
+            })),
+          },
+    );
+    persistCouponSortBatches(next);
+    showToast('تم تأكيد فرز جميع قطع هذا الكوبون ✓', 'success');
+  };
 
   const shippingQueue = useMemo(
     () => {
@@ -2907,6 +2992,7 @@ const AdminShippingView: React.FC<{
         {(
           [
             { key: 'all', label: `الكل (${counts.all})` },
+            { key: 'coupon_sort', label: `فرز حسب الكوبون (${couponSortBatches.length})` },
             { key: 'prep', label: `التجهيز والشحن (${counts.prep})` },
             { key: 'outForDelivery', label: `خرج للتسليم 🚚 (${counts.outForDelivery})` },
             { key: 'delivered', label: `موثق ومسلّم ✅ (${counts.delivered})` },
@@ -2916,7 +3002,7 @@ const AdminShippingView: React.FC<{
             key={tab.key}
             type="button"
             onClick={() => setFilterMode(tab.key)}
-            className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-extrabold transition ${
+            className={`shrink-0 min-h-[40px] rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
               filterMode === tab.key
                 ? 'bg-[#7C3AED] text-white dark:bg-[#5B2EFF]'
                 : 'border border-gray-200 bg-white text-[#374151] dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#D5CEEC]'
@@ -2927,7 +3013,250 @@ const AdminShippingView: React.FC<{
         ))}
       </div>
 
-      {shippingQueue.length === 0 ? (
+      {/* Per-Coupon Independent Warehouse Sorting View */}
+      {filterMode === 'coupon_sort' ? (
+        <div className="space-y-3">
+          {couponSortBatches.length === 0 ? (
+            <div className="rounded-2xl border border-[#E9D5FF] bg-white p-8 text-center text-xs font-bold text-[#6B7671] shadow-xs dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#A79CC8]">
+              لا توجد دفعات كوبونات مؤكدة للفرز بعد — عند تأكيد شراء أي دفعة من غرفة «الكوبونات والتقسيم» ستظهر هنا مساحة فرز مستقلة لكل كوبون على حده.
+            </div>
+          ) : (
+            <>
+              <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedSortBatchId('')}
+                  className={`shrink-0 min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-extrabold transition ${
+                    !selectedSortBatchId
+                      ? 'border-[#7C3AED] bg-[#EDE9FE] text-[#5B21B6] dark:border-[#8B5CF6] dark:bg-[#2A1F5D] dark:text-[#F5F3FF]'
+                      : 'border-gray-200 bg-white text-[#374151] dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#D5CEEC]'
+                  }`}
+                >
+                  كل الكوبونات ({couponSortBatches.length})
+                </button>
+                {couponSortBatches.map((pb) => {
+                  const items = pb.items || [];
+                  const sortedPcs = items
+                    .filter((it) => it.sortStatus === 'sorted')
+                    .reduce((s, it) => s + it.qty, 0);
+                  const totalPcs =
+                    items.length > 0 ? items.reduce((s, it) => s + it.qty, 0) : pb.piecesCount;
+                  const active = selectedSortBatchId === pb.id;
+                  return (
+                    <button
+                      key={pb.id}
+                      type="button"
+                      onClick={() => setSelectedSortBatchId(pb.id)}
+                      className={`shrink-0 min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-extrabold tabular-nums transition ${
+                        active
+                          ? 'border-[#7C3AED] bg-[#EDE9FE] text-[#5B21B6] dark:border-[#8B5CF6] dark:bg-[#2A1F5D] dark:text-[#F5F3FF]'
+                          : 'border-gray-200 bg-white text-[#374151] dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#D5CEEC]'
+                      }`}
+                    >
+                      {pb.couponCode} · {pb.accountTag} ({sortedPcs}/{totalPcs})
+                    </button>
+                  );
+                })}
+              </div>
+
+              {couponSortBatches
+                .filter((pb) => {
+                  if (selectedSortBatchId && pb.id !== selectedSortBatchId) return false;
+                  const q = shipSearchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    pb.couponCode.toLowerCase().includes(q) ||
+                    pb.accountTag.toLowerCase().includes(q) ||
+                    (pb.sheinOrderRef || '').toLowerCase().includes(q) ||
+                    (pb.trackingNo || '').toLowerCase().includes(q) ||
+                    pb.shortCodes.some((c) => c.toLowerCase().includes(q)) ||
+                    (pb.items || []).some(
+                      (it) =>
+                        String(it.goodsId || '').toLowerCase().includes(q) ||
+                        it.title.toLowerCase().includes(q) ||
+                        it.shortCode.toLowerCase().includes(q),
+                    )
+                  );
+                })
+                .map((pb) => {
+                  const items = pb.items || [];
+                  const sortedQty = items
+                    .filter((it) => it.sortStatus === 'sorted')
+                    .reduce((s, it) => s + it.qty, 0);
+                  const totalQty =
+                    items.length > 0 ? items.reduce((s, it) => s + it.qty, 0) : pb.piecesCount;
+                  const progressPct =
+                    totalQty > 0 ? Math.min(100, Math.round((sortedQty / totalQty) * 100)) : 0;
+
+                  return (
+                    <div
+                      key={pb.id}
+                      className="rounded-2xl border border-[#DDD6FE] bg-white p-4 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
+                            <span className="text-[#5B21B6] dark:text-[#DDD6FE]">
+                              كوبون {pb.couponCode}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>حساب {pb.accountTag}</span>
+                            {pb.sheinOrderRef && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono">SHEIN #{pb.sheinOrderRef}</span>
+                              </>
+                            )}
+                            {pb.trackingNo && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono">تتبع {pb.trackingNo}</span>
+                              </>
+                            )}
+                          </div>
+                          <div className="mt-1 text-[11px] text-[#6B7671] tabular-nums dark:text-[#A79CC8]">
+                            الطلبات المرتبطة: {pb.shortCodes.join(' · ')} · الصافي:{' '}
+                            {pb.netSar.toFixed(2)} ر.س · التقدم: {sortedQty} / {totalQty} قطعة ({progressPct}%)
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const manifest = buildCouponSortManifestText({
+                                couponCode: pb.couponCode,
+                                accountTag: pb.accountTag,
+                                sheinOrderRef: pb.sheinOrderRef,
+                                trackingNo: pb.trackingNo,
+                                items,
+                                subtotalSar: pb.subtotalSar,
+                                discountSar: pb.discountSar,
+                                netSar: pb.netSar,
+                              });
+                              navigator.clipboard?.writeText(manifest);
+                              showToast(`تم نسخ كشف فرز كوبون ${pb.couponCode} ✓`, 'success');
+                            }}
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#DDD6FE] bg-[#FAF7FF] px-3 py-1.5 text-[11px] font-extrabold text-[#5B21B6] dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#C4B5FD]"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                            <span>نسخ كشف الفرز</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => markAllCouponBatchSorted(pb.id)}
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-700"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>تعيين الكل مفروز</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Progress track */}
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-[#1B1536]">
+                        <div
+                          className="h-full bg-[#7C3AED] transition-all dark:bg-[#8B5CF6]"
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+
+                      {items.length === 0 ? (
+                        <div className="rounded-xl border border-gray-100 bg-[#FAF7FF]/60 p-3 text-xs text-[#6B7671] dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#A79CC8]">
+                          الطلبات المضمنة: {pb.shortCodes.join(' · ')} ({pb.piecesCount} قطعة) — استخدم زر فتح الطلب أدناه للفرز السريع.
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-gray-100 rounded-xl border border-gray-100 dark:divide-[#2D2354] dark:border-[#2D2354]">
+                          {items.map((it) => {
+                            const isHighlighted = highlightedSortItemKey === it.itemKey;
+                            const isSorted = it.sortStatus === 'sorted';
+                            const isMissing = it.sortStatus === 'missing';
+                            return (
+                              <div
+                                key={it.itemKey}
+                                className={`flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs transition ${
+                                  isHighlighted
+                                    ? 'bg-[#EDE9FE]/70 dark:bg-[#2A1F5D]/60'
+                                    : isSorted
+                                    ? 'bg-emerald-50/50 dark:bg-emerald-950/20'
+                                    : isMissing
+                                    ? 'bg-red-50/50 dark:bg-red-950/20'
+                                    : 'bg-white dark:bg-[#130F24]'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5 font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                                    <span className="font-mono font-black text-[#5B21B6] dark:text-[#C4B5FD]">
+                                      [{it.shortCode}]
+                                    </span>
+                                    <span className="truncate">{it.title}</span>
+                                  </div>
+                                  <div className="text-[11px] text-[#6B7671] tabular-nums dark:text-[#A79CC8]">
+                                    الكمية: ×{it.qty} · #{it.goodsId}
+                                    {it.color ? ` · اللون: ${it.color}` : ''}
+                                    {it.size ? ` · المقاس: ${it.size}` : ''} · {it.customerName}
+                                  </div>
+                                </div>
+
+                                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateCouponBatchItemSortStatus(
+                                        pb.id,
+                                        it.itemKey,
+                                        isSorted ? 'pending' : 'sorted',
+                                      )
+                                    }
+                                    className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-extrabold transition ${
+                                      isSorted
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'border border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800/60 dark:bg-[#1B1536] dark:text-emerald-300'
+                                    }`}
+                                  >
+                                    <Check className="h-3.5 w-3.5" />
+                                    <span>{isSorted ? 'مفروز ✓' : 'تأكيد الفرز'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      updateCouponBatchItemSortStatus(pb.id, it.itemKey, 'missing');
+                                      onRequestReplacement({
+                                        orderId: it.orderId,
+                                        outOfStockNote: `قطعة ناقصة/تعويض أثناء فرز كوبون ${pb.couponCode}: ${it.title}`,
+                                        targetGoodsId: it.goodsId,
+                                        targetPriceSar: it.unitPriceSar,
+                                      });
+                                    }}
+                                    className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold transition ${
+                                      isMissing
+                                        ? 'bg-red-600 text-white'
+                                        : 'border border-red-200 bg-white text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:bg-[#1B1536] dark:text-red-400'
+                                    }`}
+                                  >
+                                    <AlertTriangle className="h-3.5 w-3.5" />
+                                    <span>{isMissing ? 'ناقص (تعويض)' : 'ناقص'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenDetail(it.orderId)}
+                                    className="min-h-[38px] rounded-xl border border-[#E9D5FF] px-2.5 py-1.5 text-[11px] font-bold text-[#5B21B6] dark:border-[#342370] dark:text-[#C4B5FD]"
+                                  >
+                                    الطلب
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </>
+          )}
+        </div>
+      ) : shippingQueue.length === 0 ? (
         <div className="rounded-2xl bg-white p-10 text-center text-sm text-[#6B7671] shadow-xs dark:border dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#A79CC8]">
           لا توجد شحنات في هذا القسم حالياً
         </div>
@@ -3883,6 +4212,19 @@ const AdminShippingView: React.FC<{
         onDetected={({ code }) => {
           const clean = code.trim();
           const lower = clean.toLowerCase();
+          const matchedBatch = couponSortBatches.find(
+            (pb) =>
+              pb.couponCode.toLowerCase() === lower ||
+              (pb.sheinOrderRef || '').toLowerCase() === lower ||
+              (pb.trackingNo || '').toLowerCase() === lower ||
+              pb.shortCodes.some((sc) => sc.toLowerCase() === lower) ||
+              (pb.items || []).some((it) => String(it.goodsId || '').toLowerCase() === lower),
+          );
+          const matchedBatchItem = matchedBatch?.items?.find(
+            (it) =>
+              String(it.goodsId || '').toLowerCase() === lower ||
+              it.shortCode.toLowerCase() === lower,
+          );
           const matched = orders.find(
             (o) =>
               o.orderNo.toLowerCase().includes(lower) ||
@@ -3893,11 +4235,19 @@ const AdminShippingView: React.FC<{
           );
           setShipSearchQuery(clean);
           setScanHistory((prev) => [
-            { code: clean, orderNo: matched?.orderNo, at: new Date().toISOString() },
+            { code: clean, orderNo: matched?.orderNo || matchedBatch?.couponCode, at: new Date().toISOString() },
             ...prev.filter((x) => x.code !== clean).slice(0, 7),
           ]);
           setShipScannerOpen(false);
-          if (matched) {
+          if (matchedBatch) {
+            setFilterMode('coupon_sort');
+            setSelectedSortBatchId(matchedBatch.id);
+            setHighlightedSortItemKey(matchedBatchItem?.itemKey || '');
+            showToast(
+              `تم تحديد القطعة ضمن كوبون ${matchedBatch.couponCode} (حساب ${matchedBatch.accountTag}) ✓`,
+              'success',
+            );
+          } else if (matched) {
             setFilterMode('all');
             setExpandedWaybillId(matched.id);
             showToast(
@@ -8747,22 +9097,7 @@ const AdminFinancialReportsView: React.FC<{
   );
 };
 
-// ==================== تقسيم الكوبونات + OCR + المطابقة بالاتجاهين ====================
-
-interface ConfirmedPurchasingBatch {
-  id: string;
-  confirmedAt: string;
-  couponCode: string;
-  accountTag: string;
-  piecesCount: number;
-  subtotalSar: number;
-  discountSar: number;
-  netSar: number;
-  shortCodes: string[];
-  shareUrl: string;
-  templateText: string;
-  orderIds: string[];
-}
+// ==================== تقسيم الكوبونات + OCR + المطابقة بالاتجاهين + فرز كل كوبون على حده ====================
 
 const PURCHASING_CONFIRMED_KEY = 'seloo_purchasing_confirmed_batches_v1';
 
@@ -8792,6 +9127,8 @@ const AdminCouponsSplitView: React.FC<{
   const { isOnline, registerRetryAction } = useSeloo();
   const [roomTab, setRoomTab] = useState<'orders' | 'coupons' | 'split' | 'ordered'>('orders');
   const [strategy, setStrategy] = useState<CouponSplitStrategy>('balanced');
+  const [distributionMode, setDistributionMode] =
+    useState<MultiCouponDistributionMode>('max_savings');
   const [orderQuickSearch, setOrderQuickSearch] = useState('');
   const [roomScannerOpen, setRoomScannerOpen] = useState(false);
 
@@ -8804,6 +9141,12 @@ const AdminCouponsSplitView: React.FC<{
   const [couponType, setCouponType] = useState<'percent' | 'fixedSar'>('percent');
   const [couponValue, setCouponValue] = useState('15');
   const [couponMinSar, setCouponMinSar] = useState('0');
+  const [couponMaxDiscountSar, setCouponMaxDiscountSar] = useState('0');
+  const [couponPriority, setCouponPriority] = useState('10');
+  const [couponExcludeDiscounted, setCouponExcludeDiscounted] = useState(false);
+  const [couponExcludedKeywords, setCouponExcludedKeywords] = useState('');
+  const [couponIncludedCategories, setCouponIncludedCategories] = useState('');
+  const [couponPreferredTag, setCouponPreferredTag] = useState('');
 
   const activeOrders = useMemo(
     () => orders.filter((o) => o.status !== 'cancelled'),
@@ -8822,8 +9165,15 @@ const AdminCouponsSplitView: React.FC<{
 
   const [excludedItemKeys, setExcludedItemKeys] = useState<string[]>([]);
   const excludedSet = useMemo(() => new Set(excludedItemKeys), [excludedItemKeys]);
+  const [sheinRejectedByCoupon, setSheinRejectedByCoupon] = useState<Record<string, string[]>>({});
+  const [manualAssignments, setManualAssignments] = useState<Record<string, string>>({});
   const [defaultAccountTag, setDefaultAccountTag] = useState('S12');
   const [batchAccountTags, setBatchAccountTags] = useState<Record<number, string>>({});
+  const [batchSheinRefs, setBatchSheinRefs] = useState<Record<number, string>>({});
+  const [batchTrackingNos, setBatchTrackingNos] = useState<Record<number, string>>({});
+  const [activeSplitTrayCode, setActiveSplitTrayCode] = useState<string>('ALL');
+  const [orderedCouponFilter, setOrderedCouponFilter] = useState<string>('ALL');
+
   const [purchasedBatches, setPurchasedBatches] = useState<ConfirmedPurchasingBatch[]>(() => {
     try {
       const raw = window.localStorage.getItem(PURCHASING_CONFIRMED_KEY);
@@ -8840,10 +9190,31 @@ const AdminCouponsSplitView: React.FC<{
   useEffect(() => {
     try {
       window.localStorage.setItem(PURCHASING_CONFIRMED_KEY, JSON.stringify(purchasedBatches));
+      window.dispatchEvent(new CustomEvent('seloo:purchasing-batches-updated'));
     } catch {
       // ignore
     }
   }, [purchasedBatches]);
+
+  useEffect(() => {
+    const syncFromStorage = () => {
+      try {
+        const raw = window.localStorage.getItem(PURCHASING_CONFIRMED_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as ConfirmedPurchasingBatch[];
+          if (Array.isArray(parsed)) {
+            setPurchasedBatches((prev) =>
+              JSON.stringify(prev) === JSON.stringify(parsed) ? prev : parsed,
+            );
+          }
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('seloo:purchasing-batches-updated', syncFromStorage);
+    return () => window.removeEventListener('seloo:purchasing-batches-updated', syncFromStorage);
+  }, []);
 
   const [realSheinCartUrl, setRealSheinCartUrl] = useState('');
   const [fetchingSheinCart, setFetchingSheinCart] = useState(false);
@@ -8851,44 +9222,102 @@ const AdminCouponsSplitView: React.FC<{
   const [sheinCartError, setSheinCartError] = useState('');
 
   const activeCoupons = useMemo(() => coupons.filter((c) => c.active), [coupons]);
-  const [selectedSplitCouponCode, setSelectedSplitCouponCode] = useState<string>(
-    activeCoupons[0]?.code || coupons[0]?.code || 'OPEN0',
-  );
+  const [selectedSplitCouponCodes, setSelectedSplitCouponCodes] = useState<string[]>(() => {
+    const actives = coupons.filter((c) => c.active).map((c) => c.code);
+    if (actives.length > 0) return actives;
+    return coupons[0]?.code ? [coupons[0].code] : ['OPEN0'];
+  });
   const [maxBatchSarInput, setMaxBatchSarInput] = useState('450');
   const [maxPiecesPerBatchInput, setMaxPiecesPerBatchInput] = useState('99');
 
-  const splitCoupon: Coupon = useMemo(() => {
-    const found = coupons.find((c) => c.code === selectedSplitCouponCode);
-    if (found) return found;
-    return {
-      code: couponCode.trim().toUpperCase() || 'OPEN0',
-      type: couponType,
-      value: Math.max(0, Number(couponValue) || 15),
-      minOrderSar: Math.max(0, Number(couponMinSar) || 0),
-      active: true,
-    };
-  }, [coupons, selectedSplitCouponCode, couponCode, couponType, couponValue, couponMinSar]);
+  const selectedSplitCoupons: Coupon[] = useMemo(() => {
+    const selected = coupons.filter((c) => selectedSplitCouponCodes.includes(c.code));
+    if (selected.length > 0) return selected;
+    if (activeCoupons.length > 0) return [activeCoupons[0]];
+    if (coupons.length > 0) return [coupons[0]];
+    return [
+      {
+        code: couponCode.trim().toUpperCase() || 'OPEN0',
+        type: couponType,
+        value: Math.max(0, Number(couponValue) || 15),
+        minOrderSar: Math.max(0, Number(couponMinSar) || 0),
+        maxDiscountSar: Math.max(0, Number(couponMaxDiscountSar) || 0) || undefined,
+        priority: Number(couponPriority) || 10,
+        excludeDiscountedItems: couponExcludeDiscounted,
+        excludedKeywords: couponExcludedKeywords
+          .split(/[,،]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        includedCategories: couponIncludedCategories
+          .split(/[,،]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        preferredAccountTag: couponPreferredTag.trim() || undefined,
+        active: true,
+      },
+    ];
+  }, [
+    coupons,
+    activeCoupons,
+    selectedSplitCouponCodes,
+    couponCode,
+    couponType,
+    couponValue,
+    couponMinSar,
+    couponMaxDiscountSar,
+    couponPriority,
+    couponExcludeDiscounted,
+    couponExcludedKeywords,
+    couponIncludedCategories,
+    couponPreferredTag,
+  ]);
 
-  const splitBatches = useMemo(() => {
-    if (selectedOrders.length === 0) return [];
-    return splitOrdersIntoCouponBatches({
+  const splitResult = useMemo(() => {
+    if (selectedOrders.length === 0) {
+      return {
+        batches: [],
+        trays: [],
+        unassignedItems: [],
+        stageSummary: {
+          totalLines: 0,
+          eligibleAssignedLines: 0,
+          ruleExcludedLines: 0,
+          sheinRejectedLines: 0,
+        },
+      };
+    }
+    return splitOrdersAcrossMultipleCoupons({
       orders: selectedOrders,
-      coupon: splitCoupon,
+      coupons: selectedSplitCoupons,
+      distributionMode,
+      strategy,
       maxBatchSar: Math.max(0, Number(maxBatchSarInput) || 0),
       maxPiecesPerBatch: Math.max(1, Math.min(99, Number(maxPiecesPerBatchInput) || 99)),
-      strategy,
       excludedItemKeys: excludedSet,
+      sheinRejectedByCoupon,
+      manualAssignments,
       splitAccountTag: defaultAccountTag.trim() || 'S12',
     });
   }, [
     selectedOrders,
-    splitCoupon,
+    selectedSplitCoupons,
+    distributionMode,
+    strategy,
     maxBatchSarInput,
     maxPiecesPerBatchInput,
-    strategy,
     excludedSet,
+    sheinRejectedByCoupon,
+    manualAssignments,
     defaultAccountTag,
   ]);
+
+  const splitBatches = splitResult.batches;
+
+  const visibleSplitBatches = useMemo(() => {
+    if (activeSplitTrayCode === 'ALL') return splitBatches;
+    if (activeSplitTrayCode === 'UNASSIGNED') return [];
+    return splitBatches.filter((b) => b.couponCode === activeSplitTrayCode);
+  }, [splitBatches, activeSplitTrayCode]);
 
   const comparison = useMemo(() => {
     if (fetchedSheinItems.length === 0 || selectedOrders.length === 0) return null;
@@ -8914,6 +9343,74 @@ const AdminCouponsSplitView: React.FC<{
     });
   }, [activeOrders, orderQuickSearch]);
 
+  const orderedCouponCodes = useMemo(
+    () => Array.from(new Set(purchasedBatches.map((pb) => pb.couponCode).filter(Boolean))),
+    [purchasedBatches],
+  );
+
+  const visiblePurchasedBatches = useMemo(
+    () =>
+      orderedCouponFilter === 'ALL'
+        ? purchasedBatches
+        : purchasedBatches.filter((pb) => pb.couponCode === orderedCouponFilter),
+    [purchasedBatches, orderedCouponFilter],
+  );
+
+  const toggleSplitCouponSelection = (code: string) => {
+    setSelectedSplitCouponCodes((prev) => {
+      if (prev.includes(code)) {
+        return prev.length > 1 ? prev.filter((c) => c !== code) : prev;
+      }
+      return [...prev, code];
+    });
+  };
+
+  const handleSelectAllActiveCoupons = () => {
+    const codes = activeCoupons.map((c) => c.code);
+    if (codes.length > 0) {
+      setSelectedSplitCouponCodes(codes);
+      showToast(`تم تحديد ${codes.length} كوبونات نشطة للتقسيم المشترك ✓`, 'success');
+    } else {
+      showToast('لا توجد كوبونات مفعلة حالياً', 'info');
+    }
+  };
+
+  const handleMarkItemSheinRejected = (itemKey: string, rejectedCode: string, shortCode: string) => {
+    setSheinRejectedByCoupon((prev) => {
+      const current = prev[itemKey] || [];
+      if (current.includes(rejectedCode)) return prev;
+      return { ...prev, [itemKey]: [...current, rejectedCode] };
+    });
+    setManualAssignments((prev) => {
+      if (prev[itemKey] !== rejectedCode) return prev;
+      const copy = { ...prev };
+      delete copy[itemKey];
+      return copy;
+    });
+    showToast(
+      `تم تسجيل ${shortCode} غير مشمولة بكوبون ${rejectedCode} وإعادة توجيهها تلقائياً ✓`,
+      'info',
+    );
+  };
+
+  const handleMoveItemToCoupon = (itemKey: string, targetCode: string) => {
+    setSheinRejectedByCoupon((prev) => {
+      const cur = prev[itemKey];
+      if (!cur || !cur.includes(targetCode)) return prev;
+      return { ...prev, [itemKey]: cur.filter((c) => c !== targetCode) };
+    });
+    if (!targetCode) {
+      setManualAssignments((prev) => {
+        const copy = { ...prev };
+        delete copy[itemKey];
+        return copy;
+      });
+      return;
+    }
+    setManualAssignments((prev) => ({ ...prev, [itemKey]: targetCode }));
+    showToast(`تم نقل القطعة إلى كوبون ${targetCode} ✓`, 'success');
+  };
+
   const handleProposeSplitPlan = () => {
     const pool =
       selectedOrderIds.length > 0
@@ -8927,6 +9424,7 @@ const AdminCouponsSplitView: React.FC<{
       return;
     }
     setSelectedOrderIds(finalPool.map((o) => o.id));
+    setActiveSplitTrayCode('ALL');
     setRoomTab('split');
     const stratLabel =
       strategy === 'max_discount'
@@ -8934,7 +9432,16 @@ const AdminCouponsSplitView: React.FC<{
         : strategy === 'fewest_shipments'
         ? 'أقل شحنات'
         : 'متوازن';
-    showToast(`تم اقتراح خطة التقسيم (${stratLabel}) لـ ${finalPool.length} طلبات ✓`, 'success');
+    const distLabel =
+      distributionMode === 'max_savings'
+        ? 'أعلى توفير'
+        : distributionMode === 'priority_waterfall'
+        ? 'ملء بالأولوية'
+        : 'توزيع يدوي';
+    showToast(
+      `تم اقتراح خطة التقسيم (${distLabel} · ${stratLabel}) لـ ${finalPool.length} طلبات على ${selectedSplitCoupons.length} كوبون ✓`,
+      'success',
+    );
   };
 
   const handleOcrImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -8956,10 +9463,27 @@ const AdminCouponsSplitView: React.FC<{
     setCouponType(parsed.type);
     if (parsed.value > 0) setCouponValue(String(parsed.value));
     setCouponMinSar(String(parsed.noMinimumDetected ? 0 : parsed.minOrderSar));
+    if (parsed.maxDiscountSar && parsed.maxDiscountSar > 0) {
+      setCouponMaxDiscountSar(String(parsed.maxDiscountSar));
+    }
+    if (typeof parsed.excludeDiscountedItems === 'boolean') {
+      setCouponExcludeDiscounted(parsed.excludeDiscountedItems);
+    }
+    if (Array.isArray(parsed.excludedKeywords) && parsed.excludedKeywords.length > 0) {
+      setCouponExcludedKeywords(parsed.excludedKeywords.join('، '));
+    }
+    const notes: string[] = [];
+    if (parsed.noMinimumDetected) notes.push('بدون حد أدنى (0 ر.س)');
+    else notes.push(`حد أدنى ${parsed.minOrderSar} ر.س`);
+    if (parsed.maxDiscountSar && parsed.maxDiscountSar > 0) {
+      notes.push(`سقف خصم ${parsed.maxDiscountSar} ر.س`);
+    }
+    if (parsed.excludeDiscountedItems) notes.push('يستثني العروض السريعة/المخفضة');
+    if (parsed.excludedKeywords && parsed.excludedKeywords.length > 0) {
+      notes.push(`كلمات مستثناة: ${parsed.excludedKeywords.join(', ')}`);
+    }
     setOcrDetectedBanner(
-      parsed.noMinimumDetected
-        ? 'تم التعرف تلقائياً على كوبون مفتوح «بدون حد أدنى / على جميع المنتجات» (الحد الأدنى = 0 ر.س) ✓'
-        : `تم استخراج شروط الكوبون (${parsed.type === 'percent' ? `${parsed.value}%` : `${parsed.value} ر.س`} · حد أدنى ${parsed.minOrderSar} ر.س)`,
+      `تم استخراج شروط الكوبون (${parsed.type === 'percent' ? `${parsed.value}%` : `${parsed.value} ر.س`} · ${notes.join(' · ')}) ✓`,
     );
   };
 
@@ -9020,16 +9544,35 @@ const AdminCouponsSplitView: React.FC<{
       return;
     }
     const minSar = Math.max(0, Number(couponMinSar) || 0);
+    const maxDisc = Math.max(0, Number(couponMaxDiscountSar) || 0);
+    const priorityNum = Math.max(1, Number(couponPriority) || (minSar <= 0 ? 50 : 10));
+    const exclKws = couponExcludedKeywords
+      .split(/[,،]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const inclCats = couponIncludedCategories
+      .split(/[,،]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
     onSaveCoupon({
       code: cleanCode,
       type: couponType,
       value: val,
       minOrderSar: minSar,
+      maxDiscountSar: maxDisc > 0 ? maxDisc : undefined,
+      priority: priorityNum,
+      excludeDiscountedItems: couponExcludeDiscounted,
+      excludedKeywords: exclKws.length > 0 ? exclKws : undefined,
+      includedCategories: inclCats.length > 0 ? inclCats : undefined,
+      preferredAccountTag: couponPreferredTag.trim() || undefined,
       active: true,
     });
-    setSelectedSplitCouponCode(cleanCode);
+    setSelectedSplitCouponCodes((prev) =>
+      prev.includes(cleanCode) ? prev : [...prev, cleanCode],
+    );
     showToast(
-      `تم حفظ الكوبون ${cleanCode} (${minSar <= 0 ? 'بدون حد أدنى' : `حد أدنى ${minSar} ر.س`}) ✓`,
+      `تم حفظ الكوبون ${cleanCode} (${minSar <= 0 ? 'بدون حد أدنى' : `حد أدنى ${minSar} ر.س`}) وإضافته للتقسيم ✓`,
       'success',
     );
   };
@@ -9070,12 +9613,23 @@ const AdminCouponsSplitView: React.FC<{
     );
   };
 
-  const handleConfirmPurchaseBatch = (batch: CouponSplitBatch, tag: string, templateText: string) => {
+  const handleConfirmPurchaseBatch = (
+    batch: CouponSplitBatch,
+    tag: string,
+    templateText: string,
+    sheinOrderRef: string,
+    trackingNo: string,
+  ) => {
     const orderIds = Array.from(new Set(batch.items.map((it) => it.orderId)));
+    const normalizedItems: PurchasingBatchItem[] = batch.items.map((it) => ({
+      ...it,
+      appliedCouponCode: batch.couponCode,
+      sortStatus: it.sortStatus || 'pending',
+    }));
     const entry: ConfirmedPurchasingBatch = {
       id: `batch_${Date.now().toString(36)}_${batch.batchIndex}`,
       confirmedAt: new Date().toISOString(),
-      couponCode: splitCoupon.code,
+      couponCode: batch.couponCode,
       accountTag: tag,
       piecesCount: batch.piecesCount,
       subtotalSar: batch.subtotalSar,
@@ -9085,6 +9639,9 @@ const AdminCouponsSplitView: React.FC<{
       shareUrl: batch.shareUrl,
       templateText,
       orderIds,
+      sheinOrderRef: sheinOrderRef.trim() || undefined,
+      trackingNo: trackingNo.trim() || undefined,
+      items: normalizedItems,
     };
     setPurchasedBatches((prev) => [entry, ...prev]);
     orderIds.forEach((oid) => {
@@ -9093,17 +9650,31 @@ const AdminCouponsSplitView: React.FC<{
         onAdvance({
           orderId: oid,
           to: 'shipped',
-          note: `تم شراء الدفعة من شي إن بحساب (${tag}) وكوبون (${splitCoupon.code})`,
+          trackingNo: trackingNo.trim() || undefined,
+          note: `تم شراء الدفعة من شي إن بحساب (${tag}) وكوبون (${batch.couponCode})${sheinOrderRef.trim() ? ` · مرجع ${sheinOrderRef.trim()}` : ''}`,
         });
       }
     });
-    showToast(`تم تأكيد شراء الدفعة #${batch.batchIndex} ونقلها إلى «تم الطلب» ✓`, 'success');
+    showToast(
+      `تم تأكيد شراء الدفعة #${batch.batchIndex} لكوبون ${batch.couponCode} وترحيلها لفرز المستودع ✓`,
+      'success',
+    );
     setRoomTab('ordered');
+    setOrderedCouponFilter(batch.couponCode);
+  };
+
+  const updateConfirmedBatchField = (
+    batchId: string,
+    patch: Partial<Pick<ConfirmedPurchasingBatch, 'sheinOrderRef' | 'trackingNo'>>,
+  ) => {
+    setPurchasedBatches((prev) =>
+      prev.map((pb) => (pb.id === batchId ? { ...pb, ...patch } : pb)),
+    );
   };
 
   return (
     <div className="space-y-4">
-      {/* Purchasing Room 4-Subtab Bar (matching Images 4 & 5) */}
+      {/* Purchasing Room 4-Subtab Bar */}
       <div className="rounded-2xl border border-[#E9D5FF] bg-white px-2 pt-2 shadow-xs dark:border-[#342370] dark:bg-[#130F24]">
         <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
           {(
@@ -9120,7 +9691,7 @@ const AdminCouponsSplitView: React.FC<{
                 key={t.key}
                 type="button"
                 onClick={() => setRoomTab(t.key)}
-                className={`shrink-0 border-b-2 px-3.5 py-2.5 text-xs font-black whitespace-nowrap transition ${
+                className={`shrink-0 min-h-[44px] border-b-2 px-3.5 py-2.5 text-xs font-black whitespace-nowrap transition ${
                   active
                     ? 'border-[#7C3AED] text-[#5B21B6] dark:border-[#8B5CF6] dark:text-[#DDD6FE]'
                     : 'border-transparent text-[#6B7671] hover:text-[#1B1F1D] dark:text-[#A79CC8]'
@@ -9133,25 +9704,91 @@ const AdminCouponsSplitView: React.FC<{
         </div>
       </div>
 
-      {/* Sub-tab 1: استلام الطلبات + محرك التقسيم الآلي الذكي (Image 5) */}
+      {/* Sub-tab 1: استلام الطلبات + محرك التقسيم الآلي الذكي */}
       {roomTab === 'orders' && (
         <div className="space-y-3">
-          {/* Smart Coupon Splitting Engine Card */}
           <div className="rounded-2xl border border-[#E9D5FF] bg-white p-4 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
-                ✨ محرك التقسيم الآلي الذكي (بالكوبونات)
+                ✨ محرك التقسيم الآلي الذكي (تعدد الكوبونات وفرز كل كوبون)
               </div>
               <button
                 type="button"
                 onClick={handleProposeSplitPlan}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#EDE9FE] px-4 py-2 text-xs font-black text-[#5B21B6] transition hover:bg-[#DDD6FE] dark:bg-[#2A1F5D] dark:text-[#DDD6FE]"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[#EDE9FE] px-4 py-2 text-xs font-black text-[#5B21B6] transition hover:bg-[#DDD6FE] dark:bg-[#2A1F5D] dark:text-[#DDD6FE]"
               >
                 <Sparkles className="h-4 w-4 text-[#7C3AED] dark:text-[#C4B5FD]" />
-                <span>اقترح خطة التقسيم</span>
+                <span>اقترح خطة التقسيم ({selectedSplitCoupons.length} كوبون)</span>
               </button>
             </div>
 
+            {/* Active coupons quick toggle in Orders room */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                <span>الكوبونات المحددة للتقسيم المتزامن:</span>
+                <button
+                  type="button"
+                  onClick={handleSelectAllActiveCoupons}
+                  className="font-extrabold text-[#5B21B6] hover:underline dark:text-[#C4B5FD]"
+                >
+                  تحديد الكوبونات النشطة ({activeCoupons.length})
+                </button>
+              </div>
+              <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {coupons.map((c) => {
+                  const picked = selectedSplitCouponCodes.includes(c.code);
+                  return (
+                    <button
+                      key={c.code}
+                      type="button"
+                      onClick={() => toggleSplitCouponSelection(c.code)}
+                      className={`shrink-0 min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-extrabold whitespace-nowrap transition ${
+                        picked
+                          ? 'border-[#7C3AED] bg-[#EDE9FE] text-[#5B21B6] dark:border-[#8B5CF6] dark:bg-[#2A1F5D] dark:text-[#F5F3FF]'
+                          : 'border-gray-200 bg-white text-[#4B5563] hover:bg-gray-50 dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#A79CC8]'
+                      }`}
+                    >
+                      {picked ? '✓ ' : ''}
+                      {c.code} ({c.type === 'percent' ? `${c.value}%` : `${c.value} ر.س`})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Multi-Coupon Distribution Mode */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                أسلوب توزيع القطع بين الكوبونات:
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { key: 'max_savings', label: 'توجيه لأعلى توفير' },
+                    { key: 'priority_waterfall', label: 'ملء بالأولوية' },
+                    { key: 'manual', label: 'توزيع يدوي' },
+                  ] as const
+                ).map((mode) => {
+                  const active = distributionMode === mode.key;
+                  return (
+                    <button
+                      key={mode.key}
+                      type="button"
+                      onClick={() => setDistributionMode(mode.key)}
+                      className={`flex min-h-[44px] items-center justify-center rounded-xl border px-2 py-2 text-xs font-extrabold whitespace-nowrap transition ${
+                        active
+                          ? 'border-[#7C3AED] bg-[#7C3AED] text-white dark:bg-[#5B2EFF]'
+                          : 'border-gray-200 bg-white text-[#374151] hover:bg-gray-50 dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#D5CEEC]'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Batch Packing Strategy */}
             <div className="grid grid-cols-3 gap-2">
               {(
                 [
@@ -9167,7 +9804,7 @@ const AdminCouponsSplitView: React.FC<{
                     key={s.key}
                     type="button"
                     onClick={() => setStrategy(s.key)}
-                    className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-extrabold transition ${
+                    className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-extrabold whitespace-nowrap transition ${
                       active
                         ? 'border-[#7C3AED] bg-[#EDE9FE] text-[#5B21B6] dark:border-[#8B5CF6] dark:bg-[#2A1F5D] dark:text-[#F5F3FF]'
                         : 'border-gray-200 bg-white text-[#374151] hover:bg-gray-50 dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#D5CEEC]'
@@ -9195,7 +9832,7 @@ const AdminCouponsSplitView: React.FC<{
               type="button"
               onClick={() => setRoomScannerOpen(true)}
               title="مسح باركود القطعة أو الطلب بالكاميرا"
-              className="absolute left-8 top-1/2 -translate-y-1/2 rounded-lg p-1 text-[#7C3AED] hover:bg-[#FAF7FF] dark:text-[#C4B5FD]"
+              className="absolute left-8 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-[#7C3AED] hover:bg-[#FAF7FF] dark:text-[#C4B5FD]"
             >
               <QrCode className="h-4 w-4" />
             </button>
@@ -9212,30 +9849,30 @@ const AdminCouponsSplitView: React.FC<{
 
           {/* Select All / Clear Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-[#6B7671] dark:text-[#A79CC8]">
-              المحدد للتقسيم: {selectedOrders.length} طلبات (
+            <span className="font-bold text-[#6B7671] tabular-nums dark:text-[#A79CC8]">
+              المحدد للتقسيم: {selectedOrders.length} طلبات ·{' '}
               {selectedOrders.reduce((s, o) => s + o.items.reduce((is, it) => is + it.qty, 0), 0)}{' '}
-              قطعة · {selectedOrders.reduce((s, o) => s + o.subtotalSar, 0).toFixed(2)} ر.س)
+              قطعة · {selectedOrders.reduce((s, o) => s + o.subtotalSar, 0).toFixed(2)} ر.س
             </span>
             <div className="flex gap-1.5">
               <button
                 type="button"
                 onClick={() => setSelectedOrderIds(activeOrders.map((o) => o.id))}
-                className="rounded-lg border border-[#DDD6FE] bg-white px-2.5 py-1 text-[11px] font-bold text-[#5B21B6] dark:border-[#342370] dark:bg-[#130F24] dark:text-[#C4B5FD]"
+                className="min-h-[36px] rounded-lg border border-[#DDD6FE] bg-white px-2.5 py-1 text-[11px] font-bold text-[#5B21B6] dark:border-[#342370] dark:bg-[#130F24] dark:text-[#C4B5FD]"
               >
                 تحديد الكل
               </button>
               <button
                 type="button"
                 onClick={() => setSelectedOrderIds([])}
-                className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-bold text-gray-600 dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#A79CC8]"
+                className="min-h-[36px] rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-bold text-gray-600 dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#A79CC8]"
               >
                 إلغاء
               </button>
             </div>
           </div>
 
-          {/* Order Cards (Image 5 Card Style) */}
+          {/* Order Cards */}
           <div className="space-y-2.5">
             {visibleOrders.map((o) => {
               const shortCode = getOrderShortCode(o.orderNo);
@@ -9260,7 +9897,7 @@ const AdminCouponsSplitView: React.FC<{
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="rounded-lg bg-[#EDE9FE] px-2.5 py-0.5 text-xs font-black text-[#5B21B6] dark:bg-[#2A1F5D] dark:text-[#DDD6FE]">
+                      <span className="text-xs font-black text-[#5B21B6] tabular-nums dark:text-[#C4B5FD]">
                         {shortCode}
                       </span>
                       <span className="text-xs font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
@@ -9268,25 +9905,26 @@ const AdminCouponsSplitView: React.FC<{
                       </span>
                     </div>
                     <span
-                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                      className={`text-[11px] font-extrabold tabular-nums ${
                         isFullyCovered
-                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                          : 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : 'text-amber-700 dark:text-amber-300'
                       }`}
                     >
                       {isFullyCovered
-                        ? `مكتمل ✓ (${coveredCount}/${totalLines})`
-                        : `مغطى ${coveredCount} / ${totalLines}`}
+                        ? `مكتمل (${coveredCount}/${totalLines})`
+                        : `مغطى ${coveredCount}/${totalLines}`}
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <span className={`rounded-lg px-2 py-0.5 font-bold ${meta.badgeClass}`}>
-                      {meta.labelAr}
-                    </span>
-                    <span className="rounded-lg border border-gray-200 px-2 py-0.5 font-black text-[#1B1F1D] tabular-nums dark:border-[#2D2354] dark:text-[#F5F3FF]">
-                      SAR {o.subtotalSar.toFixed(2)}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 text-[#6B7671] tabular-nums dark:text-[#A79CC8]">
+                      <span className="font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">{meta.labelAr}</span>
+                      <span>·</span>
+                      <span className="font-black text-[#7C3AED] dark:text-[#C4B5FD]">
+                        SAR {o.subtotalSar.toFixed(2)}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -9301,7 +9939,7 @@ const AdminCouponsSplitView: React.FC<{
 
                   {o.items[0] && (
                     <div className="truncate text-xs text-[#4B5563] dark:text-[#D5CEEC]">
-                      ⚡ {o.items[0].title}
+                      {o.items[0].title}
                       {o.items.length > 1 ? ` (+${o.items.length - 1} قطع أخرى)` : ''}
                     </div>
                   )}
@@ -9321,7 +9959,7 @@ const AdminCouponsSplitView: React.FC<{
                           targetPriceSar: o.items[0]?.unitPriceSar,
                         });
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[#EDE9FE] px-3.5 py-1.5 text-xs font-black text-[#5B21B6] hover:bg-[#DDD6FE] dark:bg-[#2A1F5D] dark:text-[#DDD6FE]"
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#EDE9FE] px-3.5 py-1.5 text-xs font-black text-[#5B21B6] hover:bg-[#DDD6FE] dark:bg-[#2A1F5D] dark:text-[#DDD6FE]"
                     >
                       <span>قسم إضافي / تعويض</span>
                     </button>
@@ -9333,7 +9971,7 @@ const AdminCouponsSplitView: React.FC<{
         </div>
       )}
 
-      {/* Sub-tab 2: كوبوناتي + OCR + Way 1 */}
+      {/* Sub-tab 2: كوبوناتي + OCR + قواعد الكوبون + مطابقة سلة شي إن */}
       {roomTab === 'coupons' && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-[#E9D5FF] bg-white p-4 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]">
@@ -9341,10 +9979,10 @@ const AdminCouponsSplitView: React.FC<{
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
                   <Tag className="h-4 w-4 text-[#7C3AED]" />
-                  <span>الكوبون المفتوح (بدون حد أدنى) + قارئ OCR العربي</span>
+                  <span>قواعد الكوبونات + قارئ OCR العربي والشروط المستثناة</span>
                 </h3>
                 <p className="mt-0.5 text-xs text-[#6B7671] dark:text-[#A79CC8]">
-                  يتعرف تلقائياً على عبارات «بدون حد أدنى» أو «على جميع المنتجات» ويضبط الحد الأدنى إلى 0 تلقائياً.
+                  يستخرج سقف الخصم، الحد الأدنى، واستثناءات العروض السريعة/الفلاش والفئات تلقائياً من لقطة أو نص الكوبون.
                 </p>
               </div>
               <button
@@ -9353,7 +9991,7 @@ const AdminCouponsSplitView: React.FC<{
                   setCouponMinSar('0');
                   setOcrDetectedBanner('تم ضبط الكوبون كـ «كوبون مفتوح بدون حد أدنى» (0 ر.س)');
                 }}
-                className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                className="min-h-[40px] rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
               >
                 ضبط كـ «بدون حد أدنى (0 ر.س)»
               </button>
@@ -9365,7 +10003,7 @@ const AdminCouponsSplitView: React.FC<{
                   <label className="text-xs font-extrabold text-[#5B21B6] dark:text-[#C4B5FD]">
                     لقطة شاشة أو نص الكوبون (عربي / إنجليزي)
                   </label>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#7C3AED] bg-white px-2.5 py-1 text-[11px] font-bold text-[#7C3AED] hover:bg-[#FAF7FF] dark:bg-[#130F24] dark:text-[#C4B5FD]">
+                  <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg border border-[#7C3AED] bg-white px-2.5 py-1 text-[11px] font-bold text-[#7C3AED] hover:bg-[#FAF7FF] dark:bg-[#130F24] dark:text-[#C4B5FD]">
                     <FileUp className="h-3.5 w-3.5" />
                     <span>{ocrImageBase64 ? 'تم إرفاق لقطة ✓' : 'رفع لقطة كوبون'}</span>
                     <input
@@ -9380,7 +10018,7 @@ const AdminCouponsSplitView: React.FC<{
                   rows={3}
                   value={ocrTextInput}
                   onChange={(e) => setOcrTextInput(e.target.value)}
-                  placeholder="مثال: خصم 20% على جميع المنتجات بدون حد أدنى · كود SHEIN20"
+                  placeholder="مثال: خصم 25% بحد أقصى 75 ر.س للطلبات فوق 300 ر.س لا يشمل منتجات العرض السريع · كود SHEIN25"
                   className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
                 />
                 <div className="flex flex-wrap gap-2">
@@ -9388,7 +10026,7 @@ const AdminCouponsSplitView: React.FC<{
                     type="button"
                     disabled={ocrBusy || !isOnline}
                     onClick={handleRunCouponOcr}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#7C3AED] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#5B21B6] disabled:opacity-55 disabled:cursor-not-allowed dark:bg-[#5B2EFF]"
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#7C3AED] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#5B21B6] disabled:opacity-55 disabled:cursor-not-allowed dark:bg-[#5B2EFF]"
                   >
                     {ocrBusy ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -9406,13 +10044,14 @@ const AdminCouponsSplitView: React.FC<{
                   <button
                     type="button"
                     onClick={() => {
-                      const sample = 'كوبون خصم 20% على جميع المنتجات بدون حد أدنى · الكود OPEN20';
+                      const sample =
+                        'كوبون خصم 25% بحد أقصى 80 ر.س عند الشراء بأكثر من 250 ر.س لا يشمل منتجات العرض السريع والإكسسوارات · كود VIP25';
                       setOcrTextInput(sample);
                       applyParsedCouponResult(parseArabicCouponText(sample));
                     }}
-                    className="rounded-xl border border-[#DDD6FE] bg-white px-3 py-2 text-[11px] font-bold text-[#5B21B6] hover:bg-[#F3E8FF] dark:border-[#342370] dark:bg-[#130F24] dark:text-[#C4B5FD]"
+                    className="min-h-[42px] rounded-xl border border-[#DDD6FE] bg-white px-3 py-2 text-[11px] font-bold text-[#5B21B6] hover:bg-[#F3E8FF] dark:border-[#342370] dark:bg-[#130F24] dark:text-[#C4B5FD]"
                   >
-                    تجربة نص عربي «بدون حد أدنى»
+                    تجربة نص بشروط استثناء
                   </button>
                 </div>
                 {ocrDetectedBanner && (
@@ -9427,9 +10066,9 @@ const AdminCouponsSplitView: React.FC<{
                 className="space-y-2.5 rounded-xl border border-gray-100 p-3 dark:border-[#2D2354]"
               >
                 <div className="text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
-                  بيانات الكوبون المستخرجة والحفظ المباشر
+                  بيانات الكوبون وقواعد الفرز المستخرجة
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
                       رمز الكوبون
@@ -9438,7 +10077,7 @@ const AdminCouponsSplitView: React.FC<{
                       type="text"
                       value={couponCode}
                       onChange={(e) => setCouponCode(e.target.value)}
-                      placeholder="OPEN20"
+                      placeholder="VIP25"
                       className="w-full rounded-xl border border-[#DCE3E0] px-3 py-2 text-xs font-bold uppercase dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
                     />
                   </div>
@@ -9465,7 +10104,7 @@ const AdminCouponsSplitView: React.FC<{
                       step="0.5"
                       value={couponValue}
                       onChange={(e) => setCouponValue(e.target.value)}
-                      className="w-full rounded-xl border border-[#DCE3E0] px-3 py-2 text-xs font-bold dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                      className="w-full rounded-xl border border-[#DCE3E0] px-3 py-2 text-xs font-bold tabular-nums dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
                     />
                   </div>
                   <div>
@@ -9477,34 +10116,141 @@ const AdminCouponsSplitView: React.FC<{
                       min="0"
                       value={couponMinSar}
                       onChange={(e) => setCouponMinSar(e.target.value)}
-                      className="w-full rounded-xl border border-[#DCE3E0] px-3 py-2 text-xs font-bold dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                      className="w-full rounded-xl border border-[#DCE3E0] px-3 py-2 text-xs font-bold tabular-nums dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                      سقف الخصم ر.س (0 = بلا سقف)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={couponMaxDiscountSar}
+                      onChange={(e) => setCouponMaxDiscountSar(e.target.value)}
+                      className="w-full rounded-xl border border-[#DCE3E0] px-3 py-2 text-xs font-bold tabular-nums dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                      أولوية التطبيق (1 الأعلى)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={couponPriority}
+                      onChange={(e) => setCouponPriority(e.target.value)}
+                      className="w-full rounded-xl border border-[#DCE3E0] px-3 py-2 text-xs font-bold tabular-nums dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
                     />
                   </div>
                 </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                      كلمات مستثناة (فاصلة)
+                    </label>
+                    <input
+                      type="text"
+                      value={couponExcludedKeywords}
+                      onChange={(e) => setCouponExcludedKeywords(e.target.value)}
+                      placeholder="فلاش، إكسسوار"
+                      className="w-full rounded-xl border border-[#DCE3E0] px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                      فئات مشمولة فقط (اختياري)
+                    </label>
+                    <input
+                      type="text"
+                      value={couponIncludedCategories}
+                      onChange={(e) => setCouponIncludedCategories(e.target.value)}
+                      placeholder="فساتين، أحذية"
+                      className="w-full rounded-xl border border-[#DCE3E0] px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                      حساب التقسيم المفضل
+                    </label>
+                    <input
+                      type="text"
+                      value={couponPreferredTag}
+                      onChange={(e) => setCouponPreferredTag(e.target.value)}
+                      placeholder="S12"
+                      className="w-full rounded-xl border border-[#DCE3E0] px-3 py-2 text-xs font-bold uppercase dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-bold text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                  <input
+                    type="checkbox"
+                    checked={couponExcludeDiscounted}
+                    onChange={(e) => setCouponExcludeDiscounted(e.target.checked)}
+                    className="h-4 w-4 accent-[#7C3AED]"
+                  />
+                  <span>استثناء قطع العرض السريع / الفلاش / المخفضة تلقائياً من هذا الكوبون</span>
+                </label>
+
                 <button
                   type="submit"
-                  className="w-full rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-700"
+                  className="min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-700"
                 >
-                  حفظ وتفعيل الكوبون في المتجر والتقسيم
+                  حفظ وتفعيل الكوبون وقواعده في التقسيم
                 </button>
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {coupons.map((c) => (
-                    <button
-                      key={c.code}
-                      type="button"
-                      onClick={() => {
-                        onToggleCoupon(c.code);
-                        setSelectedSplitCouponCode(c.code);
-                      }}
-                      className={`rounded-lg border px-2 py-1 text-[10px] font-bold ${
-                        c.active
-                          ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300'
-                          : 'border-gray-200 bg-gray-100 text-gray-500 dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#7D72A3]'
-                      }`}
-                    >
-                      {c.code} · {c.minOrderSar <= 0 ? 'بدون حد أدنى' : `≥${c.minOrderSar} ر.س`}
-                    </button>
-                  ))}
+
+                <div className="space-y-1.5 pt-1">
+                  {coupons.map((c) => {
+                    const ruleSummary = [
+                      c.minOrderSar <= 0 ? 'بدون حد أدنى' : `≥${c.minOrderSar} ر.س`,
+                      c.maxDiscountSar ? `سقف ${c.maxDiscountSar} ر.س` : '',
+                      c.excludeDiscountedItems ? 'يستثني الفلاش' : '',
+                      c.excludedKeywords?.length ? `مستثنى: ${c.excludedKeywords.join('/')}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    const picked = selectedSplitCouponCodes.includes(c.code);
+                    return (
+                      <div
+                        key={c.code}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-100 px-3 py-2 text-[11px] dark:border-[#2D2354] dark:bg-[#1B1536]/60"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-black text-[#5B21B6] dark:text-[#C4B5FD]">{c.code}</span>{' '}
+                          <span className="font-bold text-[#1B1F1D] tabular-nums dark:text-[#F5F3FF]">
+                            ({c.type === 'percent' ? `${c.value}%` : `${c.value} ر.س`})
+                          </span>
+                          <span className="text-[#6B7671] dark:text-[#A79CC8]"> · {ruleSummary}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => toggleSplitCouponSelection(c.code)}
+                            className={`rounded-lg border px-2 py-1 text-[10px] font-extrabold ${
+                              picked
+                                ? 'border-[#7C3AED] bg-[#EDE9FE] text-[#5B21B6] dark:bg-[#2A1F5D] dark:text-[#F5F3FF]'
+                                : 'border-gray-200 bg-white text-gray-600 dark:border-[#342370] dark:bg-[#130F24] dark:text-[#A79CC8]'
+                            }`}
+                          >
+                            {picked ? '✓ بالتقسيم' : '+ ضم للتقسيم'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleCoupon(c.code)}
+                            className={`rounded-lg border px-2 py-1 text-[10px] font-extrabold ${
+                              c.active
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                : 'border-gray-200 bg-gray-100 text-gray-500 dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#7D72A3]'
+                            }`}
+                          >
+                            {c.active ? 'مفعّل' : 'موقوف'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </form>
             </div>
@@ -9515,10 +10261,10 @@ const AdminCouponsSplitView: React.FC<{
             <div>
               <h3 className="flex items-center gap-1.5 text-sm font-black text-blue-950 dark:text-blue-200">
                 <Link2 className="h-4 w-4 text-blue-600" />
-                <span>الطريقة الأولى: رابط شي إن الحقيقي ⬅️ التطبيق (حتى 99 قطعة)</span>
+                <span>المرحلة الثالثة: مطابقة سلة شي إن الحقيقية ⬅️ التطبيق (حتى 99 قطعة)</span>
               </h3>
               <p className="mt-0.5 text-xs text-[#6B7671] dark:text-[#A79CC8]">
-                الصق رابط سلة شي إن المشترك الحقيقي ليقوم النظام بجلبه ومطابقته مع طلبات العملاء وتنبيهك لأي فرق قبل اعتماد الكوبون.
+                الصق رابط سلة شي إن الحقيقي للمطابقة وكشف أي اختلاف قبل اعتماد الكوبونات وتوزيع القطع.
               </p>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row">
@@ -9533,7 +10279,7 @@ const AdminCouponsSplitView: React.FC<{
                 type="button"
                 disabled={fetchingSheinCart || !isOnline}
                 onClick={handleFetchRealSheinCart}
-                className="shrink-0 rounded-xl bg-blue-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-blue-700 disabled:opacity-55 disabled:cursor-not-allowed"
+                className="min-h-[44px] shrink-0 rounded-xl bg-blue-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-blue-700 disabled:opacity-55 disabled:cursor-not-allowed"
               >
                 {fetchingSheinCart
                   ? 'جاري الجلب والمطابقة...'
@@ -9568,7 +10314,7 @@ const AdminCouponsSplitView: React.FC<{
                         ? `تنبيه قبل اعتماد الكوبون: تم رصد ${comparison.discrepancyCount} فروقات بين سلة شي إن الحقيقية وطلبات العملاء (مطابق: ${comparison.matchedCount}).`
                         : `مطابقة كاملة 100%! جميع الأصناف (${comparison.matchedCount}) متطابقة وجاهزة لاعتماد الكوبون.`}
                     </div>
-                    <div className="mt-1 text-[11px] opacity-85">
+                    <div className="mt-1 text-[11px] tabular-nums opacity-85">
                       مجموع طلبات العملاء: {comparison.ordersTotalSar.toFixed(2)} ر.س · مجموع سلة شي إن:{' '}
                       {comparison.sheinTotalSar.toFixed(2)} ر.س
                     </div>
@@ -9631,25 +10377,81 @@ const AdminCouponsSplitView: React.FC<{
         </div>
       )}
 
-      {/* Sub-tab 3: التقسيم والرفع (Image 4 Batch Card Layout) */}
+      {/* Sub-tab 3: التقسيم والرفع + صينية فرز مستقلة لكل كوبون */}
       {roomTab === 'split' && (
         <div className="space-y-4">
+          {/* Controls Header */}
           <div className="rounded-2xl border border-[#DDD6FE] bg-white p-3.5 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
+                تعدد الكوبونات وتوزيع القطع وفرز كل كوبون على حده
+              </div>
+              <button
+                type="button"
+                onClick={handleSelectAllActiveCoupons}
+                className="text-[11px] font-extrabold text-[#5B21B6] hover:underline dark:text-[#C4B5FD]"
+              >
+                تحديد الكوبونات النشطة ({activeCoupons.length})
+              </button>
+            </div>
+
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {coupons.map((c) => {
+                const picked = selectedSplitCouponCodes.includes(c.code);
+                return (
+                  <button
+                    key={c.code}
+                    type="button"
+                    onClick={() => toggleSplitCouponSelection(c.code)}
+                    className={`shrink-0 min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-extrabold whitespace-nowrap transition ${
+                      picked
+                        ? 'border-[#7C3AED] bg-[#EDE9FE] text-[#5B21B6] dark:border-[#8B5CF6] dark:bg-[#2A1F5D] dark:text-[#F5F3FF]'
+                        : 'border-gray-200 bg-white text-[#4B5563] dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#A79CC8]'
+                    }`}
+                  >
+                    {picked ? '✓ ' : ''}
+                    {c.code} ({c.type === 'percent' ? `${c.value}%` : `${c.value} ر.س`})
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { key: 'max_savings', label: 'توجيه لأعلى توفير' },
+                  { key: 'priority_waterfall', label: 'ملء بالأولوية' },
+                  { key: 'manual', label: 'توزيع يدوي' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => setDistributionMode(m.key)}
+                  className={`min-h-[42px] rounded-xl border px-2 py-2 text-xs font-extrabold whitespace-nowrap transition ${
+                    distributionMode === m.key
+                      ? 'border-[#7C3AED] bg-[#7C3AED] text-white dark:bg-[#5B2EFF]'
+                      : 'border-gray-200 bg-white text-[#374151] dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#D5CEEC]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <div>
                 <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
-                  الكوبون المستخدم
+                  أسلوب التحزيم
                 </label>
                 <select
-                  value={selectedSplitCouponCode}
-                  onChange={(e) => setSelectedSplitCouponCode(e.target.value)}
+                  value={strategy}
+                  onChange={(e) => setStrategy(e.target.value as CouponSplitStrategy)}
                   className="w-full rounded-xl border border-[#DCE3E0] px-2.5 py-2 text-xs font-bold dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
                 >
-                  {coupons.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.code} ({c.type === 'percent' ? `${c.value}%` : `${c.value} ر.س`})
-                    </option>
-                  ))}
+                  <option value="balanced">متوازن</option>
+                  <option value="max_discount">أقصى خصم</option>
+                  <option value="fewest_shipments">أقل شحنات</option>
                 </select>
               </div>
               <div>
@@ -9661,7 +10463,7 @@ const AdminCouponsSplitView: React.FC<{
                   min="0"
                   value={maxBatchSarInput}
                   onChange={(e) => setMaxBatchSarInput(e.target.value)}
-                  className="w-full rounded-xl border border-[#DCE3E0] px-2.5 py-2 text-xs font-bold dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                  className="w-full rounded-xl border border-[#DCE3E0] px-2.5 py-2 text-xs font-bold tabular-nums dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
                 />
               </div>
               <div>
@@ -9674,7 +10476,7 @@ const AdminCouponsSplitView: React.FC<{
                   max="99"
                   value={maxPiecesPerBatchInput}
                   onChange={(e) => setMaxPiecesPerBatchInput(e.target.value)}
-                  className="w-full rounded-xl border border-[#DCE3E0] px-2.5 py-2 text-xs font-bold dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                  className="w-full rounded-xl border border-[#DCE3E0] px-2.5 py-2 text-xs font-bold tabular-nums dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
                 />
               </div>
               <div>
@@ -9691,70 +10493,261 @@ const AdminCouponsSplitView: React.FC<{
               </div>
             </div>
 
-            {excludedItemKeys.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/35 dark:text-amber-200">
-                <span>تم استبعاد {excludedItemKeys.length} قطعة مرفوضة / نافدة من التقسيم</span>
+            {/* 3-Stage Eligibility Strip (unboxed tabular metadata) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-2.5 text-[11px] font-bold text-[#6B7671] tabular-nums dark:border-[#2D2354] dark:text-[#A79CC8]">
+              <span>
+                إجمالي البنود: {splitResult.stageSummary.totalLines} · مشمولة وموزعة:{' '}
+                <strong className="text-emerald-700 dark:text-emerald-300">
+                  {splitResult.stageSummary.eligibleAssignedLines}
+                </strong>{' '}
+                · مستثناة بالقواعد/OCR: {splitResult.stageSummary.ruleExcludedLines} · مرفوضة من شي إن:{' '}
+                {splitResult.stageSummary.sheinRejectedLines}
+              </span>
+              {(excludedItemKeys.length > 0 ||
+                Object.keys(sheinRejectedByCoupon).length > 0 ||
+                Object.keys(manualAssignments).length > 0) && (
                 <button
                   type="button"
-                  onClick={() => setExcludedItemKeys([])}
-                  className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#5B21B6] dark:bg-[#130F24] dark:text-[#C4B5FD]"
+                  onClick={() => {
+                    setExcludedItemKeys([]);
+                    setSheinRejectedByCoupon({});
+                    setManualAssignments({});
+                    showToast('تمت إعادة ضبط الاستثناءات والتوجيه اليدوي ✓', 'info');
+                  }}
+                  className="text-[11px] font-extrabold text-[#5B21B6] hover:underline dark:text-[#C4B5FD]"
                 >
-                  استعادة القطع المستبعدة
+                  إعادة ضبط الاستثناءات والتوجيه
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
-          {splitBatches.length === 0 ? (
+          {/* Per-Coupon Independent Tray Tabs */}
+          {splitResult.trays.length > 0 && (
+            <div className="rounded-2xl border border-[#E9D5FF] bg-white px-2 pt-2 shadow-xs dark:border-[#342370] dark:bg-[#130F24]">
+              <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => setActiveSplitTrayCode('ALL')}
+                  className={`shrink-0 min-h-[42px] border-b-2 px-3 py-2 text-xs font-black whitespace-nowrap tabular-nums transition ${
+                    activeSplitTrayCode === 'ALL'
+                      ? 'border-[#7C3AED] text-[#5B21B6] dark:border-[#8B5CF6] dark:text-[#DDD6FE]'
+                      : 'border-transparent text-[#6B7671] dark:text-[#A79CC8]'
+                  }`}
+                >
+                  كل الدفعات ({splitBatches.length})
+                </button>
+                {splitResult.trays.map((tray) => {
+                  const active = activeSplitTrayCode === tray.coupon.code;
+                  return (
+                    <button
+                      key={tray.coupon.code}
+                      type="button"
+                      onClick={() => setActiveSplitTrayCode(tray.coupon.code)}
+                      className={`shrink-0 min-h-[42px] border-b-2 px-3 py-2 text-xs font-black whitespace-nowrap tabular-nums transition ${
+                        active
+                          ? 'border-[#7C3AED] text-[#5B21B6] dark:border-[#8B5CF6] dark:text-[#DDD6FE]'
+                          : 'border-transparent text-[#6B7671] dark:text-[#A79CC8]'
+                      }`}
+                    >
+                      صينية {tray.coupon.code} ({tray.totalPieces} قطعة · -
+                      {tray.totalDiscountSar.toFixed(0)} ر.س)
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setActiveSplitTrayCode('UNASSIGNED')}
+                  className={`shrink-0 min-h-[42px] border-b-2 px-3 py-2 text-xs font-black whitespace-nowrap tabular-nums transition ${
+                    activeSplitTrayCode === 'UNASSIGNED'
+                      ? 'border-amber-600 text-amber-700 dark:border-amber-400 dark:text-amber-300'
+                      : 'border-transparent text-[#6B7671] dark:text-[#A79CC8]'
+                  }`}
+                >
+                  غير مشمولة / مرفوضة ({splitResult.unassignedItems.length})
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Selected Per-Coupon Tray Summary Strip + Standalone Manifest Copy */}
+          {activeSplitTrayCode !== 'ALL' &&
+            activeSplitTrayCode !== 'UNASSIGNED' &&
+            (() => {
+              const tray = splitResult.trays.find((t) => t.coupon.code === activeSplitTrayCode);
+              if (!tray) return null;
+              const trayItems = tray.batches.flatMap((b) => b.items);
+              const trayAccountTag = tray.batches[0]?.splitAccountTag || defaultAccountTag;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#DDD6FE] bg-[#FAF7FF] px-4 py-3 text-xs dark:border-[#342370] dark:bg-[#1B1536]">
+                  <div className="space-y-0.5 tabular-nums">
+                    <div className="font-black text-[#5B21B6] dark:text-[#DDD6FE]">
+                      كشف مستقل لكوبون {tray.coupon.code} · {tray.batches.length} دفعة · {tray.totalPieces} قطعة
+                    </div>
+                    <div className="text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                      الإجمالي: {tray.totalSubtotalSar.toFixed(2)} ر.س · الخصم: -
+                      {tray.totalDiscountSar.toFixed(2)} ر.س · الصافي: {tray.totalNetSar.toFixed(2)} ر.س
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const manifest = buildCouponSortManifestText({
+                        couponCode: tray.coupon.code,
+                        accountTag: trayAccountTag,
+                        items: trayItems,
+                        subtotalSar: tray.totalSubtotalSar,
+                        discountSar: tray.totalDiscountSar,
+                        netSar: tray.totalNetSar,
+                      });
+                      navigator.clipboard?.writeText(manifest);
+                      showToast(`تم نسخ كشف الفرز والشراء المستقل لكوبون ${tray.coupon.code} ✓`, 'success');
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#7C3AED] bg-white px-3 py-1.5 text-xs font-extrabold text-[#5B21B6] hover:bg-[#EDE9FE] dark:border-[#6D47FF] dark:bg-[#130F24] dark:text-[#DDD6FE]"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>نسخ كشف فرز {tray.coupon.code}</span>
+                  </button>
+                </div>
+              );
+            })()}
+
+          {/* Unassigned / Excluded Items Tray */}
+          {(activeSplitTrayCode === 'UNASSIGNED' ||
+            (activeSplitTrayCode === 'ALL' && splitResult.unassignedItems.length > 0)) && (
+            <div className="rounded-2xl border border-amber-300 bg-white p-4 shadow-xs space-y-2.5 dark:border-amber-900/60 dark:bg-[#130F24]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-black text-amber-900 dark:text-amber-200">
+                  قطع غير مشمولة بالخصم أو مرفوضة من شي إن ({splitResult.unassignedItems.length})
+                </div>
+                <span className="text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                  يمكنك تحويلها لكوبون بديل أو طلب تعويض للعميل
+                </span>
+              </div>
+              {splitResult.unassignedItems.length === 0 ? (
+                <div className="py-4 text-center text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                  جميع القطع مشمولة ضمن الكوبونات النشطة ✓
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {splitResult.unassignedItems.map((it) => (
+                    <div
+                      key={it.itemKey}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/40 px-3 py-2 text-xs dark:border-amber-900/40 dark:bg-[#1B1536]"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="truncate font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                          <span className="font-black text-[#5B21B6] dark:text-[#C4B5FD]">
+                            {it.shortCode} ·{' '}
+                          </span>
+                          {it.qty > 1 ? `×${it.qty} ` : ''}
+                          {it.title}
+                        </div>
+                        <div className="text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                          {it.reasonAr}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value) handleMoveItemToCoupon(it.itemKey, e.target.value);
+                          }}
+                          className="min-h-[36px] rounded-lg border border-[#DDD6FE] bg-white px-2 py-1 text-[11px] font-bold text-[#5B21B6] dark:border-[#342370] dark:bg-[#130F24] dark:text-[#C4B5FD]"
+                        >
+                          <option value="">تحويل لكوبون...</option>
+                          {coupons.map((c) => (
+                            <option key={c.code} value={c.code}>
+                              توجيه إلى {c.code}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onRequestReplacement({
+                              orderId: it.orderId,
+                              outOfStockNote: `قطعة غير مشمولة بالخصم: ${it.title}`,
+                              targetGoodsId: it.goodsId,
+                              targetPriceSar: it.unitPriceSar,
+                            })
+                          }
+                          className="min-h-[36px] rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-extrabold text-red-600 dark:border-red-900/50 dark:bg-[#130F24] dark:text-red-400"
+                        >
+                          طلب بديل/تعويض
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Batches List */}
+          {activeSplitTrayCode !== 'UNASSIGNED' && visibleSplitBatches.length === 0 ? (
             <div className="rounded-2xl bg-white p-8 text-center text-xs font-bold text-[#6B7671] shadow-xs dark:border dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#A79CC8]">
-              لا توجد دفعات — انتقل لتبويب «1. استلام الطلبات» واختر الطلبات أو اضغط «اقترح خطة التقسيم».
+              لا توجد دفعات ضمن هذا التبويب — انتقل لتبويب «1. استلام الطلبات» واختر الطلبات أو حدد كوبوناً يحتوي قطعاً مشمولة.
             </div>
           ) : (
             <div className="space-y-4">
-              {splitBatches.map((batch) => {
+              {visibleSplitBatches.map((batch) => {
                 const accountTag = batchAccountTags[batch.batchIndex] ?? batch.splitAccountTag;
+                const sheinOrderRef = batchSheinRefs[batch.batchIndex] ?? '';
+                const trackingNo = batchTrackingNos[batch.batchIndex] ?? '';
                 const effectiveBatch: CouponSplitBatch = {
                   ...batch,
                   splitAccountTag: accountTag,
                 };
+                const targetCouponObj =
+                  selectedSplitCoupons.find((c) => c.code === batch.couponCode) ||
+                  coupons.find((c) => c.code === batch.couponCode);
                 const templateText = buildPurchasingBatchTemplate({
                   batch: effectiveBatch,
-                  couponCode: splitCoupon.code,
+                  couponCode: batch.couponCode,
                   staffPrimaryName: settings.defaultShippingSenderName || 'عبدالله عبدالعالم',
                   staffSecondaryName: 'فراس عبدالعالم',
+                });
+                const batchManifest = buildCouponSortManifestText({
+                  couponCode: batch.couponCode,
+                  accountTag,
+                  sheinOrderRef: sheinOrderRef || undefined,
+                  trackingNo: trackingNo || undefined,
+                  items: effectiveBatch.items,
+                  subtotalSar: batch.subtotalSar,
+                  discountSar: batch.discountSar,
+                  netSar: batch.netSar,
                 });
 
                 return (
                   <div
-                    key={batch.batchIndex}
+                    key={`${batch.couponCode}_${batch.batchIndex}`}
                     className="rounded-2xl border border-[#E9D5FF] bg-white p-4 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]"
                   >
-                    {/* Header chips: short codes + splitAccountTag */}
+                    {/* Header: couponCode + shortCodes + editable accountTag */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {batch.shortCodes.map((sc) => (
-                          <span
-                            key={sc}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#FAF7FF] px-2.5 py-1 text-xs font-black text-[#1B1F1D] border border-[#E9D5FF] dark:bg-[#1B1536] dark:border-[#342370] dark:text-[#F5F3FF]"
-                          >
-                            🏷️ {sc}
-                          </span>
-                        ))}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-lg bg-[#7C3AED] px-2.5 py-1 text-xs font-black text-white dark:bg-[#5B2EFF]">
+                          كوبون {batch.couponCode} · دفعة #{batch.batchIndex}
+                        </span>
+                        <span className="text-xs font-black text-[#1B1F1D] tabular-nums dark:text-[#F5F3FF]">
+                          {batch.shortCodes.join(' · ')}
+                        </span>
                         <span
-                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                          className={`text-[11px] font-extrabold ${
                             batch.meetsCouponMin
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-amber-700 dark:text-amber-300'
                           }`}
                         >
                           {batch.meetsCouponMin
-                            ? `مستوفية (${splitCoupon.code}) ✓`
-                            : `تحتاج ≥ ${splitCoupon.minOrderSar} ر.س`}
+                            ? '· مستوفية ✓'
+                            : `· تحتاج ≥ ${targetCouponObj?.minOrderSar ?? 0} ر.س`}
                         </span>
                       </div>
 
                       <div className="flex items-center gap-1.5 rounded-xl border border-[#DDD6FE] bg-[#FAF7FF] px-2.5 py-1 text-xs font-extrabold dark:border-[#342370] dark:bg-[#1B1536]">
-                        <span>👑 حساب التقسيم:</span>
+                        <span>حساب الشراء:</span>
                         <input
                           type="text"
                           value={accountTag}
@@ -9769,11 +10762,42 @@ const AdminCouponsSplitView: React.FC<{
                       </div>
                     </div>
 
-                    {/* Items List with فتح بشي إن | ✕ رُفضت (Image 4) */}
+                    {/* Optional SHEIN Order Ref & Tracking input before confirmation */}
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        value={sheinOrderRef}
+                        onChange={(e) =>
+                          setBatchSheinRefs((prev) => ({
+                            ...prev,
+                            [batch.batchIndex]: e.target.value,
+                          }))
+                        }
+                        placeholder="رقم طلب شي إن (مثال: GSN418290) — اختياري"
+                        className="rounded-xl border border-[#DCE3E0] bg-[#FAF7FF]/50 px-3 py-2 text-xs font-bold dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                      />
+                      <input
+                        type="text"
+                        value={trackingNo}
+                        onChange={(e) =>
+                          setBatchTrackingNos((prev) => ({
+                            ...prev,
+                            [batch.batchIndex]: e.target.value,
+                          }))
+                        }
+                        placeholder="رقم التتبع / البوليصة لفرز المستودع — اختياري"
+                        className="rounded-xl border border-[#DCE3E0] bg-[#FAF7FF]/50 px-3 py-2 text-xs font-bold dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                      />
+                    </div>
+
+                    {/* Items List with manual move + Stage 3 "لا يشملها الكوبون" */}
                     <div className="rounded-xl border border-gray-100 bg-[#FAF7FF]/50 p-3 space-y-2 dark:border-[#2D2354] dark:bg-[#1B1536]/60">
-                      <div className="flex items-center justify-between text-xs font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
-                        <span>القطع ({batch.items.length} بند · {batch.piecesCount} قطعة):</span>
-                        <span className="tabular-nums text-[#7C3AED] dark:text-[#C4B5FD]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-black text-[#1B1F1D] tabular-nums dark:text-[#F5F3FF]">
+                        <span>
+                          القطع ({batch.items.length} بند · {batch.piecesCount} قطعة)
+                        </span>
+                        <span className="text-[#7C3AED] dark:text-[#C4B5FD]">
+                          قبل: {batch.subtotalSar.toFixed(2)} · خصم: -{batch.discountSar.toFixed(2)} ·
                           الصافي: {batch.netSar.toFixed(2)} ر.س
                         </span>
                       </div>
@@ -9782,26 +10806,61 @@ const AdminCouponsSplitView: React.FC<{
                         {batch.items.map((it) => (
                           <div
                             key={it.itemKey}
-                            className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 text-xs dark:bg-[#130F24]"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-2 text-xs dark:bg-[#130F24]"
                           >
-                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                              <span className="shrink-0 font-black text-[#5B21B6] dark:text-[#C4B5FD]">
-                                {it.shortCode} ·
-                              </span>
-                              <span className="truncate font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
-                                {it.qty > 1 ? `${it.qty}- ` : ''}
-                                {it.title}
-                              </span>
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <span className="shrink-0 font-black text-[#5B21B6] tabular-nums dark:text-[#C4B5FD]">
+                                  {it.shortCode} ·
+                                </span>
+                                <span className="truncate font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                                  {it.qty > 1 ? `×${it.qty} ` : ''}
+                                  {it.title}
+                                </span>
+                              </div>
+                              {it.eligibilityReasonAr && (
+                                <div className="text-[10px] text-[#6B7671] dark:text-[#A79CC8]">
+                                  {it.eligibilityReasonAr} · #{it.goodsId}
+                                </div>
+                              )}
                             </div>
-                            <div className="flex shrink-0 items-center gap-2">
+
+                            <div className="flex flex-wrap shrink-0 items-center gap-1.5">
+                              {selectedSplitCoupons.length > 1 && (
+                                <select
+                                  value={it.appliedCouponCode || batch.couponCode}
+                                  onChange={(e) => {
+                                    if (e.target.value !== batch.couponCode) {
+                                      handleMoveItemToCoupon(it.itemKey, e.target.value);
+                                    }
+                                  }}
+                                  title="نقل القطعة إلى كوبون آخر"
+                                  className="min-h-[34px] rounded-lg border border-[#DDD6FE] bg-[#FAF7FF] px-2 py-1 text-[11px] font-bold text-[#5B21B6] dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#C4B5FD]"
+                                >
+                                  {selectedSplitCoupons.map((c) => (
+                                    <option key={c.code} value={c.code}>
+                                      {c.code}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleMarkItemSheinRejected(it.itemKey, batch.couponCode, it.shortCode)
+                                }
+                                className="min-h-[34px] rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-extrabold text-amber-800 hover:bg-amber-100 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200"
+                              >
+                                لا يشملها الكوبون
+                              </button>
                               <a
                                 href={it.productUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#5B21B6] hover:underline dark:text-[#C4B5FD]"
+                                className="inline-flex min-h-[34px] items-center gap-1 px-1.5 text-[11px] font-extrabold text-[#5B21B6] hover:underline dark:text-[#C4B5FD]"
                               >
                                 <ExternalLink className="h-3 w-3" />
-                                <span>فتح بشي إن</span>
+                                <span>فتح</span>
                               </a>
                               <button
                                 type="button"
@@ -9812,10 +10871,10 @@ const AdminCouponsSplitView: React.FC<{
                                     'info',
                                   );
                                 }}
-                                className="inline-flex items-center gap-0.5 text-[11px] font-extrabold text-red-600 hover:underline dark:text-red-400"
+                                className="inline-flex min-h-[34px] items-center gap-0.5 px-1 text-[11px] font-extrabold text-red-600 hover:underline dark:text-red-400"
                               >
                                 <X className="h-3.5 w-3.5" />
-                                <span>رُفضت</span>
+                                <span>استبعاد</span>
                               </button>
                             </div>
                           </div>
@@ -9823,7 +10882,7 @@ const AdminCouponsSplitView: React.FC<{
                       </div>
                     </div>
 
-                    {/* Ready-to-copy Batch Template Preview (Image 4) */}
+                    {/* Ready-to-copy Batch Template Preview */}
                     <div className="rounded-xl border border-gray-200 bg-white p-3 space-y-1.5 dark:border-[#2D2354] dark:bg-[#1B1536]">
                       <div className="text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
                         معاينة القالب الجاهز للنسخ:
@@ -9833,11 +10892,11 @@ const AdminCouponsSplitView: React.FC<{
                       </pre>
                     </div>
 
-                    {/* 3 Full-Width Rounded Purple-Outline Buttons (Image 4) */}
-                    <div className="space-y-2">
+                    {/* Action Buttons */}
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <button
                         type="button"
-                        onClick={() => onSendBatchToShein(effectiveBatch, splitCoupon.code)}
+                        onClick={() => onSendBatchToShein(effectiveBatch, batch.couponCode)}
                         className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-[#7C3AED] bg-white px-4 py-2.5 text-xs font-extrabold text-[#5B21B6] transition hover:bg-[#FAF7FF] dark:border-[#6D47FF] dark:bg-[#130F24] dark:text-[#DDD6FE]"
                       >
                         <Globe className="h-4 w-4 text-[#7C3AED] dark:text-[#C4B5FD]" />
@@ -9852,7 +10911,18 @@ const AdminCouponsSplitView: React.FC<{
                         className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-[#7C3AED] bg-white px-4 py-2.5 text-xs font-extrabold text-[#5B21B6] transition hover:bg-[#FAF7FF] dark:border-[#6D47FF] dark:bg-[#130F24] dark:text-[#DDD6FE]"
                       >
                         <Copy className="h-4 w-4 text-[#7C3AED] dark:text-[#C4B5FD]" />
-                        <span>نسخ القالب 📋</span>
+                        <span>نسخ قالب المشتريات</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(batchManifest);
+                          showToast(`تم نسخ كشف فرز كوبون ${batch.couponCode} ✓`, 'success');
+                        }}
+                        className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-[#7C3AED] bg-white px-4 py-2.5 text-xs font-extrabold text-[#5B21B6] transition hover:bg-[#FAF7FF] dark:border-[#6D47FF] dark:bg-[#130F24] dark:text-[#DDD6FE]"
+                      >
+                        <ClipboardCheck className="h-4 w-4 text-[#7C3AED] dark:text-[#C4B5FD]" />
+                        <span>نسخ كشف فرز الكوبون</span>
                       </button>
                       <a
                         href={batch.shareUrl || 'https://m.shein.com/ar/'}
@@ -9861,18 +10931,26 @@ const AdminCouponsSplitView: React.FC<{
                         className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-[#7C3AED] bg-white px-4 py-2.5 text-xs font-extrabold text-[#5B21B6] transition hover:bg-[#FAF7FF] dark:border-[#6D47FF] dark:bg-[#130F24] dark:text-[#DDD6FE]"
                       >
                         <ExternalLink className="h-4 w-4 text-[#7C3AED] dark:text-[#C4B5FD]" />
-                        <span>فتح السلة في شي إن 📱</span>
+                        <span>فتح السلة في شي إن</span>
                       </a>
                     </div>
 
-                    {/* Primary Solid Purple CTA: تأكيد الشراء (تم الطلب) */}
+                    {/* Primary Solid Purple CTA */}
                     <button
                       type="button"
-                      onClick={() => handleConfirmPurchaseBatch(effectiveBatch, accountTag, templateText)}
+                      onClick={() =>
+                        handleConfirmPurchaseBatch(
+                          effectiveBatch,
+                          accountTag,
+                          templateText,
+                          sheinOrderRef,
+                          trackingNo,
+                        )
+                      }
                       className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-[#7C3AED] px-5 py-3 text-xs font-black text-white shadow-sm transition hover:bg-[#5B21B6] dark:bg-[#5B2EFF]"
                     >
                       <CheckCircle2 className="h-4 w-4" />
-                      <span>تأكيد الشراء (تم الطلب) 🟢</span>
+                      <span>تأكيد الشراء وترحيلها لفرز {batch.couponCode}</span>
                     </button>
                   </div>
                 );
@@ -9882,66 +10960,152 @@ const AdminCouponsSplitView: React.FC<{
         </div>
       )}
 
-      {/* Sub-tab 4: تم الطلب (Confirmed Purchased Batches) */}
+      {/* Sub-tab 4: تم الطلب — موثق حسب كل كوبون */}
       {roomTab === 'ordered' && (
         <div className="space-y-3">
-          {purchasedBatches.length === 0 ? (
+          {orderedCouponCodes.length > 0 && (
+            <div className="rounded-2xl border border-[#E9D5FF] bg-white px-2 pt-2 shadow-xs dark:border-[#342370] dark:bg-[#130F24]">
+              <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => setOrderedCouponFilter('ALL')}
+                  className={`shrink-0 min-h-[40px] border-b-2 px-3 py-2 text-xs font-black whitespace-nowrap tabular-nums transition ${
+                    orderedCouponFilter === 'ALL'
+                      ? 'border-[#7C3AED] text-[#5B21B6] dark:border-[#8B5CF6] dark:text-[#DDD6FE]'
+                      : 'border-transparent text-[#6B7671] dark:text-[#A79CC8]'
+                  }`}
+                >
+                  كل الكوبونات ({purchasedBatches.length})
+                </button>
+                {orderedCouponCodes.map((code) => {
+                  const cnt = purchasedBatches.filter((b) => b.couponCode === code).length;
+                  const active = orderedCouponFilter === code;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => setOrderedCouponFilter(code)}
+                      className={`shrink-0 min-h-[40px] border-b-2 px-3 py-2 text-xs font-black whitespace-nowrap tabular-nums transition ${
+                        active
+                          ? 'border-[#7C3AED] text-[#5B21B6] dark:border-[#8B5CF6] dark:text-[#DDD6FE]'
+                          : 'border-transparent text-[#6B7671] dark:text-[#A79CC8]'
+                      }`}
+                    >
+                      كوبون {code} ({cnt})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {visiblePurchasedBatches.length === 0 ? (
             <div className="rounded-2xl bg-white p-8 text-center text-xs font-bold text-[#6B7671] shadow-xs dark:border dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#A79CC8]">
-              لا توجد دفعات مؤكدة بعد — بعد مراجعة دفعات التقسيم اضغط «تأكيد الشراء (تم الطلب)» لتوثيقها هنا.
+              لا توجد دفعات مؤكدة بعد — بعد مراجعة دفعات التقسيم اضغط «تأكيد الشراء» لتوثيقها وإرسالها إلى فرز المستودع.
             </div>
           ) : (
-            purchasedBatches.map((pb) => (
-              <div
-                key={pb.id}
-                className="rounded-2xl border border-emerald-300 bg-white p-4 shadow-xs space-y-2.5 dark:border-emerald-900/50 dark:bg-[#130F24]"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-black text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                      تم الطلب ✓ · حساب {pb.accountTag}
-                    </span>
-                    <span className="rounded-lg bg-[#FAF7FF] px-2 py-0.5 text-[11px] font-black text-[#5B21B6] dark:bg-[#1B1536] dark:text-[#C4B5FD]">
-                      كود {pb.couponCode} · {pb.piecesCount} قطعة
+            visiblePurchasedBatches.map((pb) => {
+              const items = pb.items || [];
+              const sortedPieces = items
+                .filter((it) => it.sortStatus === 'sorted')
+                .reduce((s, it) => s + it.qty, 0);
+              const manifest = buildCouponSortManifestText({
+                couponCode: pb.couponCode,
+                accountTag: pb.accountTag,
+                sheinOrderRef: pb.sheinOrderRef,
+                trackingNo: pb.trackingNo,
+                items,
+                subtotalSar: pb.subtotalSar,
+                discountSar: pb.discountSar,
+                netSar: pb.netSar,
+              });
+
+              return (
+                <div
+                  key={pb.id}
+                  className="rounded-2xl border border-emerald-300 bg-white p-4 shadow-xs space-y-2.5 dark:border-emerald-900/50 dark:bg-[#130F24]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-lg bg-emerald-600 px-2.5 py-0.5 text-[11px] font-black text-white">
+                        كوبون {pb.couponCode}
+                      </span>
+                      <span className="text-xs font-black text-[#1B1F1D] tabular-nums dark:text-[#F5F3FF]">
+                        حساب {pb.accountTag} · {pb.piecesCount} قطعة · مفروز {sortedPieces}/
+                        {pb.piecesCount}
+                      </span>
+                    </div>
+                    <span className="text-xs font-black text-[#7C3AED] tabular-nums dark:text-[#C4B5FD]">
+                      {pb.netSar.toFixed(2)} ر.س
                     </span>
                   </div>
-                  <span className="text-xs font-black text-[#7C3AED] tabular-nums dark:text-[#C4B5FD]">
-                    {pb.netSar.toFixed(2)} ر.س
-                  </span>
-                </div>
 
-                <div className="text-[11px] text-[#6B7671] dark:text-[#A79CC8]">
-                  الرموز: {pb.shortCodes.join(' · ')} · {formatDateAr(pb.confirmedAt)}
-                </div>
+                  <div className="text-[11px] text-[#6B7671] tabular-nums dark:text-[#A79CC8]">
+                    الرموز: {pb.shortCodes.join(' · ')} · {formatDateAr(pb.confirmedAt)}
+                  </div>
 
-                <pre className="whitespace-pre-wrap break-all rounded-xl border border-gray-100 bg-[#FAF7FF]/60 p-2.5 font-sans text-[11px] text-[#1B1F1D] dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#F5F3FF]">
-                  {pb.templateText}
-                </pre>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      value={pb.sheinOrderRef || ''}
+                      onChange={(e) =>
+                        updateConfirmedBatchField(pb.id, { sheinOrderRef: e.target.value })
+                      }
+                      placeholder="رقم طلب شي إن..."
+                      className="rounded-xl border border-[#DCE3E0] bg-[#FAF7FF]/50 px-3 py-1.5 text-xs font-bold dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                    />
+                    <input
+                      type="text"
+                      value={pb.trackingNo || ''}
+                      onChange={(e) =>
+                        updateConfirmedBatchField(pb.id, { trackingNo: e.target.value })
+                      }
+                      placeholder="رقم التتبع / البوليصة..."
+                      className="rounded-xl border border-[#DCE3E0] bg-[#FAF7FF]/50 px-3 py-1.5 text-xs font-bold dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                    />
+                  </div>
 
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(pb.templateText);
-                      showToast('تم نسخ القالب ✓', 'success');
-                    }}
-                    className="inline-flex items-center gap-1 rounded-xl border border-[#DDD6FE] bg-white px-3 py-1.5 text-xs font-bold text-[#5B21B6] dark:border-[#342370] dark:bg-[#130F24] dark:text-[#C4B5FD]"
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                    نسخ القالب
-                  </button>
-                  {pb.orderIds.map((oid) => (
+                  <pre className="whitespace-pre-wrap break-all rounded-xl border border-gray-100 bg-[#FAF7FF]/60 p-2.5 font-sans text-[11px] text-[#1B1F1D] dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#F5F3FF]">
+                    {pb.templateText}
+                  </pre>
+
+                  <div className="flex flex-wrap gap-2">
                     <button
-                      key={oid}
                       type="button"
-                      onClick={() => onOpenOrder(oid)}
-                      className="rounded-xl bg-[#FAF7FF] px-3 py-1.5 text-xs font-bold text-[#7C3AED] hover:underline dark:bg-[#1B1536] dark:text-[#C4B5FD]"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(pb.templateText);
+                        showToast('تم نسخ القالب ✓', 'success');
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#DDD6FE] bg-white px-3 py-1.5 text-xs font-bold text-[#5B21B6] dark:border-[#342370] dark:bg-[#130F24] dark:text-[#C4B5FD]"
                     >
-                      عرض تفاصيل الطلب
+                      <Copy className="h-3.5 w-3.5" />
+                      نسخ القالب
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(manifest);
+                        showToast(`تم نسخ كشف فرز ${pb.couponCode} ✓`, 'success');
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#DDD6FE] bg-white px-3 py-1.5 text-xs font-bold text-[#5B21B6] dark:border-[#342370] dark:bg-[#130F24] dark:text-[#C4B5FD]"
+                    >
+                      <ClipboardCheck className="h-3.5 w-3.5" />
+                      نسخ كشف الكوبون
+                    </button>
+                    {pb.orderIds.map((oid) => (
+                      <button
+                        key={oid}
+                        type="button"
+                        onClick={() => onOpenOrder(oid)}
+                        className="min-h-[38px] rounded-xl bg-[#FAF7FF] px-3 py-1.5 text-xs font-bold text-[#7C3AED] hover:underline dark:bg-[#1B1536] dark:text-[#C4B5FD]"
+                      >
+                        عرض تفاصيل الطلب
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}

@@ -41,6 +41,10 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
   String _couponChannelFilter = 'all'; // all | app | web | fav
   String _stage1Search = '';
   String _plannerMode = 'balanced'; // balanced | max_discount | min_shipments
+  String _distributionMode = 'max_savings'; // max_savings | priority_waterfall | manual
+  final Set<String> _selectedPlanCouponIds = <String>{};
+  final Map<String, String> _manualItemCouponMap = <String, String>{};
+  String _divisionCouponTray = 'ALL';
   SmartPlanResult? _smartPlan;
   final Set<String> _selectedDivIds = <String>{};
 
@@ -497,7 +501,7 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
               Row(
                 children: [
                   const Expanded(
-                    child: Text('✨ محرك التقسيم الآلي الذكي (بالكوبونات)',
+                    child: Text('✨ محرك التقسيم الآلي متعدد الكوبونات',
                         style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900)),
                   ),
                   FilledButton.tonalIcon(
@@ -507,6 +511,9 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                         existingShipments: shipments,
                         coupons: coupons,
                         mode: _plannerMode,
+                        distributionMode: _distributionMode,
+                        selectedCouponIds: _selectedPlanCouponIds,
+                        manualItemCouponMap: _manualItemCouponMap,
                       );
                       setState(() => _smartPlan = res);
                     },
@@ -517,6 +524,102 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                 ],
               ),
               const SizedBox(height: 8),
+              if (coupons.where((c) => c.active).isNotEmpty) ...[
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: FilterChip(
+                          label: Text(
+                            'كل الكوبونات النشطة (${coupons.where((c) => c.active).length})',
+                            style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+                          ),
+                          selected: _selectedPlanCouponIds.isEmpty,
+                          onSelected: (_) => setState(() {
+                            _selectedPlanCouponIds.clear();
+                            if (_smartPlan != null) {
+                              _smartPlan = SmartDivisionPlanner.buildPlan(
+                                orders: incoming,
+                                existingShipments: shipments,
+                                coupons: coupons,
+                                mode: _plannerMode,
+                                distributionMode: _distributionMode,
+                                selectedCouponIds: _selectedPlanCouponIds,
+                                manualItemCouponMap: _manualItemCouponMap,
+                              );
+                            }
+                          }),
+                        ),
+                      ),
+                      ...coupons.where((c) => c.active).map((c) {
+                        final picked = _selectedPlanCouponIds.contains(c.id);
+                        final lbl = c.couponCode.isNotEmpty ? c.couponCode : c.discountLabel;
+                        return Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: FilterChip(
+                            label: Text(
+                              '$lbl (${c.discountLabel})',
+                              style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+                            ),
+                            selected: picked,
+                            onSelected: (v) => setState(() {
+                              if (v) {
+                                _selectedPlanCouponIds.add(c.id);
+                              } else {
+                                _selectedPlanCouponIds.remove(c.id);
+                              }
+                              if (_smartPlan != null) {
+                                _smartPlan = SmartDivisionPlanner.buildPlan(
+                                  orders: incoming,
+                                  existingShipments: shipments,
+                                  coupons: coupons,
+                                  mode: _plannerMode,
+                                  distributionMode: _distributionMode,
+                                  selectedCouponIds: _selectedPlanCouponIds,
+                                  manualItemCouponMap: _manualItemCouponMap,
+                                );
+                              }
+                            }),
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 6),
+              ],
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final dm in const [
+                    ('max_savings', '🎯 أعلى توفير'),
+                    ('priority_waterfall', '📊 ملء بالأولوية'),
+                    ('manual', '✋ توزيع يدوي'),
+                  ])
+                    ChoiceChip(
+                      showCheckmark: false,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      label: Text(dm.$2, style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700)),
+                      selected: _distributionMode == dm.$1,
+                      onSelected: (_) => setState(() {
+                        _distributionMode = dm.$1;
+                        _smartPlan = SmartDivisionPlanner.buildPlan(
+                          orders: incoming,
+                          existingShipments: shipments,
+                          coupons: coupons,
+                          mode: _plannerMode,
+                          distributionMode: dm.$1,
+                          selectedCouponIds: _selectedPlanCouponIds,
+                          manualItemCouponMap: _manualItemCouponMap,
+                        );
+                      }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
               Wrap(
                 spacing: 6,
                 runSpacing: 4,
@@ -538,6 +641,9 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                           existingShipments: shipments,
                           coupons: coupons,
                           mode: m.$1,
+                          distributionMode: _distributionMode,
+                          selectedCouponIds: _selectedPlanCouponIds,
+                          manualItemCouponMap: _manualItemCouponMap,
                         );
                       }),
                     ),
@@ -607,6 +713,40 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                           ],
                         ),
                       )),
+                  if (_smartPlan!.unassignedItems.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.all(9),
+                      decoration: BoxDecoration(
+                        color: AppColors.warning.withOpacity(.08),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.warning.withOpacity(.45)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '⚠️ قطع غير مشمولة أو مرفوضة (${_smartPlan!.unassignedItems.length})',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                              color: AppColors.warning,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          ..._smartPlan!.unassignedItems.take(5).map((u) => Padding(
+                                padding: const EdgeInsets.only(bottom: 3),
+                                child: Text(
+                                  '• ${_shortOrderCode(u.item.orderNo)} · ${u.item.title} (${u.reasonAr})',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 10),
+                                ),
+                              )),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 6),
                   FilledButton.icon(
                     onPressed: () async {
@@ -1009,6 +1149,9 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                             if (c.maxDiscountSar > 0)
                               _chip('سقف: ${c.maxDiscountSar.toStringAsFixed(0)} ر.س'),
                             if (c.excludesFlash) _chip('🚫 عدا الفلاش'),
+                            if (c.priority != 10) _chip('🎯 أولوية ${c.priority}'),
+                            if (c.excludedKeywords.isNotEmpty)
+                              _chip('⛔ مستثنى: ${c.excludedKeywords.take(2).join("/")}'),
                             if (sampleEval.badgeAr.isNotEmpty)
                               _chip(sampleEval.badgeAr),
                             if (c.rejectedGoodsIds.isNotEmpty)
@@ -1081,6 +1224,8 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
         text: (existing?.maxDiscountSar ?? 0) > 0
             ? existing!.maxDiscountSar.toStringAsFixed(0)
             : '');
+    final priorityCtrl = TextEditingController(text: '${existing?.priority ?? 10}');
+    final exclKwCtrl = TextEditingController(text: existing?.excludedKeywords.join('، ') ?? '');
     final expCtrl = TextEditingController(text: existing?.expiresAtLabel ?? '');
     final noteCtrl = TextEditingController(text: existing?.note ?? '');
     String channel = existing?.channel ?? 'app';
@@ -1096,6 +1241,9 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
       }
       if (p.accountCode.isNotEmpty && accCtrl.text.trim().isEmpty) {
         accCtrl.text = p.accountCode;
+      }
+      if (p.excludedKeywords.isNotEmpty) {
+        exclKwCtrl.text = p.excludedKeywords.join('، ');
       }
       if (p.expiresAtLabel.isNotEmpty) expCtrl.text = p.expiresAtLabel;
       if (p.note.isNotEmpty && noteCtrl.text.trim().isEmpty) {
@@ -1241,6 +1389,28 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                     title: const Text('يستثني عروض الفلاش / بعض المنتجات',
                         style: TextStyle(fontSize: 11.5)),
                   ),
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 110,
+                        child: TextField(
+                          controller: priorityCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                              labelText: 'الأولوية (1 الأعلى)'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: exclKwCtrl,
+                          decoration: const InputDecoration(
+                              labelText: 'كلمات مستثناة (فاصلة)'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   TextField(
                     controller: expCtrl,
                     decoration: const InputDecoration(
@@ -1284,6 +1454,12 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                     maxDiscountSar: double.tryParse(maxCtrl.text.trim()) ?? 0,
                     channel: channel,
                     excludesFlash: excludesFlash,
+                    priority: int.tryParse(priorityCtrl.text.trim()) ?? 10,
+                    excludedKeywords: exclKwCtrl.text
+                        .split(RegExp(r'[,،]'))
+                        .map((e) => e.trim())
+                        .where((e) => e.isNotEmpty)
+                        .toList(),
                     expiresAtLabel: expCtrl.text.trim(),
                     favoriteBy: existing?.favoriteBy ?? const [],
                     rejectedGoodsIds: existing?.rejectedGoodsIds ?? const [],
@@ -1325,6 +1501,29 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
         if (ua != ub) return ub.compareTo(ua);
         return b.updatedAt.compareTo(a.updatedAt);
       });
+
+    final trayKeys = <String>{};
+    for (final s in divShipments) {
+      final tag = s.couponCode.isNotEmpty
+          ? s.couponCode
+          : (s.couponLabel.isNotEmpty ? s.couponLabel : '');
+      if (tag.isNotEmpty) trayKeys.add(tag);
+    }
+    final noCouponCount = divShipments
+        .where((s) => s.couponCode.isEmpty && s.couponLabel.isEmpty)
+        .length;
+    final visibleDivisions = _divisionCouponTray == 'ALL'
+        ? divShipments
+        : _divisionCouponTray == 'NONE'
+            ? divShipments
+                .where((s) => s.couponCode.isEmpty && s.couponLabel.isEmpty)
+                .toList()
+            : divShipments
+                .where((s) =>
+                    s.couponCode == _divisionCouponTray ||
+                    (s.couponCode.isEmpty &&
+                        s.couponLabel == _divisionCouponTray))
+                .toList();
 
     final selectedSections = divShipments
         .where((s) => _selectedDivIds.contains(s.id))
@@ -1378,15 +1577,100 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                 label: const Text(
                     'فتح مساحة التقسيم الموسعة (إنشاء / لصق / ربط ذكي ✂️)'),
               ),
-              const SizedBox(height: 12),
-              if (divShipments.isEmpty)
+              const SizedBox(height: 10),
+              if (trayKeys.isNotEmpty || noCouponCount > 0) ...[
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: ChoiceChip(
+                          label: Text(
+                            'الكل (${divShipments.length})',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                          ),
+                          selected: _divisionCouponTray == 'ALL',
+                          onSelected: (_) => setState(() => _divisionCouponTray = 'ALL'),
+                        ),
+                      ),
+                      ...trayKeys.map((code) {
+                        final list = divShipments.where((s) =>
+                            s.couponCode == code ||
+                            (s.couponCode.isEmpty && s.couponLabel == code));
+                        final pcs = list.fold<int>(0, (sum, s) => sum + s.sectionPieces);
+                        return Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: ChoiceChip(
+                            label: Text(
+                              '🎟️ $code ($pcs قطعة)',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                            ),
+                            selected: _divisionCouponTray == code,
+                            onSelected: (_) => setState(() => _divisionCouponTray = code),
+                          ),
+                        );
+                      }),
+                      if (noCouponCount > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: ChoiceChip(
+                            label: Text(
+                              'بدون كوبون ($noCouponCount)',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                            ),
+                            selected: _divisionCouponTray == 'NONE',
+                            onSelected: (_) => setState(() => _divisionCouponTray = 'NONE'),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (_divisionCouponTray != 'ALL' &&
+                  _divisionCouponTray != 'NONE' &&
+                  visibleDivisions.isNotEmpty) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withOpacity(.08),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.primary.withOpacity(.3)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'صينية $_divisionCouponTray · ${visibleDivisions.length} أقسام · ${visibleDivisions.fold<int>(0, (sum, s) => sum + s.sectionPieces)} قطعة · توفير ${visibleDivisions.fold<double>(0, (sum, s) => sum + s.couponSavingsSar).toStringAsFixed(0)} ر.س',
+                          style: const TextStyle(
+                              fontSize: 11, fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          final txt = ManagerOpsParser.buildCouponSortManifestText(
+                            couponLabel: _divisionCouponTray,
+                            shipments: visibleDivisions,
+                          );
+                          _copy(txt, 'تم نسخ كشف فرز كوبون $_divisionCouponTray ✓');
+                        },
+                        icon: const Icon(Icons.fact_check_outlined, size: 15),
+                        label: const Text('نسخ الكشف', style: TextStyle(fontSize: 11)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (visibleDivisions.isEmpty)
                 _emptyBox(
                   Icons.content_cut_outlined,
                   'لا توجد أقسام قيد التجهيز',
                   'استخدم تبويب "1. استلام الطلبات" أو زر مساحة التقسيم الموسعة لتجهيز الأقسام.',
                 )
               else
-                ...divShipments.map((s) => _divisionCard(
+                ...visibleDivisions.map((s) => _divisionCard(
                       context,
                       s,
                       orders: orders,
@@ -1550,16 +1834,22 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                             if (s.couponId.isNotEmpty && it.goodsId.isNotEmpty)
                               InkWell(
                                 onTap: () async {
-                                  await _ops.markItemsRejectedForCoupon(
-                                    s.couponId,
-                                    [it.goodsId],
+                                  final alt = await _ops.rejectItemAndReassignDivision(
+                                    division: s,
+                                    item: it,
+                                    allCoupons: coupons,
                                   );
-                                  Get.snackbar('تم الحفظ',
-                                      'تعلم النظام أن القطعة مستثناة من هذا الكوبون');
+                                  final altName = alt == null
+                                      ? 'صينية غير مشمولة'
+                                      : (alt.couponCode.isNotEmpty ? alt.couponCode : alt.discountLabel);
+                                  Get.snackbar(
+                                    'تمت إعادة التوجيه ✓',
+                                    'نُقلت ${it.title} تلقائياً إلى ($altName)',
+                                  );
                                 },
                                 child: const Padding(
                                   padding: EdgeInsets.symmetric(horizontal: 4),
-                                  child: Text('❌ رُفضت',
+                                  child: Text('❌ لا يشملها الكوبون',
                                       style: TextStyle(
                                           fontSize: 10,
                                           color: AppColors.danger,
@@ -1647,6 +1937,19 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                 onPressed: () => _copy(tpl, 'نسخ قالب التجهيز لـ ${s.customerLabel}'),
                 icon: const Icon(Icons.copy, size: 14),
                 label: const Text('نسخ القالب 📋', style: TextStyle(fontSize: 11)),
+              ),
+              OutlinedButton.icon(
+                onPressed: () {
+                  final m = ManagerOpsParser.buildCouponSortManifestText(
+                    couponLabel: s.couponCode.isNotEmpty
+                        ? s.couponCode
+                        : (s.couponLabel.isNotEmpty ? s.couponLabel : s.customerLabel),
+                    shipments: [s],
+                  );
+                  _copy(m, 'تم نسخ كشف فرز الكوبون لـ ${s.customerLabel} ✓');
+                },
+                icon: const Icon(Icons.fact_check_outlined, size: 14),
+                label: const Text('كشف الفرز', style: TextStyle(fontSize: 11)),
               ),
               if (s.cartUrl.isNotEmpty)
                 OutlinedButton.icon(
