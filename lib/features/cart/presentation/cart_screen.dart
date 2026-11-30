@@ -9,6 +9,7 @@ import 'package:get_storage/get_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/config/seloo_config.dart';
+import '../../../core/services/connectivity_service.dart';
 import '../../shein/application/shein_cart_importer.dart';
 import '../../shein/domain/shein_draft.dart';
 import '../../shein/data/shein_image_resolver.dart';
@@ -1325,10 +1326,12 @@ class _CartScreenState extends State<CartScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            SizedBox(
+            Obx(() {
+              final bool online = ConnectivityService.online;
+              return SizedBox(
               width: double.infinity,
               child: FilledButton(
-                onPressed: _importing ? null : _importSharedCart,
+                onPressed: (_importing || !online) ? null : _importSharedCart,
                 style: FilledButton.styleFrom(
                   backgroundColor: _orange,
                 ),
@@ -1341,12 +1344,13 @@ class _CartScreenState extends State<CartScreen> {
                           color: Colors.white,
                         ),
                       )
-                    : const Text(
-                        'بدء الاستيراد',
-                        style: TextStyle(fontWeight: FontWeight.bold),
+                    : Text(
+                        online ? 'بدء الاستيراد' : 'متوقف — لا يوجد إنترنت',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
               ),
-            ),
+            );
+            }),
           ],
         ),
       ),

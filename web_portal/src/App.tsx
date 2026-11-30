@@ -1,307 +1,509 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeftRight,
   Bell,
-  CheckCheck,
+  Headphones,
   Home,
   LayoutGrid,
-  Link2,
   Moon,
-  Package,
-  ShoppingBag,
+  ReceiptText,
+  Shield,
+  ShoppingCart,
+  Store,
   Sun,
   User,
   X,
 } from 'lucide-react';
+import { AccountStatementView } from './components/AccountStatementView';
+import { AdminShell } from './components/AdminShell';
+import { Base44SimulatorShell } from './components/Base44SimulatorShell';
+import { BrandLogo } from './components/BrandLogo';
 import { CartTab } from './components/CartTab';
 import { CatalogTab } from './components/CatalogTab';
+import { CheckoutScreen } from './components/CheckoutScreen';
 import { CurrencyModal } from './components/CurrencyModal';
 import { HomeTab } from './components/HomeTab';
+import { InteractiveGuideBanner } from './components/InteractiveGuideBanner';
+import { OfflineStatusBanner } from './components/OfflineStatusBanner';
+import { OrderConfirmationView } from './components/OrderConfirmationView';
+import { OrderDetailView } from './components/OrderDetailView';
 import { OrdersTab } from './components/OrdersTab';
+import { PaymentScreen } from './components/PaymentScreen';
 import { ProfileScreen } from './components/ProfileScreen';
+import { ReceiptPdfActions } from './components/ReceiptPdfActions';
+import { ReceiptsScreen } from './components/ReceiptsScreen';
 import { SheinStoreTab } from './components/SheinStoreTab';
+import { SupportTab } from './components/SupportTab';
+import { WelcomeOnboarding } from './components/WelcomeOnboarding';
+import { formatDateAr } from './config/selooConfig';
+import { T } from './config/themeTokens';
 import { SelooProvider, useSeloo } from './context/SelooContext';
-import { TabKey } from './types/seloo';
+import type { CustomerNotificationType, MainTabKey } from './types/seloo';
 
-const ShellContent: React.FC = () => {
+const TAB_TITLES_AR: Record<MainTabKey, string> = {
+  home: 'يمن سيلو',
+  catalog: 'الكتالوج',
+  store: 'متجر SHEIN',
+  cart: 'السلة',
+  orders: 'طلباتي',
+  me: 'أنا',
+  support: 'الدعم',
+};
+
+const TAB_TITLES_EN: Record<MainTabKey, string> = {
+  home: 'Yemen Seloo',
+  catalog: 'Catalog',
+  store: 'SHEIN Store',
+  cart: 'Cart',
+  orders: 'Orders',
+  me: 'Me',
+  support: 'Support',
+};
+
+const NOTIF_TYPE_LABELS: Record<CustomerNotificationType, string> = {
+  receipt: 'إيصال',
+  shipping: 'الشحن',
+  replacement: 'البديل',
+  alert: 'تنبيه',
+  order: 'الطلب',
+  price_drop: 'عرض وخصم',
+  marketer_discount: 'تنبيه المسوّق',
+};
+
+const AppShell: React.FC = () => {
   const {
-    theme,
-    toggleTheme,
-    currency,
-    setCurrencyModalOpen,
     activeTab,
     setActiveTab,
-    cart,
+    subView,
+    openSubView,
+    openOrderDetail,
+    openCatalogProduct,
+    openMarketerCatalogWithFocus,
+    cartCount,
+    isStaff,
+    isMarketer,
+    orders,
     notifications,
     unreadNotificationsCount,
+    unreadSupportForCustomerCount,
     markNotificationRead,
     markAllNotificationsRead,
-    setSelectedOrderId,
-    toasts,
-    t,
+    language,
+    theme,
+    toggleTheme,
+    onboardingOpen,
+    closeOnboarding,
+    toast,
   } = useSeloo();
-
+  const [currencyOpen, setCurrencyOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const cartCount = cart.reduce((s, c) => s + Math.max(1, c.qty), 0);
+  const [notifFilter, setNotifFilter] = useState<'all' | CustomerNotificationType>('all');
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+  const [isPhoneFrame, setIsPhoneFrame] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('seloo_simulator_phone_frame');
+      if (saved === 'true') return true;
+      if (saved === 'false') return false;
+      return typeof window !== 'undefined' ? window.innerWidth >= 1024 : true;
+    } catch {
+      return true;
+    }
+  });
 
-  const navItems: { key: TabKey; label: string; icon: React.ReactNode }[] = [
-    { key: 'home', label: t('home'), icon: <Home className="w-4 h-4" /> },
-    { key: 'catalog', label: t('catalog'), icon: <LayoutGrid className="w-4 h-4" /> },
-    { key: 'shein', label: t('shein'), icon: <Link2 className="w-4 h-4" /> },
-    { key: 'orders', label: t('orders'), icon: <Package className="w-4 h-4" /> },
-    { key: 'me', label: t('me'), icon: <User className="w-4 h-4" /> },
-  ];
+  const handleSetPhoneFrame = (next: boolean) => {
+    setIsPhoneFrame(next);
+    try {
+      window.localStorage.setItem('seloo_simulator_phone_frame', next ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  };
 
-  const currencyShort =
-    currency === 'south'
-      ? 'جنوب'
-      : currency === 'north'
-      ? 'شمال'
-      : currency === 'usd'
-      ? 'USD'
-      : 'SAR';
+  useEffect(() => {
+    const handleQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+  }, []);
 
-  return (
-    <div className="min-h-screen flex flex-col bg-[#FAF8F5] text-[#171321] dark:bg-[#0D0B14] dark:text-[#F6F3EC] transition-colors">
-      {/* Clean 3-Zone Top Header */}
-      <header className="sticky top-0 z-40 border-b border-black/10 dark:border-white/10 bg-[#FAF8F5]/90 dark:bg-[#0D0B14]/90 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          {/* Zone 1: Brand Wordmark */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('home')}
-            className="flex items-center gap-2.5 text-start shrink-0"
-          >
-            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-700 to-amber-600 text-white font-extrabold flex items-center justify-center text-sm shadow-sm">
-              YS
-            </span>
-            <div>
-              <div className="font-extrabold text-base leading-none tracking-tight">
-                {t('brand')}
-              </div>
-              <div className="text-[10px] text-[#5F5870] dark:text-[#A9A1BA] mt-0.5 hidden sm:block">
-                YEMEN SELOO
-              </div>
+  useEffect(() => {
+    if (!isMarketer && notifFilter === 'marketer_discount') {
+      setNotifFilter('all');
+    }
+  }, [isMarketer, notifFilter]);
+
+  const filteredNotifications = notifications.filter((n) => {
+    const t: CustomerNotificationType = n.type || 'receipt';
+    if (!isMarketer && t === 'marketer_discount') return false;
+    if (notifFilter === 'all') return true;
+    return t === notifFilter;
+  });
+
+  const isEn = language === 'en';
+  const titlesMap = isEn ? TAB_TITLES_EN : TAB_TITLES_AR;
+
+  const renderContent = () => {
+    if (subView === 'checkout') return <CheckoutScreen />;
+    if (subView === 'payment') return <PaymentScreen />;
+    if (subView === 'orderConfirm') return <OrderConfirmationView />;
+    if (subView === 'receipts') return <ReceiptsScreen />;
+    if (subView === 'statement') return <AccountStatementView />;
+    if (subView === 'orderDetail') return <OrderDetailView />;
+    if (subView === 'profile') return <ProfileScreen />;
+    if (subView === 'admin') return <AdminShell simulatorPhoneMode={isPhoneFrame} />;
+
+    return (
+      <div className={`flex min-h-screen flex-col ${T.bgPage}`}>
+        <header className={`sticky top-0 z-30 shadow-sm ${T.header}`}>
+          <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3">
+            <div className="flex items-center gap-2.5">
+              <BrandLogo className="h-8 w-8" roundedClass="rounded-lg" />
+              <span className="text-base font-extrabold">{titlesMap[activeTab]}</span>
             </div>
-          </button>
 
-          {/* Zone 2: Primary Desktop Navigation */}
-          <nav className="hidden md:flex items-center gap-1">
-            {navItems.map((item) => {
+            <div className="flex items-center gap-1">
+              {isStaff && (
+                <button
+                  type="button"
+                  onClick={() => openSubView('admin')}
+                  title={isEn ? 'Admin Panel' : 'لوحة الإدارة'}
+                  className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold hover:bg-white/25"
+                >
+                  <Shield className="h-4 w-4" />
+                  <span>{isEn ? 'Admin' : 'الإدارة'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={toggleTheme}
+                title={theme === 'dark' ? 'التبديل للثيم الأبيض' : 'التبديل للثيم الأسود'}
+                className="rounded-xl p-2 transition hover:bg-white/15"
+              >
+                {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNotifOpen(true)}
+                title={isEn ? 'Notifications' : 'مركز الإشعارات'}
+                className="relative rounded-xl p-2 transition hover:bg-white/15"
+              >
+                <Bell className="h-5 w-5" />
+                {unreadNotificationsCount > 0 && (
+                  <span className={`absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold ${T.badgeAlert}`}>
+                    {unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('support')}
+                title={isEn ? 'Support' : 'الدعم وخدمة العملاء'}
+                className="relative rounded-xl p-2 transition hover:bg-white/15"
+              >
+                <Headphones className="h-5 w-5" />
+                {unreadSupportForCustomerCount > 0 && (
+                  <span className={`absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold ${T.badgeAlert}`}>
+                    {unreadSupportForCustomerCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCurrencyOpen(true)}
+                title={isEn ? 'Currency' : 'تغيير العملة'}
+                className="rounded-xl p-2 transition hover:bg-white/15"
+              >
+                <ArrowLeftRight className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <OfflineStatusBanner />
+
+        <main className="flex-1 pb-20">
+          {activeTab === 'home' && <HomeTab />}
+          {activeTab === 'catalog' && <CatalogTab simulatorPhoneMode={isPhoneFrame} />}
+          {activeTab === 'store' && <SheinStoreTab simulatorPhoneMode={isPhoneFrame} />}
+          {activeTab === 'cart' && <CartTab />}
+          {activeTab === 'orders' && <OrdersTab />}
+          {activeTab === 'me' && <ProfileScreen embedded />}
+          {activeTab === 'support' && <SupportTab />}
+        </main>
+
+        <nav className={`fixed inset-x-0 bottom-0 z-30 ${T.navBar}`}>
+          <div className="mx-auto flex max-w-4xl">
+            {(
+              [
+                { key: 'home', label: isEn ? 'Home' : 'الرئيسية', icon: Home },
+                { key: 'catalog', label: isEn ? 'Catalog' : 'الكتالوج', icon: LayoutGrid },
+                { key: 'store', label: 'SHEIN', icon: Store },
+                { key: 'cart', label: isEn ? 'Cart' : 'السلة', icon: ShoppingCart, badge: cartCount },
+                { key: 'orders', label: isEn ? 'Orders' : 'طلباتي', icon: ReceiptText },
+                {
+                  key: 'me',
+                  label: isEn ? 'Me' : 'أنا',
+                  icon: User,
+                  badge: unreadSupportForCustomerCount,
+                },
+              ] as Array<{
+                key: MainTabKey;
+                label: string;
+                icon: React.ElementType;
+                badge?: number;
+              }>
+            ).map((item) => {
+              const Icon = item.icon;
               const active = activeTab === item.key;
               return (
                 <button
                   key={item.key}
                   type="button"
                   onClick={() => setActiveTab(item.key)}
-                  className={`px-3.5 py-2 rounded-xl text-sm font-bold transition-colors whitespace-nowrap ${
+                  className={`relative flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-bold whitespace-nowrap transition ${
                     active
-                      ? 'bg-violet-600 text-white'
-                      : 'text-[#5F5870] dark:text-[#A9A1BA] hover:text-[#171321] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5'
+                      ? 'text-t-brand-accent'
+                      : 'text-t-muted hover:text-t-ink'
                   }`}
                 >
-                  {item.label}
+                  <div className="relative">
+                    <Icon className="h-5 w-5" />
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span className={`absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold ${T.badgeAlert}`}>
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                  <span>{item.label}</span>
                 </button>
               );
             })}
-          </nav>
-
-          {/* Zone 3: Compact Actions + Primary Cart CTA */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setCurrencyModalOpen(true)}
-              className="px-2.5 py-2 rounded-xl border border-black/10 dark:border-white/10 text-xs font-bold hover:border-violet-500/50 transition-colors"
-              title="العملة"
-            >
-              {currencyShort}
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="p-2 rounded-xl border border-black/10 dark:border-white/10 hover:border-violet-500/50 transition-colors"
-              aria-label="تبديل الثيم"
-            >
-              {theme === 'dark' ? (
-                <Sun className="w-4 h-4 text-amber-400" />
-              ) : (
-                <Moon className="w-4 h-4 text-violet-700" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setNotifOpen(true)}
-              className="relative p-2 rounded-xl border border-black/10 dark:border-white/10 hover:border-violet-500/50 transition-colors"
-              aria-label="جرس الإشعارات"
-            >
-              <Bell className="w-4 h-4" />
-              {unreadNotificationsCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] font-mono-num font-bold flex items-center justify-center">
-                  {unreadNotificationsCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('cart')}
-              className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
-            >
-              <ShoppingBag className="w-4 h-4" />
-              <span className="hidden sm:inline">{t('cart')}</span>
-              <span className="font-mono-num">({cartCount})</span>
-            </button>
           </div>
-        </div>
-      </header>
+        </nav>
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-24 md:pb-12">
-        {activeTab === 'home' && <HomeTab />}
-        {activeTab === 'catalog' && <CatalogTab />}
-        {activeTab === 'shein' && <SheinStoreTab />}
-        {activeTab === 'cart' && <CartTab />}
-        {activeTab === 'orders' && <OrdersTab />}
-        {activeTab === 'me' && <ProfileScreen />}
-      </main>
+        <CurrencyModal open={currencyOpen} onClose={() => setCurrencyOpen(false)} />
 
-      {/* Mobile Bottom Navigation Bar */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 h-16 border-t border-black/10 dark:border-white/10 bg-white/95 dark:bg-[#151122]/95 backdrop-blur-md grid grid-cols-6">
-        {[
-          ...navItems.slice(0, 3),
-          {
-            key: 'cart' as TabKey,
-            label: `${t('cart')}${cartCount > 0 ? ` (${cartCount})` : ''}`,
-            icon: <ShoppingBag className="w-4 h-4" />,
-          },
-          ...navItems.slice(3),
-        ].map((item) => {
-          const active = activeTab === item.key;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => setActiveTab(item.key)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold ${
-                active
-                  ? 'text-violet-700 dark:text-violet-300'
-                  : 'text-[#5F5870] dark:text-[#A9A1BA]'
-              }`}
-            >
-              {item.icon}
-              <span className="truncate max-w-[56px]">{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Notification Center Drawer (Point 6) */}
-      {notifOpen && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-sm"
-          onClick={() => setNotifOpen(false)}
-        >
+        {/* Unified Notifications Center Modal */}
+        {notifOpen && (
           <div
-            className="w-full max-w-md h-full bg-white dark:bg-[#151122] border-r border-black/10 dark:border-white/10 p-5 flex flex-col justify-between shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 sm:items-center sm:p-4 dark:bg-black/70"
+            onClick={() => setNotifOpen(false)}
           >
-            <div className="space-y-4 overflow-y-auto">
-              <div className="flex items-center justify-between border-b border-black/10 dark:border-white/10 pb-3">
-                <div className="flex items-center gap-2 font-extrabold text-base">
-                  <Bell className="w-5 h-5 text-violet-600 dark:text-violet-400" />
-                  <span>مركز الإشعارات</span>
-                </div>
+            <div
+              className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl space-y-3 sm:rounded-2xl dark:border dark:border-[#2D2354] dark:bg-[#130F24]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                  مركز الإشعارات والتنبيهات
+                </h3>
                 <div className="flex items-center gap-2">
                   {unreadNotificationsCount > 0 && (
                     <button
                       type="button"
                       onClick={markAllNotificationsRead}
-                      className="text-xs font-bold text-violet-700 dark:text-violet-300 flex items-center gap-1"
+                      className="text-xs font-bold text-[#7C3AED] hover:underline dark:text-[#A78BFA]"
                     >
-                      <CheckCheck className="w-3.5 h-3.5" />
-                      <span>قراءة الكل</span>
+                      تحديد الكل كمقروء
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => setNotifOpen(false)}
-                    className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                    className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 dark:text-[#A79CC8] dark:hover:bg-[#221A40]"
                   >
-                    <X className="w-5 h-5" />
+                    <X className="h-5 w-5" />
                   </button>
                 </div>
               </div>
 
-              {notifications.length === 0 ? (
-                <div className="py-20 text-center text-sm text-[#5F5870] dark:text-[#A9A1BA]">
-                  لا توجد إشعارات جديدة حالياً.
-                </div>
+              {/* Filter Tabs by Notification Category */}
+              <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
+                {(
+                  [
+                    { key: 'all', label: 'الكل' },
+                    ...(isMarketer
+                      ? [{ key: 'marketer_discount' as const, label: 'تنبيهات المسوّق' }]
+                      : []),
+                    { key: 'price_drop', label: 'العروض والأسعار' },
+                    { key: 'shipping', label: 'الشحن' },
+                    { key: 'receipt', label: 'الإيصالات' },
+                    { key: 'replacement', label: 'البدائل' },
+                    { key: 'alert', label: 'التنبيهات' },
+                    { key: 'order', label: 'الطلبات' },
+                  ] as const
+                ).map((ft) => (
+                  <button
+                    key={ft.key}
+                    type="button"
+                    onClick={() => setNotifFilter(ft.key)}
+                    className={`shrink-0 rounded-xl border px-3 py-1 text-[11px] font-bold whitespace-nowrap transition ${
+                      notifFilter === ft.key ? T.pillActive : T.pillIdle
+                    }`}
+                  >
+                    {ft.label}
+                  </button>
+                ))}
+              </div>
+
+              {filteredNotifications.length === 0 ? (
+                <p className="py-8 text-center text-xs text-[#6B7671] dark:text-[#A79CC8]">
+                  لا توجد إشعارات في هذا التصنيف حتى الآن.
+                </p>
               ) : (
                 <div className="space-y-2.5">
-                  {notifications.map((n) => (
-                    <button
-                      key={n.id}
-                      type="button"
-                      onClick={async () => {
-                        await markNotificationRead(n.id);
-                        if (n.orderId) {
-                          setSelectedOrderId(n.orderId);
-                          setActiveTab('orders');
-                        }
-                        setNotifOpen(false);
-                      }}
-                      className={`w-full text-start p-3.5 rounded-2xl border transition-colors ${
-                        n.read
-                          ? 'border-black/10 dark:border-white/10 opacity-75'
-                          : 'border-violet-600/40 bg-violet-600/8'
-                      }`}
-                    >
-                      <div className="font-bold text-xs">{n.title}</div>
-                      <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA] mt-1">
-                        {n.body}
+                  {filteredNotifications.map((n) => {
+                    const notifType: CustomerNotificationType = n.type || 'receipt';
+                    const matchedOrder = orders.find((o) => o.id === n.orderId);
+                    const matchedReceipt = matchedOrder?.receipts.find(
+                      (r) => r.receiptNo === n.receiptNo,
+                    );
+                    return (
+                      <div
+                        key={n.id}
+                        className={`w-full rounded-2xl border p-3 text-right transition ${
+                          n.read
+                            ? 'border-gray-200 bg-white dark:border-[#2D2354] dark:bg-[#1B1536]'
+                            : 'border-[#7C3AED] bg-[#FAF7FF] dark:border-[#6D47FF] dark:bg-[#221947]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            markNotificationRead(n.id);
+                            setNotifOpen(false);
+                            if (notifType === 'marketer_discount') {
+                              openMarketerCatalogWithFocus(n.orderNo);
+                            } else if (notifType === 'price_drop' && n.orderNo) {
+                              openCatalogProduct(n.orderNo);
+                            } else if (n.orderNo === 'CART-24H') {
+                              setActiveTab('cart');
+                            } else if (n.orderId) {
+                              openOrderDetail(n.orderId);
+                            }
+                          }}
+                          className="w-full text-right"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="shrink-0 rounded-md bg-t-surface-muted px-1.5 py-0.5 text-[10px] font-extrabold text-t-brand-ink">
+                                {NOTIF_TYPE_LABELS[notifType]}
+                              </span>
+                              <span className="truncate text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                                {n.titleAr}
+                              </span>
+                            </div>
+                            <span className="shrink-0 text-[10px] text-[#6B7671] dark:text-[#A79CC8]">
+                              {formatDateAr(n.createdAt)}
+                            </span>
+                          </div>
+                          <div
+                            className={`mt-1 text-xs font-bold ${
+                              notifType === 'receipt' && n.remainingAfterLocal === 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : notifType === 'shipping'
+                                ? 'text-t-brand-accent'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {n.messageAr}
+                          </div>
+                          {n.note && (
+                            <div className="mt-1 text-[11px] text-[#6B7671] dark:text-[#A79CC8]">
+                              ملاحظة: {n.note}
+                            </div>
+                          )}
+                          {n.proofUrl && (
+                            <img
+                              src={n.proofUrl}
+                              alt={n.receiptNo || n.titleAr}
+                              className="mt-2 h-24 w-full rounded-lg object-cover border border-gray-100 dark:border-[#2D2354]"
+                            />
+                          )}
+                        </button>
+                        {matchedOrder && matchedReceipt && (
+                          <div className="mt-2 flex items-center justify-between border-t border-gray-100 pt-2 dark:border-[#2D2354]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                markNotificationRead(n.id);
+                                setNotifOpen(false);
+                                openOrderDetail(n.orderId);
+                              }}
+                              className="text-[11px] font-bold text-[#7C3AED] hover:underline dark:text-[#A78BFA]"
+                            >
+                              عرض تفاصيل الطلب
+                            </button>
+                            <ReceiptPdfActions
+                              order={matchedOrder}
+                              receipt={matchedReceipt}
+                              compact
+                            />
+                          </div>
+                        )}
                       </div>
-                      <div className="text-[10px] font-mono-num text-[#5F5870] dark:text-[#A9A1BA] mt-1.5">
-                        {new Date(n.createdAt).toLocaleString('ar-YE')}
-                      </div>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
           </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <Base44SimulatorShell isPhoneFrame={isPhoneFrame} onSetPhoneFrame={handleSetPhoneFrame}>
+      {mapsQuotaExceeded && (
+        <div
+          dir="ltr"
+          className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm"
+        >
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
         </div>
       )}
-
-      {/* Toast Feed */}
-      <div className="fixed bottom-20 md:bottom-6 left-4 right-4 md:left-6 md:right-auto z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
-        {toasts.map((toast) => (
+      {subView !== null && (
+        <div className="sticky top-0 z-40">
+          <OfflineStatusBanner />
+        </div>
+      )}
+      {renderContent()}
+      <InteractiveGuideBanner />
+      <WelcomeOnboarding open={onboardingOpen} onComplete={closeOnboarding} />
+      {toast && (
+        <div className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 px-4">
           <div
-            key={toast.id}
-            className={`px-4 py-3 rounded-xl shadow-lg text-xs font-bold text-white pointer-events-auto ${
+            className={`rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-lg ${
               toast.tone === 'error'
-                ? 'bg-rose-600'
+                ? T.dangerBg
                 : toast.tone === 'success'
-                ? 'bg-emerald-600'
-                : 'bg-[#171321] dark:bg-violet-600'
+                ? T.successBg
+                : 'bg-[#1B1F1D] dark:bg-t-surface-muted dark:border dark:border-t-border'
             }`}
           >
             {toast.text}
           </div>
-        ))}
-      </div>
-
-      <CurrencyModal />
-    </div>
+        </div>
+      )}
+    </Base44SimulatorShell>
   );
 };
 
-export function App() {
+export default function App() {
   return (
     <SelooProvider>
-      <ShellContent />
+      <AppShell />
     </SelooProvider>
   );
 }
-
-export default App;

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../../core/controllers/checkout_controller.dart';
+import '../../../core/services/connectivity_service.dart';
 import '../../../core/models/currency.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -124,7 +125,7 @@ class CheckoutScreen extends GetView<CheckoutController> {
                 Expanded(
                   flex: 2,
                   child: ElevatedButton(
-                    onPressed: controller.busy.value
+                    onPressed: (controller.busy.value || !ConnectivityService.online)
                         ? null
                         : controller.continueToPayment,
                     style: ElevatedButton.styleFrom(
@@ -775,7 +776,7 @@ class CheckoutScreen extends GetView<CheckoutController> {
                     ),
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
-                      onPressed: controller.busy.value
+                      onPressed: (controller.busy.value || !ConnectivityService.online)
                           ? null
                           : controller.confirmDeferredWithoutDeposit,
                       icon: const Icon(Icons.chat_outlined, size: 17),

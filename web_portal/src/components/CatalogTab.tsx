@@ -3,642 +3,721 @@ import {
   AlertTriangle,
   Bell,
   BellRing,
+  Check,
   Copy,
-  ExternalLink,
+  Link2,
+  Megaphone,
   MessageCircle,
+  Plus,
   Search,
+  Share2,
   ShoppingBag,
+  Sparkles,
   Tag,
+  Trash2,
   X,
 } from 'lucide-react';
-import { useSeloo } from '../context/SelooContext';
-import { BRAND_IMAGES, CATALOG_CATEGORIES } from '../data/seedData';
 import {
-  classifyBrandAndCategory,
-  colorToHex,
-  computeCurrencyMatrix,
-  convertSarToCurrency,
-  detectNonRefundable,
+  CURRENCY_META,
   formatMoney,
-  sanitizeImageUrl,
-} from '../services/pricingService';
-import { CatalogItem } from '../types/seloo';
+  resolveColorSwatch,
+  sheinProxyImageUrl,
+} from '../config/selooConfig';
+import { T } from '../config/themeTokens';
+import { useSeloo } from '../context/SelooContext';
+import { classifyImportedProduct, rateForCurrency } from '../services/pricingService';
+import type { CatalogProduct } from '../types/seloo';
+import { BrandHeader } from './BrandHeader';
 
-type BrandFilter = 'الكل' | 'SHEIN' | 'يمن سيلو الخاص' | 'المتابَعة';
-
-export const CatalogTab: React.FC = () => {
+export const CatalogTab: React.FC<{ simulatorPhoneMode?: boolean }> = ({
+  simulatorPhoneMode = false,
+}) => {
   const {
+    isMarketer,
     catalog,
-    catalogLoading,
     currency,
     settings,
     addToCart,
-    setActiveTab,
-    followedProductIds,
+    deleteCatalogProduct,
+    followedProducts,
+    isFollowingProduct,
     toggleFollowProduct,
-    deepLinkedProductId,
-    clearDeepLinkedProduct,
-    notifyToast,
+    deepLinkProductId,
+    clearDeepLinkProductId,
+    setActiveTab,
+    openSubView,
+    triggerActionGuide,
+    showToast,
   } = useSeloo();
 
-  const [search, setSearch] = useState('');
-  const [selectedBrand, setSelectedBrand] = useState<BrandFilter>('الكل');
-  const [selectedCat, setSelectedCat] = useState('الكل');
-  const [activeProduct, setActiveProduct] = useState<CatalogItem | null>(null);
-  const [chosenColor, setChosenColor] = useState('');
-  const [chosenSize, setChosenSize] = useState('');
-  const [qty, setQty] = useState(1);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState<string>('الكل');
+  const [activeBrand, setActiveBrand] = useState<string>('كل العلامات');
+  const [followingOnly, setFollowingOnly] = useState(false);
+  const [copiedPromoId, setCopiedPromoId] = useState<string | null>(null);
+  const [copiedShareId, setCopiedShareId] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
-  const openProduct = (item: CatalogItem) => {
-    setActiveProduct(item);
-    setChosenColor(item.colors[0] || 'أساسي');
-    setChosenSize(item.sizes[0] || 'One Size');
-    setQty(1);
+  // Variant picker modal
+  const [selectedProduct, setSelectedProduct] = useState<CatalogProduct | null>(null);
+  const [pickedColor, setPickedColor] = useState('');
+  const [pickedSize, setPickedSize] = useState('');
+  const [pickedQty, setPickedQty] = useState(1);
+
+  const resolveProductClassification = (p: CatalogProduct) => {
+    const inferred = classifyImportedProduct(p.titleAr, p.productUrl, p.categoryAr);
+    return {
+      brandName: p.brandName || inferred.brandName,
+      categoryAr: p.categoryAr || inferred.categoryAr,
+    };
   };
 
-  // Auto-open product if ?product=<id> deep link is present
+  const categories = useMemo(() => {
+    const set = new Set<string>(['الكل']);
+    catalog
+      .filter((p) => p.active)
+      .forEach((p) => set.add(resolveProductClassification(p).categoryAr));
+    return Array.from(set);
+  }, [catalog]);
+
+  const brands = useMemo(() => {
+    const set = new Set<string>(['كل العلامات', 'SHEIN']);
+    catalog
+      .filter((p) => p.active)
+      .forEach((p) => set.add(resolveProductClassification(p).brandName));
+    return Array.from(set);
+  }, [catalog]);
+
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return catalog.filter((p) => {
+      if (!p.active) return false;
+      const cls = resolveProductClassification(p);
+      if (followingOnly && !followedProducts.some((f) => f.goodsId === p.goodsId)) return false;
+      if (activeCategory !== 'الكل' && cls.categoryAr !== activeCategory) return false;
+      if (activeBrand !== 'كل العلامات' && cls.brandName !== activeBrand) return false;
+      if (!q) return true;
+      return (
+        p.titleAr.toLowerCase().includes(q) ||
+        p.goodsId.includes(q) ||
+        cls.categoryAr.toLowerCase().includes(q) ||
+        cls.brandName.toLowerCase().includes(q)
+      );
+    });
+  }, [catalog, searchQuery, activeCategory, activeBrand, followingOnly, followedProducts]);
+
+  const rate = rateForCurrency(currency, settings);
+
+  const openProductPicker = (p: CatalogProduct) => {
+    setSelectedProduct(p);
+    setPickedColor(p.colors[0] || '');
+    setPickedSize(p.sizes[0] || '');
+    setPickedQty(1);
+  };
+
   useEffect(() => {
-    if (!deepLinkedProductId || catalog.length === 0) return;
-    const match = catalog.find(
-      (c) => c.goodsId === deepLinkedProductId || c.id === deepLinkedProductId
-    );
+    if (!deepLinkProductId) return;
+    const match = catalog.find((p) => p.goodsId === deepLinkProductId && p.active);
     if (match) {
-      openProduct(match);
+      openProductPicker(match);
     }
-  }, [deepLinkedProductId, catalog]);
+    clearDeepLinkProductId();
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('product')) {
+        params.delete('product');
+        const nextSearch = params.toString();
+        window.history.replaceState(
+          {},
+          '',
+          `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`,
+        );
+      }
+    }
+  }, [catalog, clearDeepLinkProductId, deepLinkProductId]);
 
-  const closeProductModal = () => {
-    setActiveProduct(null);
-    if (deepLinkedProductId) {
-      clearDeepLinkedProduct();
+  const getProductShareUrl = (p: CatalogProduct) => {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return `${window.location.origin}/?product=${encodeURIComponent(p.goodsId)}`;
     }
+    return p.productUrl;
   };
 
-  const getItemBrand = (item: CatalogItem): 'SHEIN' | 'يمن سيلو الخاص' => {
-    if (item.brand === 'SHEIN' || item.brand === 'يمن سيلو الخاص') {
-      return item.brand;
-    }
-    return classifyBrandAndCategory(item.title, item.sourceUrl, item.category).brand;
+  const handleCopyProductShareLink = (p: CatalogProduct) => {
+    const url = getProductShareUrl(p);
+    navigator.clipboard?.writeText(url);
+    setCopiedShareId(p.goodsId);
+    showToast('تم نسخ رابط المنتج لمشاركته مع أصدقائك ✓', 'success');
+    setTimeout(() => setCopiedShareId(null), 1800);
   };
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return catalog.filter((item) => {
-      const brand = getItemBrand(item);
-      const isFollowed =
-        followedProductIds.includes(item.goodsId) || followedProductIds.includes(item.id);
-      const brandOk =
-        selectedBrand === 'الكل' ||
-        (selectedBrand === 'المتابَعة' ? isFollowed : brand === selectedBrand);
-      const catOk = selectedCat === 'الكل' || item.category === selectedCat;
-      const qOk =
-        !q ||
-        item.title.toLowerCase().includes(q) ||
-        item.goodsId.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q) ||
-        brand.toLowerCase().includes(q);
-      return brandOk && catOk && qOk;
-    });
-  }, [catalog, search, selectedBrand, selectedCat, followedProductIds]);
+  const getProductWhatsAppShareHref = (p: CatalogProduct, activeSar?: number) => {
+    const priceSar = activeSar ?? p.priceSar;
+    const localVal = formatMoney(priceSar * rate, currency);
+    const shareUrl = getProductShareUrl(p);
+    const lines = [
+      `✨ شاهد هذا المنتج الرائع في متجر يمن سيلو:`,
+      `*${p.titleAr}*`,
+      p.discountPercent && p.discountPercent > 0 ? `🔥 خصم ${p.discountPercent}%` : '',
+      `💰 السعر: ${localVal}${currency !== 'sar' ? ` (${priceSar.toFixed(2)} ر.س)` : ''}`,
+      p.colors.length > 0 ? `🎨 الألوان: ${p.colors.join('، ')}` : '',
+      p.sizes.length > 0 ? `📏 المقاسات: ${p.sizes.join('، ')}` : '',
+      `🔗 رابط المنتج: ${shareUrl}`,
+    ].filter(Boolean);
+    return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+  };
 
-  const activeUnitSar = useMemo(() => {
-    if (!activeProduct) return 0;
-    const baseForSize =
-      activeProduct.sizePrices && chosenSize && typeof activeProduct.sizePrices[chosenSize] === 'number'
-        ? activeProduct.sizePrices[chosenSize]
-        : activeProduct.basePriceSar;
-    return baseForSize + activeProduct.marginSar;
-  }, [activeProduct, chosenSize]);
-
-  const confirmAdd = () => {
-    if (!activeProduct) return;
-    const nr = detectNonRefundable(
-      activeProduct.title,
-      activeProduct.category,
-      activeProduct.nonRefundableReason
-    );
-    const sizePricesWithMargin: Record<string, number> | undefined = activeProduct.sizePrices
-      ? Object.fromEntries(
-          Object.entries(activeProduct.sizePrices).map(([sz, p]) => [
-            sz,
-            Number(p) + activeProduct.marginSar,
-          ])
-        )
-      : undefined;
-
+  const handleConfirmProductPicker = () => {
+    if (!selectedProduct) return;
+    const activeVariantSar =
+      (pickedSize && selectedProduct.variantPrices?.[pickedSize]) ||
+      selectedProduct.priceSar;
     addToCart({
-      goodsId: activeProduct.goodsId,
-      title: activeProduct.title,
-      imageUrl: sanitizeImageUrl(activeProduct.imageUrl, BRAND_IMAGES.kaftan),
-      color: chosenColor || 'أساسي',
-      size: chosenSize || 'One Size',
-      availableColors: activeProduct.colors,
-      availableSizes: activeProduct.sizes,
-      sizePrices: sizePricesWithMargin,
-      qty,
-      unitPriceSar: activeUnitSar,
-      productUrl: activeProduct.sourceUrl,
-      source: 'catalog',
-      nonRefundable: activeProduct.nonRefundable || nr.nonRefundable,
-      nonRefundableReason: activeProduct.nonRefundableReason || nr.reason,
+      goodsId: selectedProduct.goodsId,
+      title: selectedProduct.titleAr,
+      imageUrl: selectedProduct.imageUrl,
+      sourceUrl: selectedProduct.productUrl,
+      sourcePrice: activeVariantSar,
+      quantity: pickedQty,
+      color: pickedColor,
+      size: pickedSize,
+      nonRefundable: selectedProduct.nonRefundable,
+      variantPrices: selectedProduct.variantPrices,
     });
-    closeProductModal();
+    setSelectedProduct(null);
+    triggerActionGuide('add_to_cart');
   };
 
-  const getProductShareUrl = (item: CatalogItem) => {
-    const origin =
-      typeof window !== 'undefined' ? window.location.origin : 'https://yemenseloo.com';
-    return `${origin}/?product=${encodeURIComponent(item.goodsId)}`;
-  };
-
-  const handleCopyProductLink = async (item: CatalogItem) => {
-    const url = getProductShareUrl(item);
-    try {
-      await navigator.clipboard.writeText(url);
-      notifyToast('تم نسخ رابط المنتج المباشر للمشاركة', 'success');
-    } catch {
-      notifyToast(url, 'info');
-    }
-  };
-
-  const handleShareWhatsApp = (item: CatalogItem, sarPrice: number) => {
-    const shareUrl = getProductShareUrl(item);
-    const local = formatMoney(convertSarToCurrency(sarPrice, currency, settings), currency);
-    const msg = [
-      `🛍️ *${item.title}*`,
-      item.promoHeadline ? `✨ ${item.promoHeadline}` : '',
-      `السعر: *${local}* (${sarPrice.toFixed(2)} ر.س)`,
-      `شاهد التفاصيل واطلب مباشرة من يمن سيلو:`,
-      shareUrl,
+  const handleCopyProductPromo = (p: CatalogProduct) => {
+    const prodLocal = p.priceSar * rate;
+    const text = [
+      `*${p.titleAr}*`,
+      p.badgeAr ? `الوسم: ${p.badgeAr}` : '',
+      `السعر: ${formatMoney(prodLocal, currency)}${
+        currency !== 'sar' ? ` (${p.priceSar.toFixed(2)} ر.س)` : ''
+      }`,
+      p.nonRefundable ? 'تنبيه: هذه القطعة غير قابلة للاسترداد أو الاسترجاع.' : '',
+      `الألوان: ${p.colors.join('، ')}`,
+      `المقاسات: ${p.sizes.join('، ')}`,
+      `${p.productUrl}`,
+      'اطلب الآن عبر تطبيق يمن سيلو!',
     ]
       .filter(Boolean)
       .join('\n');
-    const a = document.createElement('a');
-    a.href = `https://wa.me/?text=${encodeURIComponent(msg)}`;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.click();
+    navigator.clipboard?.writeText(text);
+    setCopiedPromoId(p.goodsId);
+    showToast('تم نسخ إعلان المنتج للواتساب ✓', 'success');
+    setTimeout(() => setCopiedPromoId(null), 1800);
   };
 
   return (
-    <div className="space-y-7 pb-16">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-black/10 dark:border-white/10 pb-6">
-        <div>
-          <div className="text-xs font-semibold uppercase tracking-wider text-violet-700 dark:text-violet-300">
-            SEPARATED CATALOG · كتالوج يمن سيلو المستقل
+    <div className={`mx-auto max-w-4xl px-4 py-5 space-y-4 ${T.bgPage}`}>
+      <BrandHeader
+        title="كتالوج يمن سيلو"
+        subtitle={`قطع مختارة ومسعّرة بعملتك (${CURRENCY_META[currency].labelAr})`}
+        badgeText={`${filteredProducts.length} منتج`}
+      />
+
+      {/* Separated Bridge to External SHEIN Import & Marketer Publishing */}
+      <div className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl p-3.5 ${T.surface}`}>
+        <div className="min-w-0 flex-1">
+          <div className="text-xs font-extrabold text-t-ink">
+            تريد استيراد رابط منتج من تطبيق SHEIN مباشرة؟
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold mt-1">كتالوج يمن سيلو</h1>
-          <p className="text-sm text-[#5F5870] dark:text-[#A9A1BA] mt-1">
-            مصنّف تلقائياً حسب العلامة التجارية والنوع، مع متابعة الأسعار ومشاركة الروابط المباشرة.
+          <p className={`mt-0.5 text-[11px] ${T.muted}`}>
+            استخدم قسم «متجر SHEIN» للصق الروابط الخارجية أو النشر السريع من استوديو المسوّق.
           </p>
         </div>
-
-        <div className="flex items-center gap-2.5 w-full md:w-auto">
-          <div className="relative flex-1 md:w-72">
-            <Search className="w-4 h-4 text-[#5F5870] dark:text-[#A9A1BA] absolute top-1/2 -translate-y-1/2 right-3.5" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="ابحث بالاسم أو رقم القطعة..."
-              className="w-full pr-10 pl-4 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-sm focus:outline-none focus:ring-2 focus:ring-violet-500"
-            />
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setActiveTab('shein')}
-            className="px-4 py-2.5 rounded-xl border border-violet-600/30 text-violet-700 dark:text-violet-300 text-xs font-bold hover:bg-violet-600/10 transition-colors shrink-0"
+            onClick={() => setActiveTab('store')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold whitespace-nowrap ${T.brandBtn}`}
           >
-            استيراد SHEIN
+            <Link2 className="h-3.5 w-3.5" />
+            <span>استيراد رابط SHEIN</span>
           </button>
+          {isMarketer && (
+            <button
+              type="button"
+              onClick={() => openSubView('admin')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold whitespace-nowrap ${T.brandOutlineBtn}`}
+            >
+              <Megaphone className="h-3.5 w-3.5" />
+              <span>إدارة الكتالوج</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Auto Brand Filter + Followed Products Filter */}
+      {/* Search & Category Filters */}
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold text-[#5F5870] dark:text-[#A9A1BA] ml-1 flex items-center gap-1">
-            <Tag className="w-3.5 h-3.5" />
-            <span>العلامة:</span>
-          </span>
-          {(['الكل', 'SHEIN', 'يمن سيلو الخاص', 'المتابَعة'] as BrandFilter[]).map((br) => {
-            const active = selectedBrand === br;
-            return (
-              <button
-                key={br}
-                type="button"
-                onClick={() => setSelectedBrand(br)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
-                  active
-                    ? 'bg-[#171321] dark:bg-amber-500 dark:text-[#171321] text-white border-transparent'
-                    : 'bg-white dark:bg-[#151122] border-black/10 dark:border-white/10 hover:border-violet-500/50'
-                }`}
-              >
-                {br === 'المتابَعة' ? `المتابَعة (${followedProductIds.length})` : br}
-              </button>
-            );
-          })}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-5 w-5 text-t-brand-accent" />
+            <h2 className="text-base font-extrabold text-t-ink">
+              المنتجات المعتمدة في الكتالوج ({filteredProducts.length})
+            </h2>
+          </div>
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-t-muted" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ابحث بالاسم أو رقم القطعة..."
+              className={`w-full rounded-xl py-2 pr-9 pl-3 text-sm ${T.input}`}
+            />
+          </div>
         </div>
 
-        {/* Category segmented filter */}
-        <div className="flex flex-wrap gap-2">
-          {CATALOG_CATEGORIES.map((cat) => {
-            const active = selectedCat === cat;
-            return (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setSelectedCat(cat)}
-                className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors border ${
-                  active
-                    ? 'bg-violet-600 text-white border-violet-600'
-                    : 'bg-white dark:bg-[#151122] border-black/10 dark:border-white/10 hover:border-violet-500/50'
-                }`}
-              >
-                {cat}
-              </button>
-            );
-          })}
+        {/* أزرار التصنيف التلقائي حسب النوع + العلامة التجارية */}
+        <div className="space-y-2">
+          <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => setFollowingOnly((v) => !v)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                followingOnly
+                  ? 'border-amber-500 bg-amber-500 text-white shadow-xs'
+                  : T.pillIdle
+              }`}
+            >
+              <BellRing className="h-3.5 w-3.5" />
+              <span>المتابَعة ({followedProducts.length})</span>
+            </button>
+            {categories.map((cat) => {
+              const active = activeCategory === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setActiveCategory(cat)}
+                  className={`shrink-0 rounded-xl border px-3.5 py-1.5 text-xs font-bold whitespace-nowrap transition ${
+                    active ? T.pillActive : T.pillIdle
+                  }`}
+                >
+                  {cat}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1">
+            <span className={`shrink-0 text-[11px] font-extrabold ${T.muted}`}>
+              العلامة التجارية:
+            </span>
+            {brands.map((brand) => {
+              const active = activeBrand === brand;
+              return (
+                <button
+                  key={brand}
+                  type="button"
+                  onClick={() => setActiveBrand(brand)}
+                  className={`shrink-0 rounded-lg border px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap transition ${
+                    active
+                      ? 'border-[#1B1F1D] bg-[#1B1F1D] text-white dark:border-white dark:bg-white dark:text-[#130F24]'
+                      : T.pillIdle
+                  }`}
+                >
+                  {brand}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {catalogLoading ? (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {[1, 2, 3].map((i) => (
-            <div
-              key={i}
-              className="h-96 rounded-2xl border border-black/10 dark:border-white/10 bg-black/5 dark:bg-white/5 animate-pulse"
-            />
-          ))}
-        </div>
-      ) : filtered.length === 0 ? (
-        <div className="p-12 text-center rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-3">
-          <p className="font-bold text-lg">لا توجد منتجات مطابقة لبحثك</p>
-          <p className="text-sm text-[#5F5870] dark:text-[#A9A1BA]">
-            يمكنك لصق أي رابط قطعة أو سلة من SHEIN في تبويب الاستيراد لإضافته فوراً.
+      {/* Products Grid */}
+      {filteredProducts.length === 0 ? (
+        <div className={`rounded-2xl p-10 text-center ${T.cardBrand}`}>
+          <ShoppingBag className="mx-auto h-12 w-12 text-t-brand-accent/40" />
+          <p className="mt-3 text-sm font-bold text-t-ink">لا توجد منتجات مطابقة</p>
+          <p className={`mt-1 text-xs ${T.muted}`}>
+            جرّب تصنيفاً آخر أو انتقل لقسم SHEIN لاستيراد أي رابط مباشرة
           </p>
         </div>
       ) : (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filtered.map((item) => {
-            const sar = item.basePriceSar + item.marginSar;
-            const localPrice = convertSarToCurrency(sar, currency, settings);
-            const matrix = computeCurrencyMatrix(sar, settings);
-            const brand = getItemBrand(item);
-            const isFollowed =
-              followedProductIds.includes(item.goodsId) || followedProductIds.includes(item.id);
-            const nr =
-              item.nonRefundable ||
-              detectNonRefundable(item.title, item.category).nonRefundable;
-            const safeImg = sanitizeImageUrl(item.imageUrl, BRAND_IMAGES.kaftan);
-
+        <div
+          className={
+            simulatorPhoneMode
+              ? 'grid grid-cols-2 gap-2.5'
+              : 'grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4'
+          }
+        >
+          {filteredProducts.map((product) => {
+            const localPrice = product.priceSar * rate;
             return (
-              <article
-                key={item.id}
-                className="rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] overflow-hidden flex flex-col hover:-translate-y-0.5 hover:shadow-lg transition-all"
+              <div
+                key={product.goodsId}
+                className={`group flex flex-col overflow-hidden rounded-2xl shadow-xs transition hover:shadow-md ${T.cardBrand}`}
               >
-                <div
-                  className="aspect-[4/3] bg-[#F3EFE9] dark:bg-[#1E1830] overflow-hidden relative cursor-pointer"
-                  onClick={() => openProduct(item)}
-                >
-                  <img
-                    src={safeImg}
-                    alt={item.title}
-                    onError={(e) => {
-                      e.currentTarget.src = BRAND_IMAGES.kaftan;
-                    }}
-                    className="w-full h-full object-cover"
-                  />
-                  {item.badge && (
-                    <span className="absolute top-3 right-3 px-2.5 py-1 rounded-md text-[11px] font-bold bg-black/75 text-white">
-                      {item.badge === 'best'
-                        ? 'الأكثر مبيعاً'
-                        : item.badge === 'new'
-                        ? 'جديد'
-                        : item.discountPercent
-                        ? `خصم ${item.discountPercent}%`
-                        : 'عرض'}
+                <div className="relative aspect-square w-full overflow-hidden bg-t-surface">
+                  {product.imageUrl && !failedImages[product.goodsId] ? (
+                    <img
+                      src={sheinProxyImageUrl(product.imageUrl)}
+                      alt={product.titleAr}
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedImages((prev) => ({ ...prev, [product.goodsId]: true }))
+                      }
+                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-t-surface-muted text-t-brand-accent">
+                      <ShoppingBag className="h-8 w-8 opacity-80" />
+                      <span className="text-[10px] font-extrabold opacity-75">
+                        #{product.goodsId}
+                      </span>
+                    </div>
+                  )}
+                  <span className="absolute right-2 top-2 rounded-lg bg-white/90 px-2 py-0.5 text-[10px] font-bold text-t-brand-ink backdrop-blur-xs dark:bg-[#130F24]/90 dark:text-[#C4B5FD]">
+                    {product.categoryAr}
+                  </span>
+                  {product.discountPercent && product.discountPercent > 0 ? (
+                    <span className="absolute left-2 top-2 rounded-lg bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white shadow-xs">
+                      خصم {product.discountPercent}%
+                    </span>
+                  ) : product.badgeAr ? (
+                    <span className="absolute left-2 top-2 rounded-lg bg-t-brand px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                      {product.badgeAr}
+                    </span>
+                  ) : null}
+                  {product.nonRefundable && (
+                    <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg bg-amber-600/95 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-xs">
+                      <AlertTriangle className="h-3 w-3" />
+                      غير قابل للاسترداد
                     </span>
                   )}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleFollowProduct(item.goodsId);
-                    }}
-                    className={`absolute top-3 left-3 p-2 rounded-lg backdrop-blur-md transition-colors ${
-                      isFollowed
-                        ? 'bg-violet-600 text-white'
-                        : 'bg-black/55 text-white hover:bg-black/75'
-                    }`}
-                    title={isFollowed ? 'تتم متابعة السعر' : 'متابعة تنبيهات السعر'}
-                  >
-                    {isFollowed ? (
-                      <BellRing className="w-4 h-4" />
-                    ) : (
-                      <Bell className="w-4 h-4" />
-                    )}
-                  </button>
                 </div>
 
-                <div className="p-5 flex-1 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA] flex items-center justify-between gap-2">
-                      <span>
-                        <strong className="text-violet-700 dark:text-violet-300">{brand}</strong> ·{' '}
-                        {item.category}
-                      </span>
-                      <span className="font-mono-num">#{item.goodsId}</span>
+                <div className="flex flex-1 flex-col p-3">
+                  <div className="line-clamp-2 text-xs font-bold leading-snug text-t-ink">
+                    {product.titleAr}
+                  </div>
+                  {product.promoHeadlineAr && (
+                    <div className="mt-1 line-clamp-1 rounded-md bg-purple-50 px-1.5 py-0.5 text-[10px] font-bold text-t-brand-ink dark:bg-purple-950/40 dark:text-[#C4B5FD]">
+                      {product.promoHeadlineAr}
                     </div>
-                    <h3
-                      onClick={() => openProduct(item)}
-                      className="font-semibold text-base leading-snug cursor-pointer hover:text-violet-600 dark:hover:text-violet-400"
-                    >
-                      {item.title}
-                    </h3>
-                    {item.promoHeadline && (
-                      <div className="text-xs font-bold text-amber-700 dark:text-amber-300">
-                        {item.promoHeadline}
-                      </div>
-                    )}
-                    {/* Visual color dots */}
-                    <div className="flex items-center gap-1.5 pt-0.5">
-                      {item.colors.slice(0, 5).map((col) => (
-                        <span
-                          key={col}
-                          title={col}
-                          className="w-4 h-4 rounded-full border border-black/20 dark:border-white/25 inline-block"
-                          style={{ backgroundColor: colorToHex(col) }}
-                        />
-                      ))}
-                      <span className="text-[11px] text-[#5F5870] dark:text-[#A9A1BA] mr-1">
-                        {item.sizes.length > 1 ? `${item.sizes.length} مقاسات` : item.sizes[0]}
+                  )}
+                  <div className={`mt-1 flex items-center justify-between gap-1 text-[10px] ${T.muted}`}>
+                    <span className="inline-flex items-center gap-1">
+                      <Tag className="h-3 w-3" />
+                      #{product.goodsId} · {resolveProductClassification(product).brandName}
+                    </span>
+                    {product.colors.length > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        {product.colors.slice(0, 4).map((c) => {
+                          const sw = resolveColorSwatch(c);
+                          return (
+                            <span
+                              key={c}
+                              title={c}
+                              className="h-2.5 w-2.5 rounded-full border border-black/15"
+                              style={{ backgroundColor: sw }}
+                            />
+                          );
+                        })}
                       </span>
-                    </div>
-                    {nr && (
-                      <div className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span>غير قابل للاسترداد الاختياري</span>
-                      </div>
                     )}
                   </div>
-
-                  <div className="space-y-3 pt-3 border-t border-black/10 dark:border-white/10">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <div>
-                        <span className="font-mono-num font-extrabold text-lg text-violet-700 dark:text-violet-300">
-                          {formatMoney(localPrice, currency)}
-                        </span>
-                        {item.originalPriceSar && item.originalPriceSar > sar && (
-                          <span className="font-mono-num text-xs line-through text-[#5F5870] mr-2">
-                            {item.originalPriceSar.toFixed(0)} SAR
-                          </span>
+                  <div className="mt-auto pt-2.5">
+                    <div className="flex flex-wrap items-baseline gap-1.5">
+                      <div className="text-sm font-black text-t-brand-accent tabular-nums">
+                        {formatMoney(localPrice, currency)}
+                      </div>
+                      {product.originalPriceSar && product.originalPriceSar > product.priceSar && (
+                        <div className="text-[11px] font-bold text-t-muted line-through tabular-nums">
+                          {formatMoney(product.originalPriceSar * rate, currency)}
+                        </div>
+                      )}
+                    </div>
+                    {currency !== 'sar' && (
+                      <div className={`text-[11px] font-medium tabular-nums ${T.muted}`}>
+                        {product.priceSar.toFixed(2)} ر.س
+                      </div>
+                    )}
+                    <div className="mt-2.5 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openProductPicker(product)}
+                        className={`flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl py-2 text-xs font-bold ${T.brandBtn}`}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>أضف للسلة</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleFollowProduct(product)}
+                        title={
+                          isFollowingProduct(product.goodsId)
+                            ? 'تتابع هذا المنتج — اضغط لإلغاء المتابعة'
+                            : 'متابعة السعر والخصومات'
+                        }
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition ${
+                          isFollowingProduct(product.goodsId)
+                            ? 'border-amber-500 bg-amber-50 text-amber-600 dark:border-amber-500/70 dark:bg-amber-950/40 dark:text-amber-300'
+                            : T.brandOutlineBtn
+                        }`}
+                      >
+                        {isFollowingProduct(product.goodsId) ? (
+                          <BellRing className="h-3.5 w-3.5" />
+                        ) : (
+                          <Bell className="h-3.5 w-3.5" />
                         )}
-                      </div>
-                      <span className="font-mono-num text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                        {sar.toFixed(2)} SAR · ${matrix.usd.toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openProduct(item)}
-                        className="flex-1 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-                      >
-                        <ShoppingBag className="w-4 h-4" />
-                        <span>اختر اللون والمقاس</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyProductLink(item)}
-                        className="px-3 py-2.5 rounded-xl border border-black/15 dark:border-white/15 hover:border-violet-500/50 text-xs font-bold"
-                        title="نسخ رابط المنتج"
-                      >
-                        <Copy className="w-4 h-4" />
-                      </button>
+                      {isMarketer && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyProductPromo(product)}
+                            title="نسخ إعلان واتساب"
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${T.brandOutlineBtn}`}
+                          >
+                            {copiedPromoId === product.goodsId ? (
+                              <Check className="h-3.5 w-3.5" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteCatalogProduct(product.goodsId)}
+                            title="حذف من الكتالوج"
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
-              </article>
+              </div>
             );
           })}
         </div>
       )}
 
-      {/* Product Detail / Variant Picker Modal */}
-      {activeProduct && (
+      {/* Product Variant Picker Modal */}
+      {selectedProduct && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
-          onClick={closeProductModal}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4 dark:bg-black/75"
+          onClick={() => setSelectedProduct(null)}
         >
           <div
-            className="w-full max-w-2xl rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] overflow-hidden shadow-2xl max-h-[90vh] overflow-y-auto"
+            className={`w-full max-w-md rounded-t-3xl p-5 shadow-2xl sm:rounded-2xl ${T.card}`}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="grid md:grid-cols-2">
-              <div className="bg-[#F3EFE9] dark:bg-[#1E1830] aspect-square md:aspect-auto">
+            <div className="flex items-start gap-3">
+              {selectedProduct.imageUrl && !failedImages[selectedProduct.goodsId] ? (
                 <img
-                  src={sanitizeImageUrl(activeProduct.imageUrl, BRAND_IMAGES.kaftan)}
-                  alt={activeProduct.title}
-                  onError={(e) => {
-                    e.currentTarget.src = BRAND_IMAGES.kaftan;
-                  }}
-                  className="w-full h-full object-cover"
+                  src={sheinProxyImageUrl(selectedProduct.imageUrl)}
+                  alt={selectedProduct.titleAr}
+                  referrerPolicy="no-referrer"
+                  onError={() =>
+                    setFailedImages((prev) => ({ ...prev, [selectedProduct.goodsId]: true }))
+                  }
+                  className="h-20 w-20 rounded-xl border border-t-border object-cover"
                 />
+              ) : (
+                <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl border border-t-border bg-t-surface text-t-brand-accent">
+                  <ShoppingBag className="h-7 w-7" />
+                </div>
+              )}
+              <div className="flex-1">
+                <div className="text-sm font-extrabold text-t-ink">
+                  {selectedProduct.titleAr}
+                </div>
+                {(() => {
+                  const activeSar =
+                    (pickedSize && selectedProduct.variantPrices?.[pickedSize]) ||
+                    selectedProduct.priceSar;
+                  return (
+                    <>
+                      <div className="mt-1 text-base font-black text-t-brand-accent tabular-nums">
+                        {formatMoney(activeSar * rate, currency)}
+                      </div>
+                      {currency !== 'sar' && (
+                        <div className={`text-xs tabular-nums ${T.muted}`}>
+                          سعر المقاس المختار: {activeSar.toFixed(2)} SAR
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
-              <div className="p-6 flex flex-col justify-between gap-5">
-                <div className="space-y-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                        {getItemBrand(activeProduct)} · {activeProduct.category} · #
-                        {activeProduct.goodsId}
-                      </div>
-                      <h2 className="text-lg font-extrabold mt-1 leading-snug">
-                        {activeProduct.title}
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={closeProductModal}
-                      className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-                    >
-                      <X className="w-5 h-5" />
-                    </button>
-                  </div>
+              <button
+                type="button"
+                onClick={() => setSelectedProduct(null)}
+                className="rounded-lg p-1 text-t-muted hover:bg-t-surface-muted"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
 
-                  {/* Live 4-currency matrix reacting to chosenSize */}
-                  {(() => {
-                    const m = computeCurrencyMatrix(activeUnitSar, settings);
+            {selectedProduct.nonRefundable && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-[11px] font-bold text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  تنبيه مهم: هذه القطعة مُصنّفة كمنتج غير قابل للاسترداد أو الاسترجاع بعد الشراء من المصدر.
+                </span>
+              </div>
+            )}
+
+            {selectedProduct.colors.length > 0 && (
+              <div className="mt-4">
+                <div className="text-xs font-bold text-t-ink">اللون:</div>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {selectedProduct.colors.map((c) => {
+                    const sw = resolveColorSwatch(c);
                     return (
-                      <div className="p-3.5 rounded-xl bg-[#F3EFE9] dark:bg-[#1E1830] space-y-1 text-xs">
-                        <div className="flex justify-between font-bold text-sm text-violet-700 dark:text-violet-300">
-                          <span>السعر للمقاس ({chosenSize}):</span>
-                          <span className="font-mono-num">
-                            {formatMoney(
-                              convertSarToCurrency(activeUnitSar, currency, settings),
-                              currency
-                            )}
-                          </span>
-                        </div>
-                        <div className="flex justify-between text-[#5F5870] dark:text-[#A9A1BA] font-mono-num">
-                          <span>سعودي: {m.sar.toFixed(2)} ر.س</span>
-                          <span>دولار: ${m.usd.toFixed(2)}</span>
-                        </div>
-                        <div className="flex justify-between text-[#5F5870] dark:text-[#A9A1BA] font-mono-num">
-                          <span>شمال: {m.northFromSar.toLocaleString('en-US')} ر.ي</span>
-                          <span>جنوب: {m.southFromSar.toLocaleString('en-US')} ر.ي</span>
-                        </div>
-                      </div>
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setPickedColor(c)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                          pickedColor === c ? T.pillActive : T.pillIdle
+                        }`}
+                      >
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full border border-black/15"
+                          style={{ backgroundColor: sw }}
+                        />
+                        <span>{c}</span>
+                      </button>
                     );
-                  })()}
-
-                  {/* Color Picker with Visual Swatches */}
-                  <div>
-                    <label className="text-xs font-bold block mb-2">اللون ({chosenColor})</label>
-                    <div className="flex flex-wrap gap-2">
-                      {activeProduct.colors.map((c) => (
-                        <button
-                          key={c}
-                          type="button"
-                          onClick={() => setChosenColor(c)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 ${
-                            chosenColor === c
-                              ? 'border-violet-600 bg-violet-600 text-white'
-                              : 'border-black/15 dark:border-white/15'
-                          }`}
-                        >
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-black/20 shrink-0"
-                            style={{ backgroundColor: colorToHex(c) }}
-                          />
-                          <span>{c}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Size Picker showing per-size SAR price if different */}
-                  <div>
-                    <label className="text-xs font-bold block mb-2">المقاس</label>
-                    <div className="flex flex-wrap gap-2">
-                      {activeProduct.sizes.map((s) => {
-                        const sp = activeProduct.sizePrices?.[s];
-                        return (
-                          <button
-                            key={s}
-                            type="button"
-                            onClick={() => setChosenSize(s)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border font-mono-num ${
-                              chosenSize === s
-                                ? 'border-violet-600 bg-violet-600 text-white'
-                                : 'border-black/15 dark:border-white/15'
-                            }`}
-                          >
-                            {s}
-                            {typeof sp === 'number'
-                              ? ` (${(sp + activeProduct.marginSar).toFixed(0)} ر.س)`
-                              : ''}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Quantity */}
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold">الكمية</span>
-                    <div className="flex items-center gap-3 border border-black/15 dark:border-white/15 rounded-xl px-2 py-1">
-                      <button
-                        type="button"
-                        onClick={() => setQty((q) => Math.max(1, q - 1))}
-                        className="w-7 h-7 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 font-bold"
-                      >
-                        -
-                      </button>
-                      <span className="font-mono-num font-bold w-6 text-center">{qty}</span>
-                      <button
-                        type="button"
-                        onClick={() => setQty((q) => Math.min(99, q + 1))}
-                        className="w-7 h-7 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 font-bold"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-
-                  {(activeProduct.nonRefundable ||
-                    detectNonRefundable(activeProduct.title, activeProduct.category)
-                      .nonRefundable) && (
-                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>
-                        هذه القطعة غير قابلة للاسترداد أو الاستبدال الاختياري بعد التثبيت (
-                        {activeProduct.nonRefundableReason || 'سياسة القطع الخاصة'}).
-                      </span>
-                    </div>
-                  )}
+                  })}
                 </div>
+              </div>
+            )}
 
-                <div className="space-y-2.5 pt-3 border-t border-black/10 dark:border-white/10">
-                  <button
-                    type="button"
-                    onClick={confirmAdd}
-                    className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-sm"
-                  >
-                    إضافة إلى السلة
-                  </button>
-
-                  {/* Follow + Share Buttons */}
-                  <div className="grid grid-cols-3 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => toggleFollowProduct(activeProduct.goodsId)}
-                      className={`py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1 ${
-                        followedProductIds.includes(activeProduct.goodsId)
-                          ? 'border-violet-600 bg-violet-600/10 text-violet-700 dark:text-violet-300'
-                          : 'border-black/10 dark:border-white/10'
-                      }`}
-                    >
-                      <BellRing className="w-3.5 h-3.5" />
-                      <span>
-                        {followedProductIds.includes(activeProduct.goodsId)
-                          ? 'متابَع ✓'
-                          : 'متابعة'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyProductLink(activeProduct)}
-                      className="py-2 rounded-xl border border-black/10 dark:border-white/10 text-xs font-bold flex items-center justify-center gap-1 hover:border-violet-500/50"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>نسخ الرابط</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleShareWhatsApp(activeProduct, activeUnitSar)}
-                      className="py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1 hover:bg-emerald-700"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      <span>واتساب</span>
-                    </button>
-                  </div>
-
-                  {activeProduct.sourceUrl && (
-                    <a
-                      href={activeProduct.sourceUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="w-full py-2 rounded-xl border border-black/10 dark:border-white/10 text-xs font-semibold flex items-center justify-center gap-1.5 text-[#5F5870] dark:text-[#A9A1BA] hover:text-violet-600"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>معاينة المصدر في SHEIN</span>
-                    </a>
-                  )}
+            {selectedProduct.sizes.length > 0 && (
+              <div className="mt-4">
+                <div className="text-xs font-bold text-t-ink">المقاس (يتحدث السعر تلقائياً حسب المقاس):</div>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {selectedProduct.sizes.map((s) => {
+                    const szSar = selectedProduct.variantPrices?.[s];
+                    return (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setPickedSize(s)}
+                        className={`inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                          pickedSize === s ? T.pillActive : T.pillIdle
+                        }`}
+                      >
+                        <span>{s}</span>
+                        {szSar !== undefined && szSar !== selectedProduct.priceSar && (
+                          <span className="text-[10px] opacity-80 tabular-nums">
+                            ({szSar} ر.س)
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
+            )}
+
+            <div className="mt-4 flex items-center justify-between">
+              <span className="text-xs font-bold text-t-ink">الكمية:</span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPickedQty((q) => Math.max(1, q - 1))}
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg font-bold ${T.brandOutlineBtn}`}
+                >
+                  -
+                </button>
+                <span className="w-6 text-center text-sm font-extrabold text-t-ink tabular-nums">
+                  {pickedQty}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPickedQty((q) => Math.min(20, q + 1))}
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg font-bold ${T.brandOutlineBtn}`}
+                >
+                  +
+                </button>
               </div>
             </div>
+
+            {/* متابعة انخفاض السعر + مشاركة المنتج */}
+            <div className="mt-4 rounded-2xl border border-t-subtle bg-t-surface p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-t-ink">
+                  <Share2 className="h-3.5 w-3.5 text-t-brand-accent" />
+                  مشاركة المنتج ومتابعة السعر
+                </span>
+                {selectedProduct.discountPercent && selectedProduct.discountPercent > 0 && (
+                  <span className="rounded-md bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white">
+                    خصم {selectedProduct.discountPercent}%
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => toggleFollowProduct(selectedProduct)}
+                className={`flex w-full items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-extrabold transition ${
+                  isFollowingProduct(selectedProduct.goodsId)
+                    ? 'border-amber-500 bg-amber-50 text-amber-800 dark:border-amber-500/70 dark:bg-amber-950/40 dark:text-amber-200'
+                    : 'border-t-border bg-white text-t-brand-ink hover:bg-t-surface-muted dark:bg-[#130F24] dark:text-[#C4B5FD]'
+                }`}
+              >
+                {isFollowingProduct(selectedProduct.goodsId) ? (
+                  <>
+                    <BellRing className="h-4 w-4 text-amber-600 dark:text-amber-300" />
+                    <span>تتابع هذا المنتج (سيصلك إشعار عند أي خصم) ✓</span>
+                  </>
+                ) : (
+                  <>
+                    <Bell className="h-4 w-4" />
+                    <span>متابعة المنتج (إشعار عند انخفاض السعر أو الخصم)</span>
+                  </>
+                )}
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyProductShareLink(selectedProduct)}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold ${T.brandOutlineBtn}`}
+                >
+                  {copiedShareId === selectedProduct.goodsId ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {copiedShareId === selectedProduct.goodsId ? 'تم نسخ الرابط ✓' : 'نسخ رابط المنتج'}
+                  </span>
+                </button>
+                <a
+                  href={getProductWhatsAppShareHref(
+                    selectedProduct,
+                    (pickedSize && selectedProduct.variantPrices?.[pickedSize]) ||
+                      selectedProduct.priceSar,
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#25D366] py-2 text-xs font-extrabold text-white shadow-xs hover:opacity-95"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  <span>مشاركة عبر واتساب</span>
+                </a>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleConfirmProductPicker}
+              className={`mt-4 w-full rounded-xl py-3 text-sm font-extrabold ${T.brandBtn}`}
+            >
+              تأكيد الإضافة إلى السلة
+            </button>
           </div>
         </div>
       )}

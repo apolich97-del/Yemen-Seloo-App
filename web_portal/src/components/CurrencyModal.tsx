@@ -1,84 +1,73 @@
 import React from 'react';
-import { X, Check, ArrowLeftRight } from 'lucide-react';
+import { CheckCircle2, Globe, X } from 'lucide-react';
 import { useSeloo } from '../context/SelooContext';
-import { AppCurrency } from '../types/seloo';
+import type { AppCurrency } from '../types/seloo';
 
-export const CurrencyModal: React.FC = () => {
-  const {
-    currency,
-    setCurrency,
-    currencyModalOpen,
-    setCurrencyModalOpen,
-    settings,
-    language,
-  } = useSeloo();
+interface CurrencyModalProps {
+  open: boolean;
+  onClose: () => void;
+}
 
-  if (!currencyModalOpen) return null;
+export const CurrencyModal: React.FC<CurrencyModalProps> = ({ open, onClose }) => {
+  const { currency, setCurrency, settings, triggerActionGuide } = useSeloo();
 
-  const options: {
+  if (!open) return null;
+
+  const options: Array<{
     key: AppCurrency;
-    titleAr: string;
-    titleEn: string;
+    title: string;
     subtitle: string;
-    rateLine: string;
-  }[] = [
-    {
-      key: 'south',
-      titleAr: 'ريال يمني — عدن والجنوب',
-      titleEn: 'Yemeni Rial — South',
-      subtitle: 'عدن · حضرموت · مأرب · شبوة · لحج · أبين',
-      rateLine: `1 ر.س = ${settings.rateSouth} ر.ي  ·  1 USD = ${settings.usdRateSouth} ر.ي`,
-    },
-    {
-      key: 'north',
-      titleAr: 'ريال يمني — صنعاء والشمال',
-      titleEn: 'Yemeni Rial — North',
-      subtitle: 'صنعاء · تعز · إب · الحديدة · ذمار',
-      rateLine: `1 ر.س = ${settings.rateNorth} ر.ي  ·  1 USD = ${settings.usdRateNorth} ر.ي`,
-    },
+    iconColor: string;
+  }> = [
     {
       key: 'sar',
-      titleAr: 'الريال السعودي (SAR)',
-      titleEn: 'Saudi Riyal (SAR)',
-      subtitle: 'تسعير المصدر المباشر للتحويل السعودي',
-      rateLine: `1 USD = ${settings.sarPerUsd} ر.س`,
+      title: 'الريال السعودي (SAR)',
+      subtitle: 'العملة الأساسية (سعر الصرف: 1)',
+      iconColor: 'text-[#7C3AED] dark:text-[#A78BFA]',
     },
     {
       key: 'usd',
-      titleAr: 'الدولار الأمريكي (USD)',
-      titleEn: 'US Dollar (USD)',
-      subtitle: 'عرض وتحويل مباشر بسعر الصرف المعتمد',
-      rateLine: `$1 = ${settings.sarPerUsd} ر.س · ${settings.usdRateNorth} شمال / ${settings.usdRateSouth} جنوب`,
+      title: 'الدولار الأمريكي (USD)',
+      subtitle: `1$ = ${(settings.sarPerUsd || 3.75).toFixed(2)} ر.س · شمال ${settings.usdRateNorth} / جنوب ${settings.usdRateSouth}`,
+      iconColor: 'text-sky-600 dark:text-sky-400',
+    },
+    {
+      key: 'north',
+      title: 'الريال اليمني (شمال)',
+      subtitle: `سعر الصرف: ${settings.rateNorth} ريال / ر.س`,
+      iconColor: 'text-emerald-600 dark:text-emerald-400',
+    },
+    {
+      key: 'south',
+      title: 'الريال اليمني (جنوب)',
+      subtitle: `سعر الصرف: ${settings.rateSouth} ريال / ر.س`,
+      iconColor: 'text-orange-500 dark:text-orange-400',
     },
   ];
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
-      onClick={() => setCurrencyModalOpen(false)}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 dark:bg-black/75"
+      onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] shadow-2xl overflow-hidden"
+        className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl dark:border dark:border-[#2D2354] dark:bg-[#130F24]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-black/10 dark:border-white/10">
-          <div className="flex items-center gap-2.5">
-            <ArrowLeftRight className="w-5 h-5 text-violet-600 dark:text-violet-400" />
-            <h2 className="text-lg font-bold">
-              {language === 'ar' ? 'عملة العرض ومنطقة الصرف' : 'Display Currency & Region'}
-            </h2>
-          </div>
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="text-base font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+            اختر منطقة التسعير
+          </h3>
           <button
             type="button"
-            onClick={() => setCurrencyModalOpen(false)}
-            className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-            aria-label="إغلاق"
+            onClick={onClose}
+            className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:text-[#A79CC8] dark:hover:bg-[#221A40]"
           >
-            <X className="w-5 h-5" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="p-5 space-y-3">
+        <div className="divide-y divide-gray-100 dark:divide-[#2D2354]">
           {options.map((opt) => {
             const active = currency === opt.key;
             return (
@@ -87,43 +76,34 @@ export const CurrencyModal: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setCurrency(opt.key);
-                  setCurrencyModalOpen(false);
+                  triggerActionGuide('currency_switch');
+                  onClose();
                 }}
-                className={`w-full text-start p-4 rounded-xl border transition-all flex items-start justify-between gap-4 ${
-                  active
-                    ? 'border-violet-600 bg-violet-600/8 dark:border-violet-400 dark:bg-violet-500/15'
-                    : 'border-black/10 dark:border-white/10 hover:border-violet-500/50'
-                }`}
+                className="flex w-full items-center gap-3 rounded-xl px-2 py-3 text-right transition hover:bg-[#FAF7FF] dark:hover:bg-[#1B1536]"
               >
-                <div className="space-y-1">
-                  <div className="font-bold text-base">
-                    {language === 'ar' ? opt.titleAr : opt.titleEn}
+                <Globe className={`h-6 w-6 shrink-0 ${opt.iconColor}`} />
+                <div className="flex-1">
+                  <div className="text-sm font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                    {opt.title}
                   </div>
-                  <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                    {opt.subtitle}
-                  </div>
-                  <div className="text-xs font-mono-num text-violet-700 dark:text-violet-300 pt-1">
-                    {opt.rateLine}
-                  </div>
+                  <div className="text-xs text-[#6B7671] dark:text-[#A79CC8]">{opt.subtitle}</div>
                 </div>
-                <span
-                  className={`mt-1 w-6 h-6 rounded-full flex items-center justify-center shrink-0 border ${
-                    active
-                      ? 'bg-violet-600 border-violet-600 text-white'
-                      : 'border-black/20 dark:border-white/20'
-                  }`}
-                >
-                  {active && <Check className="w-3.5 h-3.5" />}
-                </span>
+                {active && (
+                  <CheckCircle2 className="h-5 w-5 shrink-0 text-[#7C3AED] dark:text-[#A78BFA]" />
+                )}
               </button>
             );
           })}
         </div>
 
-        <div className="px-6 py-3.5 bg-[#F3EFE9] dark:bg-[#1E1830] text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-          {language === 'ar'
-            ? 'تتحدث الأسعار لحظياً من لوحة الإدارة، وتُثبَّت قيمة الصرف لكل طلب بمجرد إنشائه (بما في ذلك الطلبات الآجلة 50%).'
-            : 'Exchange rates sync live from Firestore and lock on order creation.'}
+        <div className="mt-4 flex justify-end">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl px-4 py-2 text-sm font-semibold text-gray-500 hover:bg-gray-100 dark:text-[#A79CC8] dark:hover:bg-[#221A40]"
+          >
+            إغلاق
+          </button>
         </div>
       </div>
     </div>

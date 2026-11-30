@@ -2,68 +2,95 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --seloo-bg: #FAF8F5;
-  --seloo-surface: #FFFFFF;
-  --seloo-surface-2: #F3EFE9;
-  --seloo-border: rgba(23, 19, 33, 0.10);
-  --seloo-text: #171321;
-  --seloo-muted: #5F5870;
-  --seloo-accent: #6D28D9;
-  --seloo-gold: #B45309;
+  --t-bg: #f7f5fb;
+  --t-card: #ffffff;
+  --t-surface: #faf7ff;
+  --t-surface-muted: #f3ebff;
+  --t-ink: #1b1f1d;
+  --t-ink-soft: #374151;
+  --t-muted: #6b7671;
+  --t-brand: #7c3aed;
+  --t-brand-ink: #5b21b6;
+  --t-brand-accent: #7c3aed;
+  --t-brand-soft: #f3e8ff;
+  --t-border: #e9d5ff;
+  --t-subtle: #e5e7eb;
+  --t-subtle-strong: #9ca3af;
+  --t-input: #dce3e0;
+  --t-header: #7c3aed;
+  --t-whatsapp: #25d366;
+  --t-danger: #b3261e;
+  --t-success: #15803d;
 }
 
-.dark {
-  --seloo-bg: #0D0B14;
-  --seloo-surface: #151122;
-  --seloo-surface-2: #1E1830;
-  --seloo-border: rgba(246, 243, 236, 0.10);
-  --seloo-text: #F6F3EC;
-  --seloo-muted: #A9A1BA;
-  --seloo-accent: #8B5CF6;
-  --seloo-gold: #F59E0B;
+html.dark {
+  --t-bg: #090714;
+  --t-card: #130f24;
+  --t-surface: #1b1536;
+  --t-surface-muted: #221947;
+  --t-ink: #f5f3ff;
+  --t-ink-soft: #ddd6fe;
+  --t-muted: #a79cc8;
+  --t-brand: #5b2eff;
+  --t-brand-ink: #c4b5fd;
+  --t-brand-accent: #a78bfa;
+  --t-brand-soft: #2a1d54;
+  --t-border: #342370;
+  --t-subtle: #2d2354;
+  --t-subtle-strong: #4d3b94;
+  --t-input: #342370;
+  --t-header: #1a0e4d;
+  --t-whatsapp: #25d366;
+  --t-danger: #b3261e;
+  --t-success: #15803d;
+}
+
+@theme inline {
+  --color-t-bg: var(--t-bg);
+  --color-t-card: var(--t-card);
+  --color-t-surface: var(--t-surface);
+  --color-t-surface-muted: var(--t-surface-muted);
+  --color-t-ink: var(--t-ink);
+  --color-t-ink-soft: var(--t-ink-soft);
+  --color-t-muted: var(--t-muted);
+  --color-t-brand: var(--t-brand);
+  --color-t-brand-ink: var(--t-brand-ink);
+  --color-t-brand-accent: var(--t-brand-accent);
+  --color-t-brand-soft: var(--t-brand-soft);
+  --color-t-border: var(--t-border);
+  --color-t-subtle: var(--t-subtle);
+  --color-t-subtle-strong: var(--t-subtle-strong);
+  --color-t-input: var(--t-input);
+  --color-t-header: var(--t-header);
+  --color-t-whatsapp: var(--t-whatsapp);
+  --color-t-danger: var(--t-danger);
+  --color-t-success: var(--t-success);
 }
 
 @layer base {
-  html {
-    font-family: 'Tajawal', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    scroll-behavior: smooth;
-  }
-
-  .font-mono-num {
-    font-family: 'JetBrains Mono', 'Plus Jakarta Sans', monospace;
-    font-variant-numeric: tabular-nums;
-  }
-}
-
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-/* Clean custom scrollbars */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(109, 40, 217, 0.25);
-  border-radius: 9999px;
-}
-
-.dark ::-webkit-scrollbar-thumb {
-  background: rgba(167, 139, 250, 0.28);
-}
-
-@media print {
+  html,
   body {
-    background: #ffffff !important;
-    color: #000000 !important;
+    font-family: "Tajawal", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    direction: rtl;
+    color-scheme: light;
+    background-color: var(--t-bg);
+    color: var(--t-ink);
+    transition: background-color 180ms ease, color 180ms ease;
   }
-  .no-print {
-    display: none !important;
+
+  html.dark,
+  html.dark body {
+    color-scheme: dark;
+    background-color: var(--t-bg);
+    color: var(--t-ink);
   }
+}
+
+/* Custom scrollbar for horizontal status chips */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }

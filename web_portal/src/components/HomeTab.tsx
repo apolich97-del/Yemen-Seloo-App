@@ -1,346 +1,469 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  ArrowUpLeft,
+  ArrowLeftRight,
+  CheckCircle2,
   Clock,
-  Link2,
-  PackageSearch,
-  ShieldCheck,
-  Sparkles,
+  Headphones,
+  Info,
+  MapPin,
+  Phone,
+  Receipt,
+  ReceiptText,
+  ShoppingBag,
+  ShoppingCart,
+  Star,
+  Store,
   Truck,
   X,
 } from 'lucide-react';
+import { SELOO_CONFIG, formatDateAr, formatMoney, sheinProxyImageUrl } from '../config/selooConfig';
+import { T } from '../config/themeTokens';
 import { useSeloo } from '../context/SelooContext';
-import { BRAND_IMAGES } from '../data/seedData';
-import {
-  computeCartTotals,
-  computeCurrencyMatrix,
-  convertSarToCurrency,
-  formatMoney,
-} from '../services/pricingService';
-import { SELOO_POLICIES } from '../config/selooConfig';
-import { CatalogItem } from '../types/seloo';
+import { BrandLogo } from './BrandLogo';
 
 export const HomeTab: React.FC = () => {
   const {
-    catalog,
-    cart,
-    isCartAbandoned24h,
-    cartAgeHours,
-    dismissCartReminder,
-    currency,
-    settings,
     setActiveTab,
-    setCurrencyModalOpen,
-    addToCart,
+    settings,
+    theme,
+    currency,
+    isMarketer,
+    openSubView,
     orders,
-    setSelectedOrderId,
-    language,
+    reviews,
+    abandonedCartReminder,
+    dismissAbandonedCartReminder,
   } = useSeloo();
+  const [zoomPhotoUrl, setZoomPhotoUrl] = useState<string | null>(null);
 
-  const [lookupNo, setLookupNo] = useState('');
-  const featured = catalog.slice(0, 6);
-  const cartTotals = computeCartTotals(cart, settings, currency);
+  const activeOrdersCount = useMemo(
+    () => orders.filter((o) => o.status !== 'cancelled' && o.status !== 'delivered').length,
+    [orders],
+  );
+  const deferredRemainingCount = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.paymentPlan === 'half_deferred' &&
+          o.remainingLocal > 0 &&
+          o.status !== 'cancelled',
+      ).length,
+    [orders],
+  );
+  const approvedReceiptsCount = useMemo(
+    () =>
+      orders.reduce(
+        (sum, o) => sum + o.receipts.filter((r) => r.status === 'approved').length,
+        0,
+      ),
+    [orders],
+  );
 
-  const handleQuickOrderTrack = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = lookupNo.trim().toUpperCase();
-    if (!cleaned) {
-      setActiveTab('orders');
-      return;
-    }
-    const found = orders.find(
-      (o) =>
-        o.orderNo.toUpperCase() === cleaned ||
-        o.receiverPhone.includes(cleaned)
-    );
-    if (found) {
-      setSelectedOrderId(found.id);
-    }
-    setActiveTab('orders');
-  };
+  const approvedReviews = useMemo(
+    () => reviews.filter((r) => r.status === 'approved'),
+    [reviews],
+  );
+  const avgRating = useMemo(() => {
+    if (approvedReviews.length === 0) return '5.0';
+    const sum = approvedReviews.reduce((acc, r) => acc + r.rating, 0);
+    return (sum / approvedReviews.length).toFixed(1);
+  }, [approvedReviews]);
 
-  const quickAdd = (item: CatalogItem) => {
-    const priceSar = item.basePriceSar + item.marginSar;
-    addToCart({
-      goodsId: item.goodsId,
-      title: item.title,
-      imageUrl: item.imageUrl,
-      size: item.sizes[0] || 'One Size',
-      color: item.colors[0] || 'أساسي',
-      availableColors: item.colors,
-      availableSizes: item.sizes,
-      sizePrices: item.sizePrices,
-      qty: 1,
-      unitPriceSar: priceSar,
-      productUrl: item.sourceUrl,
-      source: 'catalog',
-      nonRefundable: item.nonRefundable,
-      nonRefundableReason: item.nonRefundableReason,
-    });
-  };
+  const services: Array<{
+    icon: React.ElementType;
+    title: string;
+    subtitle: string;
+    onClick: () => void;
+  }> = [
+    {
+      icon: ShoppingBag,
+      title: 'كتالوج يمن سيلو المختار',
+      subtitle: 'قطع جاهزة ومختارة بأسعار شفافة بالريال والدولار واليمني',
+      onClick: () => setActiveTab('catalog'),
+    },
+    {
+      icon: Store,
+      title: 'متجر واستيراد روابط SHEIN',
+      subtitle: 'الصق أي رابط من شي إن وأضفه للسلة مع تسعير فوري',
+      onClick: () => setActiveTab('store'),
+    },
+    {
+      icon: ArrowLeftRight,
+      title: 'تسعير شفاف: سعودي · دولار · شمال · جنوب',
+      subtitle: `1$ = ${(settings.sarPerUsd || 3.75).toFixed(2)} ر.س · ${settings.rateNorth} شمال · ${settings.rateSouth} جنوب`,
+      onClick: () => setActiveTab('cart'),
+    },
+    {
+      icon: Truck,
+      title: 'متابعة الطلبات ومراحل الشحن والتسليم',
+      subtitle: 'تتبع حي (الصين ← الإمارات ← السعودية ← اليمن) وإلغاء خلال 24 ساعة',
+      onClick: () => setActiveTab('orders'),
+    },
+    {
+      icon: Headphones,
+      title: 'دعم ذكي ومباشر',
+      subtitle: 'مساعد فوري مرتبط بطلباتك وفريق خدمة عملاء',
+      onClick: () => setActiveTab('support'),
+    },
+  ];
 
   return (
-    <div className="space-y-12 pb-16">
-      {/* 24-Hour Abandoned Cart Reminder */}
-      {isCartAbandoned24h && cart.length > 0 && (
-        <div className="p-4 sm:p-5 rounded-2xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <Clock className="w-5 h-5 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <div className="font-extrabold text-sm text-amber-900 dark:text-amber-200">
-                تذكير: سلتك تنتظرك منذ {cartAgeHours} ساعة ({cartTotals.totalPieces} قطعة)
+    <div className={`mx-auto min-h-full max-w-2xl px-5 py-6 ${T.bgPage}`}>
+      <div className="flex flex-col items-center text-center">
+        <BrandLogo
+          className={
+            theme === 'dark'
+              ? 'mt-1 h-32 w-32 shadow-xl shadow-t-brand/35 ring-2 ring-t-brand/60'
+              : 'mt-1 h-28 w-28 border-2 border-t-border bg-t-surface p-2 shadow-sm'
+          }
+          roundedClass={theme === 'dark' ? 'rounded-3xl' : 'rounded-full'}
+          alt={SELOO_CONFIG.appName}
+        />
+
+        <h1 className="mt-4 text-2xl font-black text-t-brand-accent">
+          شركة يمن سيلو
+        </h1>
+        <p className="mt-0.5 text-[11px] font-semibold tracking-[0.25em] text-t-brand-accent">
+          YEMEN SELOO
+        </p>
+        <p className="mt-1.5 text-xs text-t-muted">{SELOO_CONFIG.tagline}</p>
+
+        {/* إشعار تلقائي للسلة المتروكة بعد مرور 24 ساعة */}
+        {abandonedCartReminder.active && (
+          <div className="mt-4 w-full rounded-2xl border-2 border-amber-400 bg-gradient-to-l from-amber-50 via-white to-amber-50/70 p-4 text-right shadow-sm dark:border-amber-600/70 dark:from-amber-950/50 dark:via-[#1B1536] dark:to-amber-950/30">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white shadow-xs">
+                  <Clock className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-sm font-black text-amber-950 dark:text-amber-100">
+                      منتجات في سلتك لم يُكتمل شراؤها!
+                    </span>
+                    <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-900 dark:text-amber-200 tabular-nums">
+                      منذ {abandonedCartReminder.hoursElapsed} ساعة
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs font-bold text-amber-900/90 dark:text-amber-200/90">
+                    لديك {abandonedCartReminder.unitsCount} قطعة في السلة بقيمة{' '}
+                    <span className="font-black text-t-brand-accent tabular-nums">
+                      {formatMoney(abandonedCartReminder.totalLocal, currency)}
+                    </span>{' '}
+                    — أكمل طلبك قبل تغير الأسعار أو نفاد الكمية.
+                  </p>
+                </div>
               </div>
-              <p className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                القيمة الحالية:{' '}
-                <strong className="font-mono-num">
-                  {formatMoney(cartTotals.totalLocal, currency)}
-                </strong>{' '}
-                — ثبّت طلبك الآن قبل تغيّر الأسعار أو نفاد الكمية.
-              </p>
+              <button
+                type="button"
+                onClick={dismissAbandonedCartReminder}
+                title="إخفاء التذكير مؤقتاً"
+                className="rounded-lg p-1 text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/40"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {abandonedCartReminder.previewItems.length > 0 && (
+              <div className="mt-3 flex items-center gap-2 overflow-x-auto pb-1">
+                {abandonedCartReminder.previewItems.map((item) => (
+                  <div
+                    key={item.lineId}
+                    className="flex shrink-0 items-center gap-2 rounded-xl border border-amber-200 bg-white px-2 py-1.5 dark:border-amber-800/60 dark:bg-[#130F24]"
+                  >
+                    {item.imageUrl ? (
+                      <img
+                        src={sheinProxyImageUrl(item.imageUrl)}
+                        alt={item.title}
+                        referrerPolicy="no-referrer"
+                        className="h-8 w-8 rounded-lg object-cover"
+                      />
+                    ) : (
+                      <ShoppingBag className="h-5 w-5 text-amber-600" />
+                    )}
+                    <div className="max-w-[130px]">
+                      <div className="truncate text-[11px] font-bold text-t-ink">{item.title}</div>
+                      <div className="text-[10px] text-t-muted">الكمية: {item.quantity}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('cart')}
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold shadow-xs ${T.brandBtn}`}
+              >
+                <ShoppingCart className="h-4 w-4" />
+                <span>إكمال الشراء الآن</span>
+              </button>
+              <button
+                type="button"
+                onClick={dismissAbandonedCartReminder}
+                className="rounded-xl border border-amber-300 bg-white px-3 py-2.5 text-xs font-bold text-amber-900 hover:bg-amber-50 dark:border-amber-700 dark:bg-[#130F24] dark:text-amber-200"
+              >
+                تذكير لاحقاً
+              </button>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+        )}
+
+        {/* البطاقات السريعة: طلباتي + إيصال */}
+        <div className="mt-5 grid w-full grid-cols-2 gap-3 text-right">
+          <button
+            type="button"
+            onClick={() => setActiveTab('orders')}
+            className={`group flex flex-col justify-between rounded-2xl p-3.5 text-right shadow-xs transition hover:border-t-brand ${T.cardBrand}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-t-surface-muted text-t-brand-accent">
+                <ReceiptText className="h-5 w-5" />
+              </div>
+              {activeOrdersCount > 0 && (
+                <span className="rounded-lg bg-t-surface-muted px-2 py-0.5 text-[10px] font-extrabold text-t-brand-ink tabular-nums">
+                  {activeOrdersCount} نشط
+                </span>
+              )}
+            </div>
+            <div className="mt-3">
+              <div className="text-sm font-black text-t-ink">طلباتي</div>
+              <div className="mt-0.5 text-[11px] text-t-muted">
+                متابعة الشحن والطلبات الآجلة
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openSubView('receipts')}
+            className={`group flex flex-col justify-between rounded-2xl p-3.5 text-right shadow-xs transition hover:border-t-brand ${T.cardBrand}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                <Receipt className="h-5 w-5" />
+              </div>
+              {deferredRemainingCount > 0 ? (
+                <span className="rounded-lg bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-700 tabular-nums dark:text-amber-300">
+                  {deferredRemainingCount} آجل متبقٍ
+                </span>
+              ) : (
+                <span className="rounded-lg bg-emerald-500/10 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700 tabular-nums dark:text-emerald-300">
+                  {approvedReceiptsCount} معتمد
+                </span>
+              )}
+            </div>
+            <div className="mt-3">
+              <div className="text-sm font-black text-t-ink">إيصال</div>
+              <div className="mt-0.5 text-[11px] text-t-muted">
+                رفع حوالة وسجل إيصالات السداد
+              </div>
+            </div>
+          </button>
+        </div>
+
+        <div className={`mt-4 w-full rounded-2xl p-4 ${T.surface}`}>
+          <Info className="mx-auto h-6 w-6 text-t-brand-accent" />
+          <p className="mt-2 text-sm leading-relaxed text-t-ink-soft">
+            تصفّح منتجات <strong>كتالوج يمن سيلو</strong> المختارة أو استورد أي رابط من <strong>SHEIN</strong> مباشرة، وأكّد طلبك بعملة منطقتك.
+          </p>
+          <div className="mt-3.5 flex flex-wrap justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab('catalog')}
+              className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold shadow-sm ${T.brandBtn}`}
+            >
+              <ShoppingBag className="h-4 w-4" />
+              كتالوج يمن سيلو
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('store')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold ${T.brandOutlineBtn}`}
+            >
+              <Store className="h-4 w-4" />
+              {isMarketer ? 'متجر SHEIN واستوديو المسوّق' : 'استيراد من SHEIN'}
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('cart')}
-              className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold ${T.brandOutlineBtn}`}
             >
-              إتمام الطلب الآن
+              عرض السلة
             </button>
-            <button
-              type="button"
-              onClick={dismissCartReminder}
-              className="p-1.5 rounded-lg text-[#5F5870] hover:bg-black/5 dark:hover:bg-white/10"
-              aria-label="تجاهل التذكير"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Section 1: Editorial Storefront Hero */}
-      <section className="grid lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-6 flex flex-col justify-between rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] p-7 sm:p-10">
-          <div className="space-y-5">
-            <div className="text-xs font-semibold tracking-wider uppercase text-violet-700 dark:text-violet-300">
-              {language === 'ar'
-                ? 'وسيطك الموثوق للتسوق العالمي · الصين ← اليمن'
-                : 'TRUSTED GLOBAL SHOPPING · CHINA TO YEMEN'}
-            </div>
-            <h1 className="text-3xl sm:text-4xl lg:text-[2.6rem] font-extrabold leading-[1.2] tracking-tight">
-              {language === 'ar'
-                ? 'تسوّق من SHEIN وكتالوج يمن سيلو بتسعير فوري وشفاف'
-                : 'Shop SHEIN & Yemen Seloo Catalog with Live Currency Clarity'}
-            </h1>
-            <p className="text-base text-[#5F5870] dark:text-[#A9A1BA] leading-relaxed max-w-xl">
-              {language === 'ar'
-                ? 'استورد روابط وسلال شي إن بنقرة واحدة، ادفع بالريال اليمني (شمال/جنوب) أو السعودي أو الدولار، وتابع شحنتك من الصين عبر الإمارات والسعودية حتى باب منزلك.'
-                : 'Import SHEIN links and carts in seconds, pay in YER North/South, SAR, or USD, and track every transit milestone to your governorate.'}
-            </p>
-          </div>
-
-          <div className="pt-8 space-y-5">
-            <div className="flex flex-wrap gap-3">
+            {isMarketer && (
               <button
                 type="button"
-                onClick={() => setActiveTab('catalog')}
-                className="px-6 py-3.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-sm transition-colors flex items-center gap-2"
+                onClick={() => openSubView('admin')}
+                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/60 bg-amber-50 px-4 py-2.5 text-sm font-bold text-amber-800 transition hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-200"
               >
-                <span>{language === 'ar' ? 'تصفح كتالوج يمن سيلو' : 'Browse Catalog'}</span>
-                <ArrowUpLeft className="w-4 h-4" />
+                لوحة الإدارة والكتالوج
               </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('shein')}
-                className="px-6 py-3.5 rounded-xl border border-black/15 dark:border-white/15 hover:bg-black/5 dark:hover:bg-white/5 font-bold text-sm transition-colors flex items-center gap-2"
-              >
-                <Link2 className="w-4 h-4 text-violet-600 dark:text-violet-400" />
-                <span>{language === 'ar' ? 'استيراد رابط / سلة SHEIN' : 'Import SHEIN Link'}</span>
-              </button>
-            </div>
-
-            <div className="pt-4 border-t border-black/10 dark:border-white/10 grid grid-cols-3 gap-4 text-xs">
-              <div>
-                <div className="text-[#5F5870] dark:text-[#A9A1BA]">شحن مجاني من</div>
-                <div className="font-bold font-mono-num text-sm mt-0.5">
-                  {settings.freeShippingThresholdSar} SAR
-                </div>
-              </div>
-              <div>
-                <div className="text-[#5F5870] dark:text-[#A9A1BA]">خطة 50% آجل</div>
-                <div className="font-bold font-mono-num text-sm mt-0.5">
-                  +{settings.deferredThresholdSar} SAR
-                </div>
-              </div>
-              <div>
-                <div className="text-[#5F5870] dark:text-[#A9A1BA]">مدة الوصول</div>
-                <div className="font-bold font-mono-num text-sm mt-0.5">
-                  {settings.deliveryMinDays}–{settings.deliveryMaxDays} يوم
-                </div>
-              </div>
-            </div>
+            )}
           </div>
         </div>
 
-        <div className="lg:col-span-6 relative rounded-3xl overflow-hidden border border-black/10 dark:border-white/10 min-h-[280px] lg:min-h-[420px]">
-          <img
-            src={BRAND_IMAGES.hero}
-            alt="يمن سيلو للأزياء العالمية"
-            className="w-full h-full object-cover"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent" />
-          <div className="absolute bottom-5 right-5 left-5 flex flex-wrap items-end justify-between gap-4 text-white">
-            <div>
-              <div className="text-xs uppercase tracking-wider text-amber-300 font-semibold">
-                LIVE EXCHANGE MATRIX
-              </div>
-              <div className="text-lg font-bold mt-0.5">
-                سعودي {settings.rateNorth} شمال · {settings.rateSouth} جنوب | دولار {settings.usdRateNorth} / {settings.usdRateSouth}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setCurrencyModalOpen(true)}
-              className="px-4 py-2 rounded-xl bg-white/15 backdrop-blur-md border border-white/25 text-xs font-bold hover:bg-white/25 transition-colors"
-            >
-              تغيير العملة
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* Section 2: Trust & Deferred Plan Highlights */}
-      <section className="grid md:grid-cols-3 gap-5">
-        <div className="p-6 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-2">
-          <Truck className="w-6 h-6 text-violet-600 dark:text-violet-400" />
-          <h3 className="font-bold text-base">تتبع مقسّم من الصين حتى بابك</h3>
-          <p className="text-sm text-[#5F5870] dark:text-[#A9A1BA] leading-relaxed">
-            خريطة مسار تفاعلية وإشعارات لكل محطة: الصين ← الإمارات ← الجمارك السعودية ← اليمن ← المندوب.
-          </p>
-        </div>
-        <div className="p-6 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-2">
-          <ShieldCheck className="w-6 h-6 text-amber-600 dark:text-amber-400" />
-          <h3 className="font-bold text-base">تثبيت سعر يوم الطلب للآجل</h3>
-          <p className="text-sm text-[#5F5870] dark:text-[#A9A1BA] leading-relaxed">
-            {SELOO_POLICIES.deferredRule}
-          </p>
-        </div>
-        <div className="p-6 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-2">
-          <Sparkles className="w-6 h-6 text-violet-600 dark:text-violet-400" />
-          <h3 className="font-bold text-base">نظام البديل الذكي والتوقيع الإلكتروني</h3>
-          <p className="text-sm text-[#5F5870] dark:text-[#A9A1BA] leading-relaxed">
-            في حال نفاد أي قطعة يتم تنبيهك لإرسال بديل بنفس القيمة أو بتسوية الفارق، مع توقيع استلام إلكتروني وكود تحقق.
-          </p>
-        </div>
-      </section>
-
-      {/* Section 3: Featured Catalog Grid */}
-      <section className="space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <div className="text-xs font-semibold uppercase tracking-wider text-violet-700 dark:text-violet-300">
-              YEMEN SELOO CURATED
-            </div>
-            <h2 className="text-2xl font-extrabold mt-1">
-              {language === 'ar' ? 'مختارات كتالوج يمن سيلو' : 'Featured Catalog'}
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={() => setActiveTab('catalog')}
-            className="text-sm font-bold text-violet-700 dark:text-violet-300 hover:underline flex items-center gap-1"
-          >
-            <span>عرض الكتالوج الكامل ({catalog.length})</span>
-            <ArrowUpLeft className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {featured.map((item) => {
-            const sar = item.basePriceSar + item.marginSar;
-            const localPrice = convertSarToCurrency(sar, currency, settings);
-            const matrix = computeCurrencyMatrix(sar, settings);
+        <div className="mt-5 w-full space-y-2.5 text-right">
+          {services.map((s) => {
+            const Icon = s.icon;
             return (
-              <article
-                key={item.id}
-                className="group rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] overflow-hidden flex flex-col transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-lg"
+              <button
+                key={s.title}
+                type="button"
+                onClick={s.onClick}
+                className={`flex w-full items-center gap-3 rounded-xl p-2.5 text-right transition hover:border-t-brand ${T.cardBrand}`}
               >
-                <div className="aspect-[4/3] bg-[#F3EFE9] dark:bg-[#1E1830] overflow-hidden relative">
-                  <img
-                    src={item.imageUrl}
-                    alt={item.title}
-                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                  />
-                  {item.badge && (
-                    <span className="absolute top-3 right-3 px-2.5 py-1 rounded-md text-[11px] font-bold bg-black/75 text-white backdrop-blur-sm">
-                      {item.badge === 'best'
-                        ? 'الأكثر طلباً'
-                        : item.badge === 'new'
-                        ? 'وصل حديثاً'
-                        : 'عرض خاص'}
-                    </span>
-                  )}
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-t-border bg-t-surface">
+                  <Icon className="h-5 w-5 text-t-brand-accent" />
                 </div>
-                <div className="p-5 flex-1 flex flex-col justify-between gap-4">
-                  <div className="space-y-1.5">
-                    <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                      {item.category} · #{item.goodsId}
-                    </div>
-                    <h3 className="font-semibold text-base leading-snug line-clamp-2">
-                      {item.title}
-                    </h3>
-                  </div>
-
-                  <div className="space-y-3 pt-2 border-t border-black/10 dark:border-white/10">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-mono-num font-extrabold text-lg text-violet-700 dark:text-violet-300">
-                        {formatMoney(localPrice, currency)}
-                      </span>
-                      <span className="font-mono-num text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                        {sar.toFixed(2)} SAR · ${matrix.usd.toFixed(2)}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => quickAdd(item)}
-                      className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-sm font-bold transition-colors"
-                    >
-                      أضف للسلة فوراً
-                    </button>
-                  </div>
+                <div className="flex-1">
+                  <div className="text-sm font-bold text-t-ink">{s.title}</div>
+                  <div className="text-xs text-t-muted">{s.subtitle}</div>
                 </div>
-              </article>
+              </button>
             );
           })}
         </div>
-      </section>
 
-      {/* Section 4: Quick Order Tracking Bar */}
-      <section className="rounded-3xl border border-black/10 dark:border-white/10 bg-[#F3EFE9] dark:bg-[#1E1830] p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-6">
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2 text-violet-700 dark:text-violet-300 font-bold text-sm">
-            <PackageSearch className="w-4 h-4" />
-            <span>تتبع شحنتك أو استبدال قطعة</span>
-          </div>
-          <h3 className="text-xl font-extrabold">أدخل رقم الطلب (مثال: YS1024) لعرض المسار</h3>
-        </div>
-        <form onSubmit={handleQuickOrderTrack} className="flex w-full md:w-auto gap-2.5">
-          <input
-            type="text"
-            value={lookupNo}
-            onChange={(e) => setLookupNo(e.target.value)}
-            placeholder="رقم الطلب أو رقم الهاتف..."
-            className="flex-1 md:w-64 px-4 py-3 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-sm focus:outline-none focus:ring-2 focus:ring-violet-500"
-          />
-          <button
-            type="submit"
-            className="px-5 py-3 rounded-xl bg-[#171321] dark:bg-violet-600 text-white text-sm font-bold hover:opacity-90 transition-opacity shrink-0"
+        {/* آراء عملاؤنا في اليمن */}
+        {approvedReviews.length > 0 && (
+          <section className="mt-6 w-full space-y-3 text-right">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-black text-t-ink">آراء عملاؤنا في اليمن</h2>
+                <p className="text-[11px] text-t-muted">
+                  تقييمات موثّقة بالصور بعد استلام الطلبات ومراجعتها من الإدارة
+                </p>
+              </div>
+              <div className="flex items-center gap-1 rounded-xl bg-amber-500/15 px-2.5 py-1 text-xs font-black text-amber-700 tabular-nums dark:text-amber-300">
+                <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                <span>{avgRating}</span>
+                <span className="text-[10px] font-bold">({approvedReviews.length})</span>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {approvedReviews.slice(0, 6).map((rev) => (
+                <div
+                  key={rev.id}
+                  className={`rounded-2xl p-4 shadow-xs space-y-2.5 ${T.cardBrand}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-black text-t-ink">
+                          {rev.customerName}
+                        </span>
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                          <CheckCircle2 className="h-3 w-3" />
+                          طلب موثّق
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-t-muted">
+                        <MapPin className="h-3 w-3 text-t-brand-accent" />
+                        <span>{rev.governorate}</span>
+                        <span>·</span>
+                        <span>{formatDateAr(rev.createdAt)}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <Star
+                          key={n}
+                          className={`h-3.5 w-3.5 ${
+                            n <= rev.rating
+                              ? 'fill-amber-400 text-amber-400'
+                              : 'text-t-subtle-strong'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  {rev.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 text-[11px] font-bold text-t-brand-ink">
+                      {rev.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-lg bg-t-surface-muted px-2 py-0.5"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {rev.comment && (
+                    <p className="text-xs leading-relaxed text-t-ink-soft">
+                      «{rev.comment}»
+                    </p>
+                  )}
+
+                  {rev.deliveryPhotoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setZoomPhotoUrl(rev.deliveryPhotoUrl)}
+                      className="block w-full overflow-hidden rounded-xl border border-t-subtle text-right transition hover:opacity-95"
+                    >
+                      <img
+                        src={rev.deliveryPhotoUrl}
+                        alt={`صورة استلام طلب ${rev.orderNo}`}
+                        className="h-40 w-full object-cover"
+                      />
+                      <div className="bg-t-surface px-2.5 py-1 text-[10px] font-bold text-t-muted">
+                        صورة استلام الطلب #{rev.orderNo} · اضغط للتكبير
+                      </div>
+                    </button>
+                  )}
+
+                  {rev.adminReply && (
+                    <div className={`rounded-xl p-2.5 text-[11px] ${T.surface}`}>
+                      <span className="font-black text-t-brand-ink">رد إدارة يمن سيلو: </span>
+                      <span className="text-t-ink-soft">{rev.adminReply}</span>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <a
+          href={`tel:${settings.supportPhone || SELOO_CONFIG.supportPhone}`}
+          className={`mt-6 flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-bold shadow-sm ${T.brandBtn}`}
+        >
+          <Phone className="h-4 w-4" />
+          <span>للتواصل: {settings.supportPhone || SELOO_CONFIG.supportPhone}</span>
+        </a>
+      </div>
+
+      {/* Image Lightbox Modal */}
+      {zoomPhotoUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setZoomPhotoUrl(null)}
+        >
+          <div
+            className="relative max-h-[90vh] w-full max-w-lg overflow-hidden rounded-2xl bg-t-card p-2 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
           >
-            متابعة الطلب
-          </button>
-        </form>
-      </section>
+            <button
+              type="button"
+              onClick={() => setZoomPhotoUrl(null)}
+              className="absolute left-3 top-3 rounded-full bg-black/60 p-1.5 text-white hover:bg-black/80"
+              aria-label="إغلاق"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <img
+              src={zoomPhotoUrl}
+              alt="معاينة صورة الاستلام"
+              className="max-h-[82vh] w-full rounded-xl object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

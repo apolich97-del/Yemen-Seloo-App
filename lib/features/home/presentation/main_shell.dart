@@ -12,7 +12,9 @@ import '../../../core/widgets/brand_logo.dart';
 import '../../cart/application/cart_counter.dart';
 import '../../cart/presentation/cart_screen.dart';
 import '../../catalog/presentation/store_tab.dart';
+import '../../../core/widgets/offline_status_banner.dart';
 import '../../guide/interactive_guide.dart';
+import '../../guide/welcome_onboarding.dart';
 import '../../profile/profile_screen.dart';
 import '../../shein/presentation/shein_web_screen.dart';
 import '../../support/presentation/support_screen.dart';
@@ -39,6 +41,9 @@ class _MainShellState extends State<MainShell> {
     if (!Get.isRegistered<ProfileController>()) {
       Get.put<ProfileController>(ProfileController(), permanent: false);
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      WelcomeOnboarding.showIfFirstLaunch();
+    });
   }
 
   List<String> get _titles => <String>[
@@ -316,15 +321,22 @@ class _MainShellState extends State<MainShell> {
                   ),
                 ],
               ),
-              body: IndexedStack(
-                index: _tabCtrl.index.value,
-                children: const <Widget>[
-                  HomeTab(),
-                  StoreTab(),
-                  SheinWebScreen(),
-                  CartScreen(),
-                  OrdersTab(),
-                  ProfileScreen(embedded: true),
+              body: Column(
+                children: <Widget>[
+                  const OfflineStatusBanner(),
+                  Expanded(
+                    child: IndexedStack(
+                      index: _tabCtrl.index.value,
+                      children: const <Widget>[
+                        HomeTab(),
+                        StoreTab(),
+                        SheinWebScreen(),
+                        CartScreen(),
+                        OrdersTab(),
+                        ProfileScreen(embedded: true),
+                      ],
+                    ),
+                  ),
                 ],
               ),
               bottomNavigationBar: Container(

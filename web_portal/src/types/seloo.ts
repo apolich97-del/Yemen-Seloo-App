@@ -1,8 +1,18 @@
-export type AppCurrency = 'south' | 'north' | 'sar' | 'usd';
-
+export type AppCurrency = 'sar' | 'usd' | 'north' | 'south';
 export type AppLanguage = 'ar' | 'en';
 
-export type StaffRole =
+export type OrderStatus =
+  | 'unpaid'
+  | 'verifying'
+  | 'processing'
+  | 'shipped'
+  | 'outForDelivery'
+  | 'delivered'
+  | 'cancelled';
+
+export type PaymentPlan = 'full' | 'half_deferred';
+
+export type UserRole =
   | 'customer'
   | 'manager'
   | 'marketer'
@@ -11,35 +21,43 @@ export type StaffRole =
   | 'support'
   | 'courier';
 
-export enum OrderStatus {
-  unpaid = 'unpaid',
-  verifying = 'verifying',
-  processing = 'processing',
-  shipped = 'shipped',
-  outForDelivery = 'outForDelivery',
-  delivered = 'delivered',
-  cancelled = 'cancelled',
+export interface CartItem {
+  lineId: string;
+  goodsId: string;
+  title: string;
+  imageUrl: string;
+  sourceUrl: string;
+  sourcePrice: number; // SAR unit price
+  sourceCurrency: string;
+  quantity: number;
+  color: string;
+  size: string;
+  options: Record<string, string>;
+  sourceStore: string;
+  sku: string;
+  variantId: string;
+  nonRefundable?: boolean;
+  variantPrices?: Record<string, number>;
+  originalPriceSar?: number;
+  lastSyncedAt?: string;
+  addedAt?: string;
 }
 
-export enum ShippingMilestone {
-  preparing = 'preparing',
-  chinaWarehouse = 'china_warehouse',
-  uaeTransit = 'uae_transit',
-  saudiCustoms = 'saudi_customs',
-  yemenArrival = 'yemen_arrival',
-  outForDelivery = 'out_for_delivery',
-  delivered = 'delivered',
-}
-
-export type TabKey = 'home' | 'catalog' | 'shein' | 'cart' | 'orders' | 'me';
-
-export interface CurrencyMatrix {
-  sar: number;
-  usd: number;
-  northFromSar: number;
-  southFromSar: number;
-  northFromUsd: number;
-  southFromUsd: number;
+export interface CartQuote {
+  itemsSubtotalSar: number;
+  serviceFeeSar: number;
+  shippingSar: number;
+  deliverySar: number;
+  itemsSubtotalLocal: number;
+  serviceFeeLocal: number;
+  shippingLocal: number;
+  discountLocal: number;
+  deliveryLocal: number;
+  grandTotalSar: number;
+  grandTotalLocal: number;
+  exchangeRate: number;
+  linesCount: number;
+  unitsCount: number;
 }
 
 export interface AppSettings {
@@ -48,9 +66,6 @@ export interface AppSettings {
   usdRateNorth: number;
   usdRateSouth: number;
   sarPerUsd: number;
-  deferredEnabled: boolean;
-  deferredThresholdSar: number;
-  deferredUpfrontPercent: number;
   shippingFeeSar: number;
   deliveryFeeSar: number;
   deliveryFeeNorthLocal: number;
@@ -58,74 +73,52 @@ export interface AppSettings {
   deliveryFeeSarLocal: number;
   freeShippingThresholdSar: number;
   supportWhatsApp: string;
-  alternateWhatsApp: string;
   supportPhone: string;
   companyNameAr: string;
+  defaultShippingSenderName: string;
   codEnabled: boolean;
   serviceFeeSar: number;
   shippingPerPieceSar: number;
   deliveryMinDays: number;
   deliveryMaxDays: number;
-  senderName: string;
-  waybillCompanyPhone: string;
+  deferredEnabled: boolean;
+  deferredThresholdSar: number;
+  deferredUpfrontPercent: number;
+}
+
+export interface Coupon {
+  code: string;
+  type: 'percent' | 'fixedSar';
+  value: number;
+  minOrderSar: number;
+  active: boolean;
+  expiresAt?: string | null;
+}
+
+export interface PriceEstimate {
+  subtotalSar: number;
+  shippingFeeSar: number;
+  serviceFeeSar: number;
+  deliveryFeeSar: number;
+  deliveryLocal: number;
+  discountSar: number;
+  totalSar: number;
+  totalLocal: number;
+  currency: AppCurrency;
+  rate: number;
+  couponCode: string;
+  couponError?: string | null;
 }
 
 export interface Address {
   id: string;
   label: string;
   city: string;
-  district?: string;
+  district: string;
   line: string;
   phone: string;
   receiverName: string;
-  lat?: number;
-  lng?: number;
-}
-
-export interface CatalogItem {
-  id: string;
-  title: string;
-  goodsId: string;
-  sourceUrl: string;
-  imageUrl: string;
-  brand?: 'SHEIN' | 'يمن سيلو الخاص' | string;
-  promoHeadline?: string;
-  category: string;
-  colors: string[];
-  sizes: string[];
-  sizePrices?: Record<string, number>;
-  basePriceSar: number;
-  marginSar: number;
-  originalPriceSar?: number;
-  discountPercent?: number;
-  region: 'south' | 'north' | 'sar';
-  badge: '' | 'new' | 'best' | 'offer';
-  active: boolean;
-  nonRefundable: boolean;
-  nonRefundableReason: string;
-  createdAt?: number;
-}
-
-export interface CartItem {
-  id: string;
-  goodsId: string;
-  sku?: string;
-  title: string;
-  imageUrl: string;
-  size: string;
-  color: string;
-  availableColors?: string[];
-  availableSizes?: string[];
-  sizePrices?: Record<string, number>;
-  qty: number;
-  unitPriceSar: number;
-  productUrl: string;
-  source: 'catalog' | 'shein' | 'manual';
-  nonRefundable: boolean;
-  nonRefundableReason: string;
-  verifiedAt?: number;
-  previousPriceSar?: number;
-  stockStatus?: 'available' | 'out_of_stock' | 'price_changed';
+  isDefault?: boolean;
 }
 
 export interface OrderItem {
@@ -138,166 +131,377 @@ export interface OrderItem {
   qty: number;
   unitPriceSar: number;
   productUrl: string;
-  nonRefundable: boolean;
-  nonRefundableReason: string;
-  stockStatus?: string;
+  nonRefundable?: boolean;
   isReplacement?: boolean;
-  replacedFromTitle?: string;
-  replacementNote?: string;
+  replacedGoodsId?: string;
 }
 
-export interface TimelineEvent {
-  status: OrderStatus;
-  at: number;
-  byName: string;
-  note: string;
+export interface TransferVerificationResult {
+  amountOk: boolean;
+  refOk: boolean;
+  dateOk: boolean;
+  senderOk: boolean;
+  extractedAmount: string;
+  extractedRefNo: string;
+  extractedDate: string;
+  extractedSender: string;
+  summaryAr: string;
+  confidence: string;
+  checkedAt: string;
 }
 
 export interface PaymentInfo {
   accountId: string;
-  accountTitleAr: string;
   accountNumber: string;
-  amount: number;
   senderName: string;
   refNo: string;
   note: string;
   proofUrl: string;
-  creditLocal: number;
-  submittedAt?: number;
-  confirmedAt?: number;
-  confirmedByName: string;
+  amount: number;
+  submittedAt?: string;
+  verification?: TransferVerificationResult | null;
 }
 
-export interface RefundRecord {
+export interface OrderReceipt {
   id: string;
+  receiptNo: string;
+  orderId: string;
+  orderNo: string;
+  amountLocal: number;
   amountSar: number;
-  reason: string;
-  reasonType: 'damaged' | 'wrong_item' | 'missing' | 'other';
-  status: 'pending' | 'approved' | 'rejected' | 'paid';
-  bankOrWallet: string;
-  accountNo: string;
-  createdAt: number;
-  note?: string;
+  refNo: string;
+  senderName: string;
+  note: string;
+  proofUrl: string;
+  status: 'pending' | 'approved' | 'rejected';
+  source: 'customer' | 'admin';
+  verification?: TransferVerificationResult | null;
+  remainingAfterLocal: number;
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  rejectReason?: string;
 }
 
-export interface ReplacementProposal {
-  targetItemTitle: string;
-  targetItemPriceSar: number;
-  replacementTitle?: string;
-  replacementUrl?: string;
-  replacementImageUrl?: string;
-  replacementPriceSar?: number;
-  diffSar?: number;
-  settlementNote?: string;
-  submittedAt?: number;
-  decidedAt?: number;
+export type CustomerNotificationType =
+  | 'receipt'
+  | 'shipping'
+  | 'replacement'
+  | 'alert'
+  | 'order'
+  | 'price_drop'
+  | 'marketer_discount';
+
+export interface CustomerNotification {
+  id: string;
+  type?: CustomerNotificationType;
+  orderId: string;
+  orderNo: string;
+  receiptNo: string;
+  titleAr: string;
+  messageAr: string;
+  amountPaidLocal: number;
+  remainingAfterLocal: number;
+  currency: AppCurrency;
+  proofUrl: string;
+  note: string;
+  createdAt: string;
+  read: boolean;
+}
+
+export interface TimelineEvent {
+  status: OrderStatus;
+  at: string;
+  note: string;
+  byName?: string;
+}
+
+export interface CommissionInfo {
+  perPieceSar: number;
+  totalPieces: number;
+  totalSar: number;
+  totalLocal: number;
+  approved: boolean;
+}
+
+export interface ShippingWaybill {
+  waybillNo: string;
+  senderName: string;
+  senderPhone: string;
+  receiverName: string;
+  receiverPhone: string;
+  governorate: string;
+  addressLine: string;
+  transportCompany: string;
+  voucherImageUrl: string;
+  notes?: string;
+  issuedAt: string;
+  issuedBy: string;
+}
+
+export interface DeliveryWaybill {
+  waybillNo: string;
+  dispatchedAt: string;
+  courierName: string;
+  courierPhone?: string;
+  receiverName: string;
+  receiverPhone: string;
+  city: string;
+  addressLine: string;
+  codCollectLocal: number;
+  deliveredAt?: string;
+  deliveredProofUrl?: string;
+  recipientSignedName?: string;
+  deliverySignatureUrl?: string;
+  deliveryPin?: string;
+  deliveryNote?: string;
+  verifiedByName?: string;
+}
+
+export type RefundReason = 'out_of_stock' | 'shipping_unavailable' | 'damaged' | 'other';
+
+export type RefundStatus = 'pending_account' | 'ready_to_transfer' | 'completed' | 'cancelled';
+
+export type RefundSettlementMethod = 'bank_transfer' | 'deduct_remaining';
+
+export interface RefundedItemLine {
+  goodsId: string;
+  title: string;
+  imageUrl: string;
+  color: string;
+  size: string;
+  qty: number;
+  unitPriceSar: number;
+  lineLocal: number;
+}
+
+export interface OrderRefund {
+  id: string;
+  refundRefNo: string;
+  orderId: string;
+  orderNo: string;
+  reason: RefundReason;
+  reasonNote?: string;
+  items: RefundedItemLine[];
+  amountSar: number;
+  amountLocal: number;
+  currency: AppCurrency;
+  settlementMethod: RefundSettlementMethod;
+  bankOrWalletName: string;
+  payoutAccountNumber: string;
+  payoutAccountHolder: string;
+  transferRefNo?: string;
+  transferProofUrl?: string;
+  status: RefundStatus;
+  deductedFromRemainingLocal?: number;
+  createdAt: string;
+  createdBy: string;
+  completedAt?: string;
+  completedBy?: string;
+}
+
+export type DeliveryMethod = 'local' | 'governorate_office' | 'customer_driver';
+
+export type TransportFeeCollection = 'undecided' | 'pay_office_cod' | 'add_to_order';
+
+export interface ShippingDispatchDetails {
+  method: DeliveryMethod;
+  governorate?: string;
+  transportCompany?: string;
+  driverName?: string;
+  driverPhone?: string;
+  routeNote?: string;
+  agreedTransportFeeLocal?: number;
+  transportFeeCollection: TransportFeeCollection;
+  feeConfirmedAt?: string;
+  feeConfirmedBy?: string;
+}
+
+export type ReviewModerationStatus = 'pending' | 'approved' | 'rejected';
+
+export interface OrderReview {
+  id: string;
+  orderId: string;
+  orderNo: string;
+  customerUid: string;
+  customerName: string;
+  governorate: string;
+  rating: 1 | 2 | 3 | 4 | 5;
+  tags: string[];
+  comment: string;
+  deliveryPhotoUrl: string;
+  status: ReviewModerationStatus;
+  adminReply?: string;
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
 }
 
 export interface Order {
   id: string;
   orderNo: string;
   userId: string;
-  customerName?: string;
-  customerEmail?: string;
   currency: AppCurrency;
   exchangeRate: number;
-  usdRateNorth: number;
-  usdRateSouth: number;
-  sarPerUsd: number;
   items: OrderItem[];
+  deliveryMinDays: number;
+  deliveryMaxDays: number;
   subtotalSar: number;
   shippingFeeSar: number;
-  deliveryFeeSar: number;
   serviceFeeSar: number;
+  deliveryFeeSar: number;
+  deliveryLocal: number;
   discountSar: number;
   totalSar: number;
   totalLocal: number;
-  paymentPlan: 'full' | 'half_deferred';
-  upfrontDueLocal: number;
-  paidTotalLocal: number;
-  remainingLocal: number;
   couponCode: string;
   address: Address;
   status: OrderStatus;
+  paymentPlan: PaymentPlan;
+  upfrontDueSar: number;
+  upfrontDueLocal: number;
+  paidTotalSar: number;
+  paidTotalLocal: number;
+  remainingSar: number;
+  remainingLocal: number;
+  receipts: OrderReceipt[];
+  refunds?: OrderRefund[];
   timeline: TimelineEvent[];
-  payment: PaymentInfo;
-  shippingMode: 'office' | 'driver' | 'pickup';
-  shippingGovernorate: string;
-  shippingOffice: string;
-  shippingOfficeChoice: string;
-  receiverName: string;
-  receiverPhone: string;
-  driverName: string;
-  driverPhone: string;
-  driverMeetPoint: string;
+  payment?: PaymentInfo | null;
+  commission?: CommissionInfo | null;
   trackingNo: string;
-  trackingUrl: string;
-  trackingImageUrl: string;
   courierName: string;
-  courierPhone?: string;
   proofImageUrl: string;
-  shippingStage: ShippingMilestone;
-  shippingStageNote: string;
-  shippingStageUpdatedAt?: number;
-  whatsappSentAt?: number;
-  whatsappSentTarget: string;
-  orderSummaryImageUrl: string;
-  priceSyncStatus: '' | 'pending_customer' | 'accepted' | 'rejected';
-  priceSyncNote: string;
-  proposedTotalSar: number;
-  proposedTotalLocal: number;
-  proposedItems: OrderItem[];
-  replacementStatus: '' | 'pending_customer' | 'pending_admin' | 'approved' | 'rejected';
-  replacementAlert?: string;
-  replacementProposal?: ReplacementProposal;
-  customerSignatureUrl: string;
-  signedAt?: number;
-  signedByName: string;
-  deliveryPin: string;
-  deliverySigned: boolean;
-  deliveryPinVerified: boolean;
-  refunds: RefundRecord[];
-  refundedTotalSar: number;
+  shippingWaybill?: ShippingWaybill | null;
+  deliveryWaybill?: DeliveryWaybill | null;
+  createdAt: string;
+  updatedAt: string;
+  expediteRequestedAt?: string | null;
+  revision: number;
+  approvedAt?: string | null;
   editingLocked: boolean;
-  approvedAt?: number;
-  approvedByName: string;
-  deliveryMinDays: number;
-  deliveryMaxDays: number;
-  createdAt: number;
-  updatedAt: number;
+  approvedByName?: string;
+  cartShareUrl?: string;
+  cancelledAt?: string | null;
+  cancelReason?: string;
+  cancelledBy?: string;
+  shippingDetails?: ShippingDispatchDetails;
+  whatsappCopySent?: boolean;
+  whatsappCopySentAt?: string;
+  review?: OrderReview | null;
+  walletDeductedSar?: number;
+  walletDeductedLocal?: number;
+  shippingStage?: ShippingMilestone;
+  trackingUrl?: string;
+  trackingImageUrl?: string;
+  deliverySigned?: boolean;
+  deliverySignatureUrl?: string;
+  deliveryPin?: string;
+  replacementStatus?: ReplacementStatus;
+  replacementOutOfStockNote?: string;
+  replacementRequestedAt?: string;
+  replacementTargetGoodsId?: string;
+  replacementTargetPriceSar?: number;
+  replacementProposal?: ReplacementProposal | null;
+  source?: 'app' | 'external_whatsapp';
+  externalNotes?: string;
+  createdByStaffName?: string;
 }
 
-export interface ReceiptRecord {
+export interface SheinBatchQueueItem {
+  goodsId: string;
+  title: string;
+  qty: number;
+  unitPriceSar: number;
+  color?: string;
+  size?: string;
+  productUrl: string;
+  imageUrl?: string;
+  orderNo?: string;
+  addedToShein?: boolean;
+}
+
+export type ShippingMilestone =
+  | 'preparing'
+  | 'china_airport'
+  | 'china_warehouse'
+  | 'uae_transit'
+  | 'saudi_customs'
+  | 'riyadh_warehouse'
+  | 'jeddah_warehouse'
+  | 'yemen_arrival'
+  | 'out_for_delivery'
+  | 'delivered';
+
+export type ReplacementStatus =
+  | 'none'
+  | 'requested'
+  | 'customer_submitted'
+  | 'approved'
+  | 'rejected';
+
+export interface ReplacementProposal {
+  productUrl: string;
+  title: string;
+  priceSar: number;
+  imageUrl?: string;
+  color?: string;
+  size?: string;
+  note?: string;
+  diffSar: number;
+  diffLocal: number;
+  submittedAt: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+}
+
+export interface CheckoutAlert {
   id: string;
-  receiptNo: string;
-  orderId: string;
-  orderNo: string;
-  customerId: string;
-  status: 'pending' | 'approved' | 'rejected';
-  source: 'customer' | 'admin';
-  amountLocal: number;
-  amountSar: number;
-  refNo: string;
-  senderName: string;
-  note: string;
-  proofUrl: string;
-  reviewedBy?: string;
-  rejectReason?: string;
-  createdAt: number;
+  titleAr: string;
+  messageAr: string;
+  severity: 'info' | 'warning' | 'urgent';
+  requiresAck: boolean;
+  active: boolean;
+  createdAt: string;
+  createdBy: string;
+  createdByRole: UserRole;
 }
 
-export interface WalletMovement {
+export interface SavedAccountEntry {
+  uid: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  role: UserRole;
+  isPrimaryManager?: boolean;
+  isSharedAccount?: boolean;
+  lastUsedAt: string;
+}
+
+export interface AuditLogEntry {
   id: string;
-  type: 'credit' | 'debit';
-  amountSar: number;
-  amountLocal: number;
-  note: string;
-  at: number;
+  action: string;
+  entityType: 'order' | 'receipt' | 'refund' | 'settings' | 'alert' | 'catalog';
+  entityId: string;
+  entityLabel: string;
+  reason?: string;
+  actorName: string;
+  actorRole: UserRole;
+  createdAt: string;
 }
 
-export interface WalletData {
-  balanceSar: number;
-  movements: WalletMovement[];
+export interface DeletedRecordArchive {
+  id: string;
+  entityType: 'order' | 'receipt' | 'refund';
+  entityId: string;
+  entityLabel: string;
+  reason: string;
+  deletedBy: string;
+  deletedAt: string;
+  snapshot: unknown;
+  parentOrderId?: string;
+  restoredAt?: string;
 }
 
 export interface PaymentAccount {
@@ -306,108 +510,223 @@ export interface PaymentAccount {
   titleAr: string;
   numbers: string[];
   currencies: AppCurrency[];
+  noteAr: string;
+  brandColor: string;
   brandShortAr: string;
   regionAr: string;
-  noteAr: string;
-  accentHex: string;
+  logoAsset: string;
 }
 
-export interface CheckoutAlert {
-  id: string;
-  title: string;
-  message: string;
-  severity: 'info' | 'warning' | 'urgent';
-  requireAck: boolean;
+export interface CatalogProduct {
+  goodsId: string;
+  titleAr: string;
+  categoryAr: string;
+  priceSar: number;
+  imageUrl: string;
+  colors: string[];
+  sizes: string[];
+  productUrl: string;
+  isManual?: boolean;
   active: boolean;
-  createdByName: string;
-  createdAt: number;
-  expiresAt?: number;
+  pricingRegion?: AppCurrency;
+  exchangeRateUsed?: number;
+  publishedLocalPrice?: number;
+  marketerMarginSar?: number;
+  badgeAr?: string;
+  addedByName?: string;
+  addedAt?: string;
+  nonRefundable?: boolean;
+  variantPrices?: Record<string, number>;
+  promoHeadlineAr?: string;
+  originalPriceSar?: number;
+  discountPercent?: number;
+  brandName?: string;
 }
 
-export interface NotificationItem {
-  id: string;
-  title: string;
-  body: string;
-  type: 'order' | 'shipping' | 'payment' | 'support' | 'alert';
-  orderId?: string;
-  read: boolean;
-  createdAt: number;
+export interface FollowedProduct {
+  goodsId: string;
+  titleAr: string;
+  imageUrl: string;
+  followedPriceSar: number;
+  lastNotifiedPriceSar?: number;
+  lastNotifiedDiscountPct?: number;
+  followedAt: string;
 }
 
-export interface SupportMessage {
-  id: string;
-  senderUid: string;
-  senderName: string;
-  isStaff: boolean;
-  text: string;
-  createdAt: number;
-}
-
-export interface SupportThread {
-  id: string;
-  userId: string;
-  customerName: string;
-  customerPhone: string;
-  customerEmail: string;
-  lastMessage: string;
-  status: 'open' | 'resolved';
-  updatedAt: number;
-}
-
-export interface AuditLogEntry {
-  id: string;
-  action: string;
-  targetType: string;
-  targetId: string;
-  actorUid: string;
-  actorName: string;
-  actorRole: string;
-  details: string;
-  createdAt: number;
-}
-
-export interface DeletedRecord {
-  id: string;
-  collection: string;
-  originalId: string;
-  label: string;
-  reason: string;
-  deletedByName: string;
-  deletedByUid: string;
-  createdByName?: string;
-  snapshot: Record<string, unknown>;
-  deletedAt: number;
-}
-
-export interface SavedAccount {
+export interface TeamMember {
   uid: string;
-  displayName: string;
+  name: string;
   email: string;
-  photoURL: string;
-  role: StaffRole;
-  phone?: string;
-  defaultCity?: string;
-  lastUsedAt: number;
+  phone: string;
+  role: UserRole;
+  isPrimaryManager?: boolean;
+  isSharedAccount?: boolean;
 }
 
 export interface UserProfile {
   uid: string;
-  displayName: string;
+  firstName: string;
+  lastName: string;
   email: string;
-  photoURL: string;
   phone: string;
-  role: StaffRole;
-  defaultCity: string;
-  defaultAddress?: Address;
-  walletBalanceSar?: number;
-  updatedAt: number;
+  role: UserRole;
+  isPrimaryManager?: boolean;
+  isSharedAccount?: boolean;
+  isSignedIn: boolean;
 }
 
-export interface StaffInvite {
-  email: string;
-  role: StaffRole;
-  name?: string;
-  active: boolean;
-  addedBy?: string;
-  updatedAt?: number;
+export type CustomerTier = 'normal' | 'vip' | 'blocked_deferred';
+
+export interface CustomerRecord {
+  uid: string;
+  customerCode: string;
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  phone: string;
+  whatsapp?: string;
+  email?: string;
+  city?: string;
+  district?: string;
+  addressLine?: string;
+  preferredCurrency?: AppCurrency;
+  tier?: CustomerTier;
+  deferredCreditLimitSar?: number;
+  staffNotes?: string;
+  createdAt: string;
+  updatedAt: string;
+  lastOrderAt?: string;
 }
+
+export type MainTabKey = 'home' | 'catalog' | 'store' | 'cart' | 'orders' | 'me' | 'support';
+export type SubViewKey =
+  | null
+  | 'checkout'
+  | 'payment'
+  | 'orderConfirm'
+  | 'orderDetail'
+  | 'receipts'
+  | 'statement'
+  | 'profile'
+  | 'admin';
+
+export type SupportChatMode = 'ai' | 'waiting_agent' | 'live' | 'resolved';
+export type SupportSender = 'customer' | 'ai' | 'agent' | 'system';
+
+export interface SupportMessage {
+  id: string;
+  sender: SupportSender;
+  senderName: string;
+  text: string;
+  imageUrl?: string;
+  createdAt: string;
+}
+
+export interface SupportThread {
+  id: string;
+  customerUid: string;
+  customerName: string;
+  customerPhone: string;
+  orderId?: string | null;
+  orderNo?: string | null;
+  mode: SupportChatMode;
+  aiSummary?: string;
+  unreadForAgent: number;
+  unreadForCustomer: number;
+  createdAt: string;
+  updatedAt: string;
+  messages: SupportMessage[];
+}
+
+export type GuideStageValue =
+  | 'shopping'
+  | 'pricing'
+  | 'checkout'
+  | 'receipts'
+  | 'tracking';
+
+export type GuideStageKey = 'all' | GuideStageValue;
+
+export interface GuideFaqItem {
+  id: string;
+  stage: GuideStageValue;
+  questionAr: string;
+  answerAr: string;
+  stepsAr?: string[];
+  keywordsAr?: string[];
+  source?: 'builtin' | 'ai_promoted';
+  frequencyCount?: number;
+}
+
+export interface SupportQueryLog {
+  id: string;
+  text: string;
+  source: 'chat' | 'guide_search' | 'quick_ask';
+  createdAt: string;
+}
+
+export interface AiSuggestedFaq {
+  id: string;
+  questionAr: string;
+  answerAr: string;
+  stepsAr: string[];
+  stage: GuideStageValue;
+  frequency: number;
+  samplePhrases: string[];
+  rationaleAr: string;
+  status: 'suggested' | 'published' | 'dismissed';
+  analyzedAt: string;
+}
+
+export type AppTheme = 'light' | 'dark';
+
+export type GuideTipCategory = 'page' | 'action';
+
+export interface InteractiveGuideTip {
+  key: string;
+  category: GuideTipCategory;
+  titleAr: string;
+  bodyAr: string;
+  stepsAr?: string[];
+}
+
+export type WalletMovementType = 'credit' | 'debit';
+
+export interface WalletMovement {
+  id: string;
+  type: WalletMovementType;
+  amountSar: number;
+  amountLocal: number;
+  currency: AppCurrency;
+  reasonAr: string;
+  orderNo?: string;
+  refNo?: string;
+  createdAt: string;
+}
+
+export type PayoutMethod = 'kuraimi' | 'onecash' | 'jawali' | 'bank_transfer';
+
+export type WalletWithdrawalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface WalletWithdrawalRequest {
+  id: string;
+  requestNo: string;
+  customerUid: string;
+  customerName: string;
+  customerPhone: string;
+  amountSar: number;
+  amountLocal: number;
+  currency: AppCurrency;
+  payoutMethod: PayoutMethod;
+  accountNumber: string;
+  accountHolderName: string;
+  status: WalletWithdrawalStatus;
+  note?: string;
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  rejectReason?: string;
+}
+
+export type CouponSplitStrategy = 'max_discount' | 'balanced' | 'fewest_shipments';
+

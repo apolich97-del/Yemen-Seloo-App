@@ -5,6 +5,7 @@ import 'package:get/get.dart';
 
 import '../../core/config/payment_accounts.dart';
 import '../../core/controllers/payment_controller.dart';
+import '../../core/services/connectivity_service.dart';
 import '../../core/models/currency.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/theme/app_theme.dart';
@@ -116,7 +117,9 @@ class PaymentScreen extends GetView<PaymentController> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Obx(() => ElevatedButton(
-                onPressed: controller.canConfirm ? controller.confirmPayment : null,
+                onPressed: (controller.canConfirm && ConnectivityService.online)
+                    ? controller.confirmPayment
+                    : null,
                 child: controller.busy.value
                     ? const SizedBox(
                         height: 20,
@@ -561,10 +564,10 @@ class _TransferSheet extends StatelessWidget {
               );
             }),
             const SizedBox(height: 16),
-            ElevatedButton(
-              onPressed: controller.saveTransfer,
-              child: const Text('إرسال'),
-            ),
+            Obx(() => ElevatedButton(
+              onPressed: ConnectivityService.online ? controller.saveTransfer : null,
+              child: Text(ConnectivityService.online ? 'إرسال' : 'بانتظار الاتصال'),
+            )),
             const SizedBox(height: 8),
           ],
         ),

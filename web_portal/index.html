@@ -6,23 +6,35 @@
     <title>يمن سيلو | Yemen Seloo — وسيطك الموثوق للتسوق العالمي</title>
     <meta
       name="description"
-      content="وسيطك الموثوق للتسوق العالمي والشحن الذكي من شي إن إلى كافة المحافظات اليمنية مع تسعير متعدد العملات وتتبع فوري."
+      content="وسيطك الموثوق للتسوق العالمي — تصفّح منتجات SHEIN، احسب التكلفة بالريال السعودي أو اليمني، وأكمل طلبك بسهولة."
     />
-    <meta property="og:title" content="يمن سيلو | Yemen Seloo — وسيطك الموثوق للتسوق العالمي" />
+    <meta property="og:title" content="يمن سيلو | Yemen Seloo" />
     <meta
       property="og:description"
-      content="وسيطك الموثوق للتسوق العالمي والشحن الذكي من شي إن إلى كافة المحافظات اليمنية مع تسعير متعدد العملات وتتبع فوري."
+      content="وسيطك الموثوق للتسوق العالمي — تصفّح منتجات SHEIN، احسب التكلفة بالريال السعودي أو اليمني، وأكمل طلبك بسهولة."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#7C3AED" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Tajawal:wght@400;500;700;800;900&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800;900&display=swap"
       rel="stylesheet"
     />
+    <script>
+      try {
+        var savedTheme = JSON.parse(localStorage.getItem('seloo_theme_v1') || '"light"');
+        if (savedTheme === 'dark') {
+          document.documentElement.classList.add('dark');
+          document.documentElement.style.colorScheme = 'dark';
+          var metaTheme = document.querySelector('meta[name="theme-color"]');
+          if (metaTheme) metaTheme.setAttribute('content', '#1A0E4D');
+        }
+      } catch (e) {}
+    </script>
   </head>
-  <body class="bg-[#FAF8F5] text-[#171321] dark:bg-[#0D0B14] dark:text-[#F6F3EC] antialiased selection:bg-violet-600 selection:text-white">
+  <body class="bg-[#F7F5FB] text-[#1B1F1D] antialiased dark:bg-[#090714] dark:text-[#F5F3FF]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

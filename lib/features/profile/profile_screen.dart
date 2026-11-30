@@ -20,6 +20,7 @@ import '../support/presentation/support_screen.dart';
 import '../../core/widgets/brand_header.dart';
 import '../../core/widgets/brand_logo.dart';
 import '../guide/interactive_guide.dart';
+import '../guide/welcome_onboarding.dart';
 import '../home/presentation/main_tab_controller.dart';
 import '../support/data/support_models.dart';
 import '../support/data/support_service.dart';
@@ -951,6 +952,11 @@ Widget _appSettingsCard() {
               icon: const Icon(Icons.restart_alt, size: 16),
               label: const Text('إعادة تشغيل الدليل الإرشادي من البداية'),
             ),
+          TextButton.icon(
+            onPressed: () => WelcomeOnboarding.show(force: true),
+            icon: const Icon(Icons.auto_awesome_outlined, size: 16),
+            label: const Text('عرض جولة التعريف بالخدمات'),
+          ),
         ],
       ),
     );

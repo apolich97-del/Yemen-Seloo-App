@@ -1,2463 +1,1511 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
-  BarChart3,
-  Calculator,
-  Check,
-  ExternalLink,
-  Eye,
+  FileSpreadsheet,
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowRight,
+  ArrowUpRight,
+  Banknote,
+  CheckCircle2,
+  ChevronLeft,
+  Clock,
+  Compass,
+  CreditCard,
+  Gift,
   Globe,
   Headphones,
   LogOut,
   MapPin,
+  MessageSquareText,
   Moon,
-  Percent,
+  Package,
   Plus,
-  Printer,
-  RefreshCw,
+  Receipt,
+  RotateCcw,
   Shield,
+  SlidersHorizontal,
   Sun,
-  Tag,
+  Ticket,
   Trash2,
   Truck,
   UserCheck,
   Users,
   Wallet,
   X,
-  ZoomIn,
+  XCircle,
 } from 'lucide-react';
-import { compressImageToDataUrl } from '../config/firebase';
 import {
-  PAYMENT_ACCOUNTS,
-  ROLE_LABELS_AR,
-  ROLE_LABELS_EN,
+  CURRENCY_META,
+  ROLE_LABELS,
   YEMEN_GOVERNORATES,
-} from '../config/selooConfig';
-import { useSeloo } from '../context/SelooContext';
-import { BRAND_IMAGES, CATALOG_CATEGORIES } from '../data/seedData';
-import {
-  classifyBrandAndCategory,
-  computeCurrencyMatrix,
-  detectNonRefundable,
+  formatDateAr,
   formatMoney,
-  parseSheinShareInput,
-  sanitizeImageUrl,
-} from '../services/pricingService';
-import { SHIPPING_MILESTONES } from '../services/shipmentTrackingService';
-import {
-  AppCurrency,
-  CatalogItem,
-  Order,
-  OrderStatus,
-  ShippingMilestone,
-  StaffRole,
-} from '../types/seloo';
-import { AccountStatementView } from './AccountStatementView';
+  roundMoney,
+} from '../config/selooConfig';
+import { T } from '../config/themeTokens';
+import { useSeloo } from '../context/SelooContext';
+import { CUSTOMER_TIER_META, isSamePhone } from '../services/accountingStatementService';
+import { rateForCurrency } from '../services/pricingService';
+import type { Address, AppCurrency, PayoutMethod, UserRole } from '../types/seloo';
+import { AddressFormModal } from './AddressFormModal';
+import { BrandHeader } from './BrandHeader';
+import { BrandLogo } from './BrandLogo';
 
-export const ProfileScreen: React.FC = () => {
+export const ProfileScreen: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const {
     user,
-    signInGoogle,
-    signOutUser,
-    savedAccounts,
-    removeSavedAccount,
-    effectiveRole,
     isStaff,
-    isManager,
+    isPrimaryManager,
+    login,
+    logout,
+    switchRole,
+    updateProfile,
+    addresses,
+    defaultAddress,
+    deleteAddress,
+    setDefaultAddress,
+    closeSubView,
+    openSubView,
+    setActiveTab,
     theme,
+    setTheme,
     toggleTheme,
     language,
     setLanguage,
+    interactiveGuideEnabled,
+    setInteractiveGuideEnabled,
+    resetInteractiveGuide,
+    openOnboarding,
+    seenGuideKeys,
+    orders,
+    reviews,
+    coupons,
     currency,
-    setCurrencyModalOpen,
-    savedAddresses,
-    saveAddress,
-    deleteAddress,
+    setCurrency,
     settings,
-    saveAppSettings,
-    catalog,
-    upsertCatalogItem,
-    deleteCatalogItem,
-    allOrdersForStaff,
-    staffUpdateOrder,
-    managerArchiveDeleteOrder,
-    checkoutAlerts,
-    saveCheckoutAlert,
-    deleteCheckoutAlert,
-    staffInvites,
-    saveStaffInvite,
-    removeStaffInvite,
-    auditLogs,
-    deletedRecords,
-    supportMessages,
-    sendSupportMessage,
-    wallet,
+    walletBalanceSar,
+    walletMovements,
+    walletWithdrawals,
     requestWalletWithdrawal,
-    notifyToast,
+    resetSimulationData,
+    customers,
+    savedAccounts,
+    switchSavedAccount,
+    removeSavedAccount,
+    showToast,
   } = useSeloo();
 
-  const [section, setSection] = useState<'account' | 'wallet' | 'support' | 'admin'>(
-    isStaff ? 'admin' : 'account'
-  );
-  const [wdAmount, setWdAmount] = useState('');
-  const [wdBank, setWdBank] = useState('بنك الكريمي');
-  const [wdAcc, setWdAcc] = useState('');
-  const [adminTab, setAdminTab] = useState<
-    'rates' | 'orders' | 'reports' | 'catalog' | 'alerts' | 'staff' | 'audit'
-  >('orders');
+  const [firstName, setFirstName] = useState(user.firstName);
+  const [lastName, setLastName] = useState(user.lastName);
+  const [phone, setPhone] = useState(user.phone);
+  const [loginFirstName, setLoginFirstName] = useState('');
+  const [loginLastName, setLoginLastName] = useState('');
+  const [loginPhone, setLoginPhone] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginCity, setLoginCity] = useState('صنعاء');
+  const [loginDistrict, setLoginDistrict] = useState('');
+  const [loginAddressLine, setLoginAddressLine] = useState('');
 
-  const didAutoRouteStaff = useRef(false);
   useEffect(() => {
-    if (isStaff && !didAutoRouteStaff.current) {
-      didAutoRouteStaff.current = true;
-      setSection('admin');
-      if (effectiveRole === 'accounting') {
-        setAdminTab('reports');
-      } else if (effectiveRole === 'marketer') {
-        setAdminTab('catalog');
-      } else {
-        setAdminTab('orders');
-      }
-    }
-    if (!isStaff) {
-      didAutoRouteStaff.current = false;
-    }
-  }, [isStaff, effectiveRole]);
+    setFirstName(user.firstName);
+    setLastName(user.lastName);
+    setPhone(user.phone);
+  }, [user.uid, user.firstName, user.lastName, user.phone]);
 
-  // Support chat
-  const [chatText, setChatText] = useState('');
-
-  // Address form
-  const [addrName, setAddrName] = useState('');
-  const [addrPhone, setAddrPhone] = useState('');
-  const [addrCity, setAddrCity] = useState(YEMEN_GOVERNORATES[0].name);
-  const [addrDistrict, setAddrDistrict] = useState('');
-  const [addrLine, setAddrLine] = useState('');
-
-  // Admin: Exchange rates form
-  const [rateForm, setRateForm] = useState(settings);
-
-  // Admin: Catalog add + Margin Calculator + Discount + Batch import
-  const [catTitle, setCatTitle] = useState('');
-  const [catUrl, setCatUrl] = useState('');
-  const [catImgUrl, setCatImgUrl] = useState('');
-  const [catPriceSar, setCatPriceSar] = useState('');
-  const [catMarginSar, setCatMarginSar] = useState('15');
-  const [catMarginPct, setCatMarginPct] = useState('');
-  const [catCategory, setCatCategory] = useState(CATALOG_CATEGORIES[1]);
-  const [catNonRef, setCatNonRef] = useState(false);
-  const [batchLinks, setBatchLinks] = useState('');
-  const [discountItemId, setDiscountItemId] = useState<string | null>(null);
-  const [discountPctInput, setDiscountPctInput] = useState('15');
-
-  // Admin: Expanded Staff Order Preview + Zoomable Proof + Order Editor
-  const [previewOrder, setPreviewOrder] = useState<Order | null>(null);
-  const [zoomProofUrl, setZoomProofUrl] = useState<string | null>(null);
-  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
-  const [milestoneSel, setMilestoneSel] = useState<ShippingMilestone>(
-    ShippingMilestone.preparing
-  );
-  const [trackNo, setTrackNo] = useState('');
-  const [trackUrl, setTrackUrl] = useState('');
-  const [trackImgUrl, setTrackImgUrl] = useState('');
-  const [stageNote, setStageNote] = useState('');
-  const [replacementItemTitle, setReplacementItemTitle] = useState('');
-  const [replacementItemPrice, setReplacementItemPrice] = useState('');
-  const [priceSyncTotalSar, setPriceSyncTotalSar] = useState('');
-  const [priceSyncMsg, setPriceSyncMsg] = useState('');
-  const [deleteReason, setDeleteReason] = useState('');
-
-  // Admin: Financial Reports filters
-  const [reportPeriod, setReportPeriod] = useState<
-    'today' | '7d' | '30d' | 'all' | 'custom'
-  >('today');
-  const [reportAccountFilter, setReportAccountFilter] = useState<string>('all');
-  const [reportFromDate, setReportFromDate] = useState(() =>
-    new Date().toISOString().slice(0, 10)
-  );
-  const [reportToDate, setReportToDate] = useState(() =>
-    new Date().toISOString().slice(0, 10)
+  const currentCustomerRecord = useMemo(
+    () =>
+      customers.find((c) => c.uid === user.uid) ||
+      customers.find((c) => isSamePhone(c.phone, user.phone)) ||
+      null,
+    [customers, user.phone, user.uid],
   );
 
-  // Admin: Checkout alert form
-  const [alertTitle, setAlertTitle] = useState('');
-  const [alertMsg, setAlertMsg] = useState('');
-  const [alertSeverity, setAlertSeverity] = useState<'info' | 'warning' | 'urgent'>('warning');
-  const [alertAck, setAlertAck] = useState(false);
+  const [addressModalOpen, setAddressModalOpen] = useState(false);
+  const [editingAddress, setEditingAddress] = useState<Address | null>(null);
 
-  // Admin: Staff invite form
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteName, setInviteName] = useState('');
-  const [inviteRoleVal, setInviteRoleVal] = useState<StaffRole>('support');
+  // Customer Wallet Modal State
+  const [walletOpen, setWalletOpen] = useState(false);
+  const [walletModalTab, setWalletModalTab] = useState<'history' | 'withdraw'>('history');
+  const [withdrawAmountSar, setWithdrawAmountSar] = useState('');
+  const [withdrawMethod, setWithdrawMethod] = useState<PayoutMethod>('kuraimi');
+  const [withdrawAccountNo, setWithdrawAccountNo] = useState('');
+  const [withdrawHolder, setWithdrawHolder] = useState(
+    `${user.firstName} ${user.lastName}`.trim(),
+  );
+  const [withdrawNote, setWithdrawNote] = useState('');
 
-  const handleAddAddress = async (e: React.FormEvent) => {
+  const awaitingReviewCount = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status === 'delivered' &&
+          !o.review &&
+          !reviews.some((r) => r.orderId === o.id),
+      ).length,
+    [orders, reviews],
+  );
+
+  const activeCouponsCount = useMemo(
+    () => coupons.filter((c) => c.active).length,
+    [coupons],
+  );
+
+  const activeRate = rateForCurrency(currency, settings);
+  const walletLocalEquivalent = roundMoney(walletBalanceSar * activeRate, currency);
+
+  const handleSavePersonal = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!addrName.trim() || !addrPhone.trim() || !addrLine.trim()) {
-      notifyToast('أدخل الاسم ورقم الهاتف وتفاصيل العنوان', 'error');
+    updateProfile(firstName, lastName, phone);
+  };
+
+  const handleLoginSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const f = loginFirstName.trim();
+    const l = loginLastName.trim();
+    const cleanPhoneDigits = loginPhone.replace(/\D/g, '');
+    const emailTrimmed = loginEmail.trim();
+    const city = loginCity.trim() || 'صنعاء';
+    const district = loginDistrict.trim();
+    const addr = loginAddressLine.trim();
+
+    if (f.length < 2 || l.length < 2) {
+      showToast('الاسم الأول واللقب إلزاميان للتسجيل في يمن سيلو', 'error');
       return;
     }
-    await saveAddress({
-      id: `addr_${Date.now()}`,
-      label: `${addrCity}${addrDistrict ? ` - ${addrDistrict}` : ''}`,
-      receiverName: addrName.trim(),
-      phone: addrPhone.trim(),
-      city: addrCity,
-      district: addrDistrict.trim(),
-      line: addrLine.trim(),
+    if (!emailTrimmed && cleanPhoneDigits.length < 9) {
+      showToast('أدخل رقم هاتف صحيحاً (9 أرقام على الأقل) أو البريد الوظيفي', 'error');
+      return;
+    }
+    if (!emailTrimmed && (!city || addr.length < 4)) {
+      showToast('المحافظة والعنوان التفصيلي بيانات مطلوبة لإتمام تسجيل العميل', 'error');
+      return;
+    }
+
+    login({
+      firstName: f,
+      lastName: l,
+      phone: loginPhone.trim(),
+      email: emailTrimmed || undefined,
+      city,
+      district,
+      addressLine: addr || (emailTrimmed ? 'حساب موظف / إدارة يمن سيلو' : ''),
+      role: 'customer',
     });
-    setAddrName('');
-    setAddrPhone('');
-    setAddrDistrict('');
-    setAddrLine('');
   };
 
-  const handleSaveRates = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await saveAppSettings(rateForm);
-  };
-
-  const handleAddCatalogSingle = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const base = parseFloat(catPriceSar);
-    const margin = parseFloat(catMarginSar) || 0;
-    if (!catTitle.trim() || !Number.isFinite(base) || base <= 0) {
-      notifyToast('أدخل اسم المنتج والسعر الأساسي بالريال السعودي', 'error');
-      return;
-    }
-    const parsed = parseSheinShareInput(catUrl);
-    const gid = parsed[0]?.goodsId || `CAT-${Date.now().toString().slice(-6)}`;
-    const nr = detectNonRefundable(catTitle, catCategory);
-    const classified = classifyBrandAndCategory(catTitle, catUrl, catCategory);
-    await upsertCatalogItem({
-      title: catTitle.trim(),
-      goodsId: gid,
-      sourceUrl: parsed[0]?.url || catUrl.trim(),
-      imageUrl: sanitizeImageUrl(catImgUrl, BRAND_IMAGES.kaftan),
-      brand: classified.brand,
-      category: classified.category,
-      colors: ['أساسي'],
-      sizes: ['S', 'M', 'L', 'XL'],
-      basePriceSar: base,
-      marginSar: margin,
-      region: 'south',
-      badge: 'new',
-      active: true,
-      nonRefundable: catNonRef || nr.nonRefundable,
-      nonRefundableReason: catNonRef ? 'وسم غير قابل للاسترداد' : nr.reason,
-    });
-    setCatTitle('');
-    setCatUrl('');
-    setCatImgUrl('');
-    setCatPriceSar('');
-    setCatMarginPct('');
-  };
-
-  const handleApplyQuickDiscount = async (item: CatalogItem) => {
-    const pct = parseFloat(discountPctInput);
-    if (!Number.isFinite(pct) || pct <= 0 || pct >= 90) {
-      notifyToast('أدخل نسبة تخفيض صحيحة بين 1% و 89%', 'error');
-      return;
-    }
-    const currentTotal = item.basePriceSar + item.marginSar;
-    const originalTotal =
-      item.originalPriceSar && item.originalPriceSar > currentTotal
-        ? item.originalPriceSar
-        : currentTotal;
-    const targetTotal = Math.max(1, Number((currentTotal * (1 - pct / 100)).toFixed(2)));
-    const newBaseSar = Math.max(1, Number((targetTotal - item.marginSar).toFixed(2)));
-    const effectivePct = Math.max(
-      1,
-      Math.round(((originalTotal - (newBaseSar + item.marginSar)) / originalTotal) * 100)
-    );
-    await upsertCatalogItem(
-      {
-        title: item.title,
-        goodsId: item.goodsId,
-        sourceUrl: item.sourceUrl,
-        imageUrl: item.imageUrl,
-        brand: item.brand,
-        promoHeadline: `خصم خاص -${effectivePct}%`,
-        category: item.category,
-        colors: item.colors,
-        sizes: item.sizes,
-        sizePrices: item.sizePrices,
-        basePriceSar: newBaseSar,
-        marginSar: item.marginSar,
-        originalPriceSar: originalTotal,
-        discountPercent: effectivePct,
-        region: item.region,
-        badge: 'offer',
-        active: item.active,
-        nonRefundable: item.nonRefundable,
-        nonRefundableReason: item.nonRefundableReason,
-      },
-      item.id
-    );
-    setDiscountItemId(null);
-  };
-
-  // Financial Report computation per Bank Account + Period
-  const financialReport = useMemo(() => {
-    const now = new Date();
-    const startOfToday = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate()
-    ).getTime();
-
-    let minAt = 0;
-    let maxAt = Number.MAX_SAFE_INTEGER;
-    if (reportPeriod === 'today') {
-      minAt = startOfToday;
-    } else if (reportPeriod === '7d') {
-      minAt = now.getTime() - 7 * 86400_000;
-    } else if (reportPeriod === '30d') {
-      minAt = now.getTime() - 30 * 86400_000;
-    } else if (reportPeriod === 'custom') {
-      if (reportFromDate) {
-        minAt = new Date(`${reportFromDate}T00:00:00`).getTime();
-      }
-      if (reportToDate) {
-        maxAt = new Date(`${reportToDate}T23:59:59`).getTime();
-      }
-    }
-
-    const accountMap = new Map<string, (typeof PAYMENT_ACCOUNTS)[number]>();
-    PAYMENT_ACCOUNTS.forEach((a) => accountMap.set(a.id, a));
-
-    interface ReportTransferRow {
-      orderId: string;
-      orderNo: string;
-      customerName: string;
-      accountId: string;
-      accountTitleAr: string;
-      accountNumber: string;
-      currency: AppCurrency;
-      amountLocal: number;
-      amountSar: number;
-      senderName: string;
-      refNo: string;
-      approved: boolean;
-      at: number;
-      proofUrl: string;
-    }
-
-    const rows: ReportTransferRow[] = [];
-    for (const ord of allOrdersForStaff) {
-      if (ord.status === OrderStatus.cancelled) continue;
-      const amtLocal = Number(ord.payment?.amount || ord.paidTotalLocal || 0);
-      if (amtLocal <= 0) continue;
-      const at = Number(
-        ord.payment?.submittedAt || ord.payment?.confirmedAt || ord.createdAt || 0
-      );
-      if (at < minAt || at > maxAt) continue;
-
-      const accId = ord.payment?.accountId || 'unspecified';
-      if (reportAccountFilter !== 'all' && accId !== reportAccountFilter) continue;
-
-      const accMeta = accountMap.get(accId);
-      const rate = ord.exchangeRate > 0 ? ord.exchangeRate : 1;
-      const amountSar = amtLocal / rate;
-      const approved = Boolean(
-        ord.payment?.confirmedAt ||
-          ord.approvedAt ||
-          (ord.status !== OrderStatus.unpaid && ord.status !== OrderStatus.verifying)
-      );
-
-      rows.push({
-        orderId: ord.id,
-        orderNo: ord.orderNo,
-        customerName: ord.receiverName || ord.customerName || 'عميل يمن سيلو',
-        accountId: accId,
-        accountTitleAr:
-          accMeta?.titleAr || ord.payment?.accountTitleAr || 'حساب تحويل مباشر',
-        accountNumber:
-          ord.payment?.accountNumber || accMeta?.numbers[0] || '—',
-        currency: ord.currency,
-        amountLocal: amtLocal,
-        amountSar,
-        senderName: ord.payment?.senderName || ord.receiverName || '—',
-        refNo: ord.payment?.refNo || '—',
-        approved,
-        at,
-        proofUrl: ord.payment?.proofUrl || ord.proofImageUrl || '',
-      });
-    }
-
-    rows.sort((a, b) => b.at - a.at);
-
-    interface AccountAggregate {
-      accountId: string;
-      titleAr: string;
-      accountNumber: string;
-      count: number;
-      approvedCount: number;
-      totalSar: number;
-      byCurrency: Record<AppCurrency, number>;
-    }
-
-    const grouped = new Map<string, AccountAggregate>();
-    for (const r of rows) {
-      const existing = grouped.get(r.accountId) || {
-        accountId: r.accountId,
-        titleAr: r.accountTitleAr,
-        accountNumber: r.accountNumber,
-        count: 0,
-        approvedCount: 0,
-        totalSar: 0,
-        byCurrency: { south: 0, north: 0, sar: 0, usd: 0 },
-      };
-      existing.count += 1;
-      if (r.approved) existing.approvedCount += 1;
-      existing.totalSar += r.amountSar;
-      existing.byCurrency[r.currency] =
-        (existing.byCurrency[r.currency] || 0) + r.amountLocal;
-      grouped.set(r.accountId, existing);
-    }
-
-    const accountSummaries = Array.from(grouped.values()).sort(
-      (a, b) => b.totalSar - a.totalSar
-    );
-    const totalSar = rows.reduce((s, r) => s + r.amountSar, 0);
-    const approvedCount = rows.filter((r) => r.approved).length;
-
-    return {
-      rows,
-      accountSummaries,
-      totalSar,
-      approvedCount,
-      pendingCount: rows.length - approvedCount,
-    };
-  }, [allOrdersForStaff, reportPeriod, reportAccountFilter, reportFromDate, reportToDate]);
-
-  const handlePrintFinancialReport = () => {
-    const periodLabel =
-      reportPeriod === 'today'
-        ? 'تقرير اليوم'
-        : reportPeriod === '7d'
-        ? 'آخر 7 أيام'
-        : reportPeriod === '30d'
-        ? 'آخر 30 يوماً'
-        : reportPeriod === 'custom'
-        ? `من ${reportFromDate} إلى ${reportToDate}`
-        : 'جميع الفترات';
-
-    const accRowsHtml = financialReport.accountSummaries
-      .map(
-        (ag) => `<tr>
-          <td><strong>${ag.titleAr}</strong><br/><small>${ag.accountNumber}</small></td>
-          <td>${ag.count} (معتمد: ${ag.approvedCount})</td>
-          <td>${(Object.keys(ag.byCurrency) as AppCurrency[])
-            .filter((cur) => ag.byCurrency[cur] > 0)
-            .map((cur) => formatMoney(ag.byCurrency[cur], cur))
-            .join(' + ')}</td>
-          <td><strong>${ag.totalSar.toFixed(2)} SAR</strong></td>
-        </tr>`
-      )
-      .join('');
-
-    const detailRowsHtml = financialReport.rows
-      .map(
-        (r) => `<tr>
-          <td>${new Date(r.at).toLocaleDateString('ar-YE')}</td>
-          <td>${r.orderNo}</td>
-          <td>${r.customerName}</td>
-          <td>${r.accountTitleAr}</td>
-          <td>${formatMoney(r.amountLocal, r.currency)}</td>
-          <td>${r.amountSar.toFixed(2)} SAR</td>
-          <td>${r.refNo}</td>
-          <td>${r.approved ? 'معتمد' : 'قيد المراجعة'}</td>
-        </tr>`
-      )
-      .join('');
-
-    const html = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/>
-      <title>التقرير المالي للحوالات — ${settings.companyNameAr || 'يمن سيلو'}</title>
-      <style>
-        body{font-family:Tahoma,Arial,sans-serif;padding:24px;color:#171321;background:#fff}
-        h1{margin:0 0 6px;color:#5B21B6;font-size:20px}
-        .meta{font-size:12px;color:#5F5870;margin-bottom:14px}
-        .kpis{display:flex;gap:12px;margin-bottom:16px}
-        .kpi{flex:1;border:1px solid #E5E0EE;border-radius:10px;padding:10px;background:#FAF8F5}
-        table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:18px}
-        th,td{border:1px solid #E5E0EE;padding:7px;text-align:right}
-        th{background:#F3EFE9;font-weight:bold}
-        @media print{body{padding:8px}}
-      </style></head><body>
-      <h1>التقرير المالي للحوالات البنكية — ${settings.companyNameAr || 'يمن سيلو'}</h1>
-      <div class="meta">الفترة: ${periodLabel} · تاريخ الإصدار: ${new Date().toLocaleString('ar-YE')}</div>
-      <div class="kpis">
-        <div class="kpi">عدد الحوالات: <strong>${financialReport.rows.length}</strong></div>
-        <div class="kpi">المعتمدة: <strong>${financialReport.approvedCount}</strong></div>
-        <div class="kpi">قيد المراجعة: <strong>${financialReport.pendingCount}</strong></div>
-        <div class="kpi">الإجمالي المعادل: <strong>${financialReport.totalSar.toFixed(2)} SAR</strong></div>
+  const appSettingsCard = (
+    <div className="rounded-2xl border border-[#E9D5FF] bg-white p-4 shadow-xs space-y-4 dark:border-[#342370] dark:bg-[#130F24]">
+      <div className="flex items-center gap-2">
+        <SlidersHorizontal className="h-4 w-4 text-[#7C3AED] dark:text-[#A78BFA]" />
+        <h3 className="text-sm font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+          إعدادات التطبيق
+        </h3>
       </div>
-      <h3>ملخص حسب الحساب البنكي / المحفظة</h3>
-      <table><thead><tr><th>الحساب</th><th>العدد</th><th>المبالغ المحولة</th><th>المعادل SAR</th></tr></thead>
-      <tbody>${accRowsHtml || '<tr><td colspan="4">لا توجد بيانات</td></tr>'}</tbody></table>
-      <h3>تفاصيل الحوالات</h3>
-      <table><thead><tr><th>التاريخ</th><th>الطلب</th><th>العميل</th><th>الحساب</th><th>المبلغ</th><th>SAR</th><th>المرجع</th><th>الحالة</th></tr></thead>
-      <tbody>${detailRowsHtml || '<tr><td colspan="8">لا توجد حوالات مطابقة</td></tr>'}</tbody></table>
-      </body></html>`;
 
-    const iframe = document.createElement('iframe');
-    iframe.style.position = 'fixed';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    iframe.style.opacity = '0';
-    document.body.appendChild(iframe);
-    const doc = iframe.contentWindow?.document;
-    if (!doc || !iframe.contentWindow) {
-      iframe.remove();
-      return;
-    }
-    doc.open();
-    doc.write(html);
-    doc.close();
-    setTimeout(() => {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-      setTimeout(() => iframe.remove(), 1200);
-    }, 350);
-  };
+      {/* Theme Selector with both logos */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+            مظهر التطبيق وهوية الشعار
+          </span>
+          <span className="text-[11px] font-semibold text-[#6B7671] dark:text-[#A79CC8]">
+            {theme === 'dark' ? 'الليلي (أسود)' : 'النهاري (أبيض)'}
+          </span>
+        </div>
 
-  const handleBatchCatalogImport = async () => {
-    const entries = parseSheinShareInput(batchLinks);
-    if (entries.length === 0) {
-      notifyToast('لم يتم العثور على روابط شي إن صالحة', 'error');
-      return;
-    }
-    for (const ent of entries) {
-      const nr = detectNonRefundable(ent.titleHint);
-      await upsertCatalogItem({
-        title: ent.titleHint,
-        goodsId: ent.goodsId,
-        sourceUrl: ent.url,
-        imageUrl: BRAND_IMAGES.handbag,
-        category: 'أزياء نسائية',
-        colors: ['أساسي'],
-        sizes: ['S', 'M', 'L', 'XL'],
-        basePriceSar: ent.priceSarHint || 75,
-        marginSar: 15,
-        region: 'south',
-        badge: 'new',
-        active: true,
-        nonRefundable: nr.nonRefundable,
-        nonRefundableReason: nr.reason,
-      });
-    }
-    setBatchLinks('');
-    notifyToast(`تم استيراد ${entries.length} منتج للكتالوج دفعة واحدة`, 'success');
-  };
-
-  const openOrderEditor = (ord: Order) => {
-    setEditingOrder(ord);
-    setMilestoneSel(ord.shippingStage);
-    setTrackNo(ord.trackingNo);
-    setTrackUrl(ord.trackingUrl);
-    setTrackImgUrl(ord.trackingImageUrl);
-    setStageNote(ord.shippingStageNote);
-    setPriceSyncTotalSar(String(ord.totalSar));
-    setReplacementItemTitle(ord.items[0]?.title || '');
-    setReplacementItemPrice(String(ord.items[0]?.unitPriceSar || 0));
-  };
-
-  const handleTrackImgUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const dataUrl = await compressImageToDataUrl(file, 900, 0.72);
-    setTrackImgUrl(dataUrl);
-  };
-
-  return (
-    <div className="space-y-8 pb-16">
-      {/* Top Me Header & Role Badge */}
-      <div className="p-6 sm:p-8 rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-        {user ? (
-          <div className="flex items-center gap-4">
-            {user.photoURL ? (
-              <img
-                src={user.photoURL}
-                alt={user.displayName}
-                className="w-16 h-16 rounded-2xl object-cover border border-black/10"
-              />
-            ) : (
-              <div className="w-16 h-16 rounded-2xl bg-violet-600 text-white flex items-center justify-center text-2xl font-extrabold">
-                {user.displayName[0]}
-              </div>
-            )}
-            <div>
-              <h1 className="text-xl font-extrabold">{user.displayName}</h1>
-              <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">{user.email}</div>
-              <div className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-bold text-violet-700 dark:text-violet-300">
-                <Shield className="w-3.5 h-3.5" />
-                <span>
-                  {language === 'ar'
-                    ? ROLE_LABELS_AR[effectiveRole]
-                    : ROLE_LABELS_EN[effectiveRole]}
-                </span>
-              </div>
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setTheme('light')}
+            className={`flex flex-col items-center gap-2 rounded-2xl border p-3 text-center transition ${
+              theme === 'light'
+                ? 'border-[#7C3AED] bg-[#FAF7FF] ring-2 ring-[#7C3AED]/25 dark:bg-[#211746]'
+                : 'border-gray-200 bg-white hover:bg-gray-50 dark:border-[#2D2354] dark:bg-[#1B1536] dark:hover:bg-[#231B45]'
+            }`}
+          >
+            <BrandLogo forceTheme="light" className="h-14 w-14 border border-gray-200" />
+            <div className="flex items-center gap-1 text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+              <Sun className="h-3.5 w-3.5 text-amber-500" />
+              <span>الثيم الأبيض</span>
             </div>
-          </div>
-        ) : (
-          <div className="space-y-1.5">
-            <h1 className="text-xl font-extrabold">حسابي وإعداداتي (أنا)</h1>
-            <p className="text-sm text-[#5F5870] dark:text-[#A9A1BA]">
-              سجّل الدخول بحساب Google مباشرة بنقرة واحدة بدون نماذج مسبقة.
-            </p>
-          </div>
-        )}
+            <span className="text-[10px] text-[#6B7671] dark:text-[#A79CC8]">
+              نهاري مريح وواضح
+            </span>
+          </button>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {user ? (
-            <>
-              <button
-                type="button"
-                onClick={() => signInGoogle()}
-                className="px-4 py-2.5 rounded-xl border border-black/15 dark:border-white/15 text-xs font-bold flex items-center gap-1.5 hover:bg-black/5 dark:hover:bg-white/5"
-              >
-                <Users className="w-4 h-4" />
-                <span>إضافة / تبديل حساب Google</span>
-              </button>
-              <button
-                type="button"
-                onClick={signOutUser}
-                className="px-4 py-2.5 rounded-xl border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1.5 hover:bg-rose-500/10"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>تسجيل الخروج</span>
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => signInGoogle()}
-              className="px-6 py-3 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-sm font-bold"
+          <button
+            type="button"
+            onClick={() => setTheme('dark')}
+            className={`flex flex-col items-center gap-2 rounded-2xl border p-3 text-center transition ${
+              theme === 'dark'
+                ? 'border-[#7C3AED] bg-[#1F1449] ring-2 ring-[#7C3AED]/40'
+                : 'border-gray-200 bg-white hover:bg-gray-50 dark:border-[#2D2354] dark:bg-[#1B1536]'
+            }`}
+          >
+            <BrandLogo forceTheme="dark" className="h-14 w-14" />
+            <div
+              className={`flex items-center gap-1 text-xs font-extrabold ${
+                theme === 'dark' ? 'text-white' : 'text-[#1B1F1D] dark:text-[#F5F3FF]'
+              }`}
             >
-              تسجيل الدخول بحساب Google
-            </button>
-          )}
+              <Moon className="h-3.5 w-3.5 text-[#A78BFA]" />
+              <span>الثيم الأسود</span>
+            </div>
+            <span
+              className={`text-[10px] ${
+                theme === 'dark' ? 'text-[#C4B5FD]' : 'text-[#6B7671] dark:text-[#A79CC8]'
+              }`}
+            >
+              ليلي بهوية يمن سيلو الداكنة
+            </span>
+          </button>
         </div>
       </div>
 
-      {/* Point 8: Saved Accounts Switcher */}
-      {savedAccounts.length > 0 && (
-        <div className="p-5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-3">
-          <div className="text-xs font-bold text-[#5F5870] dark:text-[#A9A1BA] flex items-center gap-1.5">
-            <UserCheck className="w-4 h-4 text-violet-600" />
-            <span>الحسابات المسجلة على هذا الجهاز (تنقل فوري بدون إعادة إدخال البيانات)</span>
+      {/* Language, Currency & Default Location Quick Preferences */}
+      <div className="space-y-3 border-t border-gray-100 pt-3 dark:border-[#2D2354]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+            <Globe className="h-4 w-4 text-[#7C3AED] dark:text-[#A78BFA]" />
+            <span>اللغة المفضلة</span>
           </div>
-          <div className="flex flex-wrap gap-3">
-            {savedAccounts.map((acc) => {
-              const current = user?.uid === acc.uid;
+          <div className="inline-flex rounded-xl bg-[#FAF7FF] p-1 dark:bg-[#1B1536]">
+            {(
+              [
+                { key: 'ar', label: 'العربية' },
+                { key: 'en', label: 'English' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setLanguage(opt.key)}
+                className={`rounded-lg px-3 py-1 text-[11px] font-extrabold transition ${
+                  language === opt.key
+                    ? 'bg-[#7C3AED] text-white dark:bg-[#5B2EFF]'
+                    : 'text-[#6B7671] hover:text-[#1B1F1D] dark:text-[#A79CC8]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+            عملة العرض والتسعير الافتراضية
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {(['sar', 'usd', 'north', 'south'] as AppCurrency[]).map((cur) => {
+              const active = currency === cur;
               return (
-                <div
-                  key={acc.uid}
-                  className={`p-3 rounded-xl border flex items-center gap-3 ${
-                    current
-                      ? 'border-violet-600 bg-violet-600/8'
-                      : 'border-black/10 dark:border-white/10'
+                <button
+                  key={cur}
+                  type="button"
+                  onClick={() => setCurrency(cur)}
+                  className={`rounded-xl border px-2.5 py-2 text-[11px] font-bold transition ${
+                    active
+                      ? 'border-[#7C3AED] bg-[#FAF7FF] text-[#7C3AED] ring-1 ring-[#7C3AED] dark:border-[#5B2EFF] dark:bg-[#211746] dark:text-[#C4B5FD]'
+                      : 'border-gray-200 bg-white text-[#1B1F1D] hover:bg-gray-50 dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#DDD6FE]'
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => signInGoogle(acc.email)}
-                    className="text-start flex items-center gap-2.5"
-                  >
-                    <div className="w-9 h-9 rounded-full bg-violet-600/15 text-violet-700 dark:text-violet-300 font-bold flex items-center justify-center text-sm">
-                      {acc.displayName[0]}
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold">{acc.displayName}</div>
-                      <div className="text-[11px] text-[#5F5870] dark:text-[#A9A1BA]">
-                        {acc.email} · {ROLE_LABELS_AR[acc.role]}
-                      </div>
-                    </div>
-                  </button>
-                  {!current && (
-                    <button
-                      type="button"
-                      onClick={() => removeSavedAccount(acc.uid)}
-                      className="p-1 text-[#5F5870] hover:text-rose-600"
-                      aria-label="إزالة من القائمة"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
+                  {CURRENCY_META[cur].labelAr}
+                </button>
               );
             })}
           </div>
         </div>
-      )}
 
-      {/* Sub-navigation inside Me Tab */}
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => setSection('account')}
-          className={`px-4 py-2.5 rounded-xl text-xs font-bold border ${
-            section === 'account'
-              ? 'bg-violet-600 text-white border-violet-600'
-              : 'bg-white dark:bg-[#151122] border-black/10 dark:border-white/10'
-          }`}
-        >
-          التفضيلات والعناوين
-        </button>
-        <button
-          type="button"
-          onClick={() => setSection('wallet')}
-          className={`px-4 py-2.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 ${
-            section === 'wallet'
-              ? 'bg-violet-600 text-white border-violet-600'
-              : 'bg-white dark:bg-[#151122] border-black/10 dark:border-white/10'
-          }`}
-        >
-          <Wallet className="w-3.5 h-3.5" />
-          <span>محفظتي وكشف الحساب</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setSection('support')}
-          className={`px-4 py-2.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 ${
-            section === 'support'
-              ? 'bg-violet-600 text-white border-violet-600'
-              : 'bg-white dark:bg-[#151122] border-black/10 dark:border-white/10'
-          }`}
-        >
-          <Headphones className="w-3.5 h-3.5" />
-          <span>خدمة العملاء الذكية</span>
-        </button>
-        {isStaff && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E9D5FF] bg-[#FAF7FF]/60 px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#1B1536]">
+          <div className="flex items-center gap-2 min-w-0">
+            <MapPin className="h-4 w-4 shrink-0 text-[#7C3AED] dark:text-[#A78BFA]" />
+            <div className="min-w-0">
+              <div className="text-[11px] font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                الموقع والعنوان الافتراضي
+              </div>
+              <div className="truncate text-[10px] text-[#6B7671] dark:text-[#A79CC8]">
+                {defaultAddress
+                  ? `${defaultAddress.city}${defaultAddress.district ? ` — ${defaultAddress.district}` : ''} · ${defaultAddress.line}`
+                  : 'لم يتم تعيين عنوان افتراضي بعد'}
+              </div>
+            </div>
+          </div>
           <button
             type="button"
-            onClick={() => setSection('admin')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 ${
-              section === 'admin'
-                ? 'bg-amber-600 text-white border-amber-600'
-                : 'bg-white dark:bg-[#151122] border-amber-500/40 text-amber-700 dark:text-amber-300'
+            onClick={() => {
+              setEditingAddress(defaultAddress || null);
+              setAddressModalOpen(true);
+            }}
+            className="shrink-0 rounded-lg bg-[#7C3AED] px-2.5 py-1 text-[10px] font-extrabold text-white hover:bg-[#5B21B6] dark:bg-[#5B2EFF]"
+          >
+            {defaultAddress ? 'تعديل الموقع' : 'إضافة موقع'}
+          </button>
+        </div>
+      </div>
+
+      {/* Interactive Guide Notifications Toggle */}
+      <div className="space-y-2.5 border-t border-gray-100 pt-3 dark:border-[#2D2354]">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FAF7FF] text-[#7C3AED] dark:bg-[#241A4D] dark:text-[#A78BFA]">
+              <Compass className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                الإشعارات الإرشادية التفاعلية
+              </div>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-[#6B7671] dark:text-[#A79CC8]">
+                تظهر لك إشعارات تلقائية تشرح كل صفحة تتصفحها أو زر تضغطه لأول مرة.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={interactiveGuideEnabled}
+            onClick={() => setInteractiveGuideEnabled(!interactiveGuideEnabled)}
+            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full p-1 transition ${
+              interactiveGuideEnabled
+                ? 'bg-[#7C3AED] dark:bg-[#5B2EFF]'
+                : 'bg-gray-300 dark:bg-[#2D2354]'
             }`}
           >
-            <Shield className="w-3.5 h-3.5" />
-            <span>لوحة الإدارة والطاقم</span>
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                interactiveGuideEnabled ? '-translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF7FF] px-3 py-2 text-[11px] dark:bg-[#1B1536]">
+          <span className="font-semibold text-[#6B7671] dark:text-[#A79CC8]">
+            {interactiveGuideEnabled ? 'الحالة: مفعّل تلقائياً' : 'الحالة: متوقف'} · تمت معاينة{' '}
+            {seenGuideKeys.length} إرشاد
+          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={openOnboarding}
+              className="inline-flex items-center gap-1 font-bold text-[#7C3AED] hover:underline dark:text-[#A78BFA]"
+            >
+              <Compass className="h-3.5 w-3.5" />
+              <span>عرض جولة التعريف بالخدمات</span>
+            </button>
+            <button
+              type="button"
+              onClick={resetInteractiveGuide}
+              className="inline-flex items-center gap-1 font-bold text-[#7C3AED] hover:underline dark:text-[#A78BFA]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>إعادة عرض الإرشادات من البداية</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const savedAccountsCard = savedAccounts.length > 0 && (
+    <div className="rounded-2xl border border-[#E9D5FF] bg-white p-4 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Users className="h-4 w-4 text-[#7C3AED] dark:text-[#A78BFA]" />
+          <h3 className="text-sm font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+            الحسابات المسجلة والتنقل بينها ({savedAccounts.length})
+          </h3>
+        </div>
+        {user.isSignedIn && (
+          <button
+            type="button"
+            onClick={logout}
+            className="inline-flex items-center gap-1 rounded-xl border border-[#E9D5FF] bg-[#FAF7FF] px-2.5 py-1 text-[11px] font-bold text-[#7C3AED] hover:bg-[#F3EBFF] dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#C4B5FD]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>إضافة / تسجيل حساب آخر</span>
           </button>
         )}
       </div>
 
-      {/* SECTION 1: Account Preferences & Addresses */}
-      {section === 'account' && (
-        <div className="grid lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-5 p-6 rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-4">
-            <h2 className="font-extrabold text-base">تخصيص الواجهة والإعدادات</h2>
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="w-full p-4 rounded-2xl border border-black/10 dark:border-white/10 flex items-center justify-between hover:border-violet-500/50"
+      <div className="space-y-2">
+        {savedAccounts.map((acc) => {
+          const isCurrent = user.isSignedIn && user.uid === acc.uid;
+          const displayName = `${acc.firstName} ${acc.lastName}`.trim() || acc.email || acc.phone;
+          return (
+            <div
+              key={acc.uid}
+              className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 transition ${
+                isCurrent
+                  ? 'border-[#7C3AED] bg-[#FAF7FF] dark:border-[#5B2EFF] dark:bg-[#211746]'
+                  : 'border-gray-200 bg-white dark:border-[#2D2354] dark:bg-[#1B1536]'
+              }`}
             >
-              <div className="flex items-center gap-3">
-                {theme === 'dark' ? (
-                  <Moon className="w-5 h-5 text-violet-400" />
-                ) : (
-                  <Sun className="w-5 h-5 text-amber-600" />
-                )}
-                <div className="text-start">
-                  <div className="font-bold text-sm">المظهر (الثيم)</div>
-                  <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                    {theme === 'dark' ? 'الوضع الليلي مفعّل' : 'الوضع النهاري مفعّل'}
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#7C3AED]/15 text-xs font-black text-[#7C3AED] dark:bg-[#5B2EFF]/30 dark:text-[#DDD6FE]">
+                  {displayName.slice(0, 1)}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                      {displayName}
+                    </span>
+                    <span className="rounded-md bg-[#FAF7FF] px-1.5 py-0.5 text-[10px] font-bold text-[#7C3AED] dark:bg-[#130F24] dark:text-[#C4B5FD]">
+                      {ROLE_LABELS[acc.role]}
+                    </span>
+                    {isCurrent && (
+                      <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        النشط حالياً
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate text-[10px] text-[#6B7671] dark:text-[#A79CC8]" dir="ltr">
+                    {acc.phone || acc.email}
                   </div>
                 </div>
               </div>
-              <span className="text-xs font-bold text-violet-700 dark:text-violet-300">
-                تبديل
-              </span>
-            </button>
 
-            <button
-              type="button"
-              onClick={() => setCurrencyModalOpen(true)}
-              className="w-full p-4 rounded-2xl border border-black/10 dark:border-white/10 flex items-center justify-between hover:border-violet-500/50"
-            >
-              <div className="flex items-center gap-3">
-                <RefreshCw className="w-5 h-5 text-violet-600 dark:text-violet-400" />
-                <div className="text-start">
-                  <div className="font-bold text-sm">العملة ومنطقة الصرف</div>
-                  <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                    {currency === 'south'
-                      ? 'ريال يمني — جنوب'
-                      : currency === 'north'
-                      ? 'ريال يمني — شمال'
-                      : currency === 'usd'
-                      ? 'الدولار الأمريكي (USD)'
-                      : 'الريال السعودي (SAR)'}
-                  </div>
-                </div>
-              </div>
-              <span className="text-xs font-bold text-violet-700 dark:text-violet-300">
-                تغيير
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setLanguage(language === 'ar' ? 'en' : 'ar')}
-              className="w-full p-4 rounded-2xl border border-black/10 dark:border-white/10 flex items-center justify-between hover:border-violet-500/50"
-            >
-              <div className="flex items-center gap-3">
-                <Globe className="w-5 h-5 text-violet-600 dark:text-violet-400" />
-                <div className="text-start">
-                  <div className="font-bold text-sm">لغة التطبيق</div>
-                  <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                    {language === 'ar' ? 'العربية (RTL)' : 'English (LTR)'}
-                  </div>
-                </div>
-              </div>
-              <span className="text-xs font-bold text-violet-700 dark:text-violet-300">
-                {language === 'ar' ? 'EN' : 'AR'}
-              </span>
-            </button>
-          </div>
-
-          <div className="lg:col-span-7 p-6 rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-5">
-            <div className="flex items-center gap-2 font-extrabold text-base">
-              <MapPin className="w-5 h-5 text-violet-600 dark:text-violet-400" />
-              <span>العناوين المحفوظة ({savedAddresses.length})</span>
-            </div>
-
-            {savedAddresses.length > 0 && (
-              <div className="space-y-2.5">
-                {savedAddresses.map((a) => (
-                  <div
-                    key={a.id}
-                    className="p-3.5 rounded-2xl bg-[#F3EFE9] dark:bg-[#1E1830] flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div>
-                      <div className="font-bold text-sm">
-                        {a.receiverName} · <span className="font-mono-num">{a.phone}</span>
-                      </div>
-                      <div className="text-[#5F5870] dark:text-[#A9A1BA]">
-                        {a.city}
-                        {a.district ? ` - ${a.district}` : ''} — {a.line}
-                      </div>
-                    </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!isCurrent && (
+                  <>
                     <button
                       type="button"
-                      onClick={() => deleteAddress(a.id)}
-                      className="p-1.5 text-rose-600 hover:bg-rose-500/10 rounded-lg"
+                      onClick={() => switchSavedAccount(acc.uid)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#7C3AED] px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-[#5B21B6] dark:bg-[#5B2EFF]"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <ArrowLeftRight className="h-3 w-3" />
+                      <span>تبديل</span>
                     </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <form onSubmit={handleAddAddress} className="space-y-3 pt-3 border-t border-black/10 dark:border-white/10">
-              <div className="text-xs font-bold">إضافة عنوان جديد (المديرية اختيارية)</div>
-              <div className="grid sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  value={addrName}
-                  onChange={(e) => setAddrName(e.target.value)}
-                  placeholder="اسم المستلم *"
-                  className="px-3.5 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-sm"
-                />
-                <input
-                  type="tel"
-                  value={addrPhone}
-                  onChange={(e) => setAddrPhone(e.target.value)}
-                  placeholder="رقم الهاتف *"
-                  className="px-3.5 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-sm font-mono-num"
-                />
-                <select
-                  value={addrCity}
-                  onChange={(e) => setAddrCity(e.target.value)}
-                  className="px-3.5 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-sm"
-                >
-                  {YEMEN_GOVERNORATES.map((g) => (
-                    <option key={g.name} value={g.name}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  value={addrDistrict}
-                  onChange={(e) => setAddrDistrict(e.target.value)}
-                  placeholder="المديرية / الحي (اختياري)"
-                  className="px-3.5 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-sm"
-                />
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={addrLine}
-                  onChange={(e) => setAddrLine(e.target.value)}
-                  placeholder="الشارع أو أقرب معلم *"
-                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-sm"
-                />
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold shrink-0"
-                >
-                  حفظ
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* SECTION: Wallet & Simplified 4-Currency Account Statement */}
-      {section === 'wallet' && (
-        <div className="space-y-6">
-          <AccountStatementView />
-
-          <div className="grid lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-5 p-6 rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-4">
-              <div className="text-xs font-semibold text-[#5F5870] dark:text-[#A9A1BA]">
-                رصيد محفظة يمن سيلو المتاح
-              </div>
-              <div className="text-3xl font-extrabold font-mono-num text-violet-700 dark:text-violet-300">
-                {wallet.balanceSar.toFixed(2)} SAR
-              </div>
-              <div className="text-xs font-mono-num text-[#5F5870] dark:text-[#A9A1BA]">
-                شمال: {Math.round(wallet.balanceSar * settings.rateNorth).toLocaleString('en-US')} ر.ي · جنوب:{' '}
-                {Math.round(wallet.balanceSar * settings.rateSouth).toLocaleString('en-US')} ر.ي
-              </div>
-
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const amt = parseFloat(wdAmount);
-                  await requestWalletWithdrawal(amt, wdBank, wdAcc);
-                  setWdAmount('');
-                  setWdAcc('');
-                }}
-                className="space-y-2.5 pt-3 border-t border-black/10 dark:border-white/10"
-              >
-                <div className="text-xs font-bold">طلب سحب رصيد نقدي</div>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={wdAmount}
-                  onChange={(e) => setWdAmount(e.target.value)}
-                  placeholder="المبلغ بـ SAR"
-                  className="w-full px-3.5 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs font-mono-num"
-                />
-                <input
-                  type="text"
-                  value={wdBank}
-                  onChange={(e) => setWdBank(e.target.value)}
-                  placeholder="البنك أو المحفظة (كريمي / جيب / قطيبي)"
-                  className="w-full px-3.5 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs"
-                />
-                <input
-                  type="text"
-                  value={wdAcc}
-                  onChange={(e) => setWdAcc(e.target.value)}
-                  placeholder="رقم الحساب *"
-                  className="w-full px-3.5 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs font-mono-num"
-                />
-                <button
-                  type="submit"
-                  className="w-full py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold"
-                >
-                  إرسال طلب سحب
-                </button>
-              </form>
-            </div>
-
-            <div className="lg:col-span-7 p-6 rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-4">
-              <h2 className="font-extrabold text-base">حركات المحفظة النقدية</h2>
-              {wallet.movements.length === 0 ? (
-                <div className="py-12 text-center text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                  لا توجد حركات مالية مسجلة في المحفظة حتى الآن.
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {wallet.movements.map((mv) => (
-                    <div
-                      key={mv.id}
-                      className="p-3.5 rounded-2xl bg-[#FAF8F5] dark:bg-[#0D0B14] flex items-center justify-between text-xs"
+                    <button
+                      type="button"
+                      onClick={() => removeSavedAccount(acc.uid)}
+                      title="إزالة من القائمة"
+                      className="rounded-lg p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40"
                     >
-                      <div>
-                        <div className="font-bold">{mv.note}</div>
-                        <div className="text-[11px] text-[#5F5870] dark:text-[#A9A1BA]">
-                          {new Date(mv.at).toLocaleString('ar-YE')}
-                        </div>
-                      </div>
-                      <span
-                        className={`font-mono-num font-extrabold ${
-                          mv.type === 'credit' ? 'text-emerald-600' : 'text-rose-600'
-                        }`}
-                      >
-                        {mv.type === 'credit' ? '+' : '-'}
-                        {mv.amountSar.toFixed(2)} SAR
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          );
+        })}
+      </div>
+    </div>
+  );
 
-      {/* SECTION 2: Smart Support Chat */}
-      {section === 'support' && (
-        <div className="max-w-3xl rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] p-6 space-y-5">
-          <div className="flex items-center justify-between border-b border-black/10 dark:border-white/10 pb-3">
-            <div>
-              <h2 className="font-extrabold text-base">مركز خدمة العملاء والدعم المباشر</h2>
-              <p className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                ردود سريعة للأسئلة الشائعة وتحويل مباشر لموظفي يمن سيلو.
-              </p>
-            </div>
-            <span className="text-xs font-mono-num text-violet-700 dark:text-violet-300 font-bold">
-              {settings.supportPhone}
+  return (
+    <div
+      className={`min-h-screen bg-[#F7F5FB] dark:bg-[#090714] ${
+        embedded ? 'pb-24' : 'pb-14'
+      }`}
+    >
+      {!embedded && (
+        <header className="sticky top-0 z-20 flex items-center justify-between border-b border-gray-100 bg-white px-4 py-3 dark:border-[#2D2354] dark:bg-[#130F24]">
+          <button
+            type="button"
+            onClick={closeSubView}
+            className="rounded-xl p-2 text-[#1B1F1D] hover:bg-gray-100 dark:text-[#F5F3FF] dark:hover:bg-[#221A40]"
+          >
+            <ArrowRight className="h-5 w-5" />
+          </button>
+          <div className="flex items-center gap-2">
+            <BrandLogo className="h-7 w-7" roundedClass="rounded-lg" />
+            <span className="text-base font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+              حسابي والإعدادات
             </span>
           </div>
-
-          {/* Quick Smart FAQ shortcuts */}
-          <div className="flex flex-wrap gap-2">
-            {[
-              'كم مدة الشحن إلى اليمن؟',
-              'كيف يعمل الدفع الآجل 50%؟',
-              'كيف أتابع مراحل شحنتي؟',
-            ].map((q) => (
-              <button
-                key={q}
-                type="button"
-                onClick={() => sendSupportMessage(q)}
-                className="px-3 py-1.5 rounded-xl bg-[#F3EFE9] dark:bg-[#1E1830] text-xs font-semibold hover:bg-violet-600 hover:text-white transition-colors"
-              >
-                {q}
-              </button>
-            ))}
-          </div>
-
-          <div className="h-64 overflow-y-auto space-y-2.5 p-3 rounded-2xl bg-[#FAF8F5] dark:bg-[#0D0B14] border border-black/5 dark:border-white/5">
-            {supportMessages.length === 0 ? (
-              <div className="text-xs text-center text-[#5F5870] dark:text-[#A9A1BA] py-16">
-                اكتب استفسارك أو رقم طلبك ليصلك رد الفريق فوراً.
-              </div>
-            ) : (
-              supportMessages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`max-w-[80%] p-3 rounded-2xl text-xs ${
-                    m.isStaff
-                      ? 'bg-[#F3EFE9] dark:bg-[#1E1830] mr-auto'
-                      : 'bg-violet-600 text-white ml-auto'
-                  }`}
-                >
-                  <div className="font-bold mb-0.5 opacity-80">{m.senderName}</div>
-                  <div>{m.text}</div>
-                </div>
-              ))
-            )}
-          </div>
-
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!chatText.trim()) return;
-              await sendSupportMessage(chatText);
-              setChatText('');
-            }}
-            className="flex gap-2"
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={theme === 'dark' ? 'التبديل للثيم الأبيض' : 'التبديل للثيم الأسود'}
+            className="rounded-xl p-2 text-[#1B1F1D] transition hover:bg-gray-100 dark:text-[#F5F3FF] dark:hover:bg-[#221A40]"
           >
-            <input
-              type="text"
-              value={chatText}
-              onChange={(e) => setChatText(e.target.value)}
-              placeholder="اكتب رسالتك هنا..."
-              className="flex-1 px-4 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-sm"
-            />
-            <button
-              type="submit"
-              className="px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-bold"
-            >
-              إرسال
-            </button>
-          </form>
-        </div>
+            {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+          </button>
+        </header>
       )}
 
-      {/* SECTION 3: Role-Gated Staff & Manager Console */}
-      {section === 'admin' && isStaff && (
-        <div className="space-y-6">
-          <div className="flex flex-wrap gap-2 border-b border-black/10 dark:border-white/10 pb-3">
-            {[
-              { k: 'orders' as const, label: 'الطلبات والشحن والتتبع' },
-              { k: 'reports' as const, label: 'التقارير المالية' },
-              { k: 'catalog' as const, label: 'استوديو الكتالوج والاستيراد' },
-              { k: 'alerts' as const, label: 'تنبيهات صفحة الدفع' },
-              ...(isManager
-                ? [
-                    { k: 'rates' as const, label: 'أسعار الصرف والإعدادات' },
-                    { k: 'staff' as const, label: 'توزيع أدوار الطاقم' },
-                    { k: 'audit' as const, label: 'سجل التدقيق والمحذوفات' },
-                  ]
-                : []),
-            ].map((tab) => (
-              <button
-                key={tab.k}
-                type="button"
-                onClick={() => {
-                  setRateForm(settings);
-                  setAdminTab(tab.k);
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold border ${
-                  adminTab === tab.k
-                    ? 'bg-[#171321] dark:bg-violet-600 text-white border-transparent'
-                    : 'bg-white dark:bg-[#151122] border-black/10 dark:border-white/10'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {/* ADMIN: Live Exchange Rates */}
-          {adminTab === 'rates' && isManager && (
-            <form
-              onSubmit={handleSaveRates}
-              className="p-6 rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-5"
-            >
-              <h3 className="font-extrabold text-base">
-                تعديل أسعار الصرف المركزية (تنعكس لحظياً في الويب والتطبيق)
-              </h3>
-              <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                <div>
-                  <label className="text-xs font-bold block mb-1">صرف السعودي — شمال</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={rateForm.rateNorth}
-                    onChange={(e) =>
-                      setRateForm({ ...rateForm, rateNorth: parseFloat(e.target.value) || 0 })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-sm font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-bold block mb-1">صرف السعودي — جنوب</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={rateForm.rateSouth}
-                    onChange={(e) =>
-                      setRateForm({ ...rateForm, rateSouth: parseFloat(e.target.value) || 0 })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-sm font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-bold block mb-1">صرف الدولار — شمال</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={rateForm.usdRateNorth}
-                    onChange={(e) =>
-                      setRateForm({ ...rateForm, usdRateNorth: parseFloat(e.target.value) || 0 })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-sm font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-bold block mb-1">صرف الدولار — جنوب</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={rateForm.usdRateSouth}
-                    onChange={(e) =>
-                      setRateForm({ ...rateForm, usdRateSouth: parseFloat(e.target.value) || 0 })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-sm font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-bold block mb-1">الريال السعودي مقابل الدولار</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={rateForm.sarPerUsd}
-                    onChange={(e) =>
-                      setRateForm({ ...rateForm, sarPerUsd: parseFloat(e.target.value) || 3.75 })
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-sm font-mono-num"
-                  />
-                </div>
-              </div>
-              <button
-                type="submit"
-                className="px-6 py-3 rounded-xl bg-violet-600 text-white text-xs font-bold"
-              >
-                حفظ وتطبيق الأسعار لحظياً
-              </button>
-            </form>
-          )}
-
-          {/* ADMIN: Orders, Split Shipping Milestones, Price Sync, Replacement, Manager Archive-Delete */}
-          {adminTab === 'orders' && (
-            <div className="space-y-4">
-              {editingOrder && (
-                <div className="p-6 rounded-3xl border border-violet-500/40 bg-white dark:bg-[#151122] space-y-5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-extrabold text-base">
-                      إدارة الطلب <span className="font-mono-num text-violet-600">{editingOrder.orderNo}</span>
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setEditingOrder(null)}
-                      className="text-xs font-bold text-[#5F5870] hover:underline"
-                    >
-                      إغلاق المحرر
-                    </button>
-                  </div>
-
-                  {/* Quick Approval & Status */}
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        staffUpdateOrder(
-                          editingOrder.id,
-                          {
-                            status: OrderStatus.processing,
-                            shippingStage: ShippingMilestone.preparing,
-                            paidTotalLocal: editingOrder.upfrontDueLocal,
-                            remainingLocal: Math.max(
-                              0,
-                              editingOrder.totalLocal - editingOrder.upfrontDueLocal
-                            ),
-                            approvedByName: user?.displayName || 'المحاسبة',
-                            note: 'تم اعتماد الحوالة والبدء بشراء القطع',
-                          },
-                          'اعتماد حوالة'
-                        )
-                      }
-                      className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>اعتماد الحوالة وبدء التجهيز</span>
-                    </button>
-                  </div>
-
-                  {/* Split Shipping Milestones & Tracking */}
-                  <div className="p-4 rounded-2xl bg-[#F3EFE9] dark:bg-[#1E1830] space-y-3">
-                    <div className="text-xs font-bold flex items-center gap-1.5">
-                      <Truck className="w-4 h-4 text-violet-600" />
-                      <span>تحديث مرحلة الشحن المقسمة والتتبع (الصين ← الإمارات ← السعودية ← اليمن)</span>
-                    </div>
-                    <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                      <select
-                        value={milestoneSel}
-                        onChange={(e) => setMilestoneSel(e.target.value as ShippingMilestone)}
-                        className="px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-xs"
-                      >
-                        {SHIPPING_MILESTONES.map((m) => (
-                          <option key={m.key} value={m.key}>
-                            {m.emoji} {m.labelAr}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        value={trackNo}
-                        onChange={(e) => setTrackNo(e.target.value)}
-                        placeholder="رقم التتبع"
-                        className="px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-xs font-mono-num"
-                      />
-                      <input
-                        type="url"
-                        value={trackUrl}
-                        onChange={(e) => setTrackUrl(e.target.value)}
-                        placeholder="رابط تتبع شركة الشحن"
-                        className="px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-xs"
-                      />
-                      <input
-                        type="text"
-                        value={stageNote}
-                        onChange={(e) => setStageNote(e.target.value)}
-                        placeholder="ملاحظة للعميل..."
-                        className="px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-xs"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="text-xs font-bold text-violet-700 dark:text-violet-300 cursor-pointer">
-                        + إرفاق صورة التتبع {trackImgUrl ? '(تم الإرفاق ✓)' : ''}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={handleTrackImgUpload}
-                          className="hidden"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const meta =
-                            SHIPPING_MILESTONES.find((m) => m.key === milestoneSel) ||
-                            SHIPPING_MILESTONES[0];
-                          staffUpdateOrder(
-                            editingOrder.id,
-                            {
-                              status: meta.mappedStatus,
-                              shippingStage: milestoneSel,
-                              shippingStageNote: stageNote,
-                              trackingNo: trackNo,
-                              trackingUrl: trackUrl,
-                              trackingImageUrl: trackImgUrl,
-                              note: `${meta.emoji} ${meta.labelAr}${
-                                stageNote ? ` — ${stageNote}` : ''
-                              }`,
-                            },
-                            'تحديث مرحلة الشحن والتتبع'
-                          );
-                        }}
-                        className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold"
-                      >
-                        حفظ المرحلة وإشعار العميل
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Price Sync + Smart Replacement after 24h */}
-                  <div className="grid md:grid-cols-2 gap-4">
-                    <div className="p-4 rounded-2xl border border-black/10 dark:border-white/10 space-y-2.5">
-                      <div className="text-xs font-bold">إرسال مقترح مزامنة سعر للعميل</div>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={priceSyncTotalSar}
-                        onChange={(e) => setPriceSyncTotalSar(e.target.value)}
-                        placeholder="الإجمالي المقترح SAR"
-                        className="w-full px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs font-mono-num"
-                      />
-                      <input
-                        type="text"
-                        value={priceSyncMsg}
-                        onChange={(e) => setPriceSyncMsg(e.target.value)}
-                        placeholder="سبب التعديل..."
-                        className="w-full px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const pSar = parseFloat(priceSyncTotalSar) || editingOrder.totalSar;
-                          const pLocal = Math.round(pSar * editingOrder.exchangeRate);
-                          staffUpdateOrder(
-                            editingOrder.id,
-                            {
-                              priceSyncStatus: 'pending_customer',
-                              priceSyncNote: priceSyncMsg || 'تغير سعر القطعة في المصدر',
-                              proposedTotalSar: pSar,
-                              proposedTotalLocal: pLocal,
-                              proposedItems: editingOrder.items,
-                              note: `طلب موافقة العميل على تعديل السعر إلى ${pSar.toFixed(2)} SAR`,
-                            },
-                            'طلب مزامنة سعر'
-                          );
-                        }}
-                        className="px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold"
-                      >
-                        إرسال طلب موافقة للعميل
-                      </button>
-                      {editingOrder.priceSyncStatus === 'accepted' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const diff =
-                              editingOrder.proposedTotalLocal - editingOrder.totalLocal;
-                            staffUpdateOrder(
-                              editingOrder.id,
-                              {
-                                totalSar: editingOrder.proposedTotalSar,
-                                totalLocal: editingOrder.proposedTotalLocal,
-                                remainingLocal: Math.max(
-                                  0,
-                                  editingOrder.remainingLocal + diff
-                                ),
-                                priceSyncStatus: '',
-                                note: 'تم تطبيق السعر الجديد المعتمد من العميل',
-                              },
-                              'تطبيق مزامنة السعر'
-                            );
-                          }}
-                          className="w-full px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold"
-                        >
-                          العميل وافق — تطبيق السعر الجديد الآن ✓
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="p-4 rounded-2xl border border-black/10 dark:border-white/10 space-y-2.5">
-                      <div className="text-xs font-bold">تنبيه نفاد قطعة بعد 24 ساعة (البديل الذكي)</div>
-                      <input
-                        type="text"
-                        value={replacementItemTitle}
-                        onChange={(e) => setReplacementItemTitle(e.target.value)}
-                        placeholder="اسم القطعة النافدة"
-                        className="w-full px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs"
-                      />
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={replacementItemPrice}
-                        onChange={(e) => setReplacementItemPrice(e.target.value)}
-                        placeholder="سعرها SAR"
-                        className="w-full px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs font-mono-num"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const p = parseFloat(replacementItemPrice) || 0;
-                          staffUpdateOrder(
-                            editingOrder.id,
-                            {
-                              replacementStatus: 'pending_customer',
-                              replacementAlert: `نفدت القطعة (${replacementItemTitle}) — يرجى إرسال رابط بديل بنفس القيمة أو بتسوية الفارق`,
-                              replacementProposal: {
-                                targetItemTitle: replacementItemTitle,
-                                targetItemPriceSar: p,
-                              },
-                              note: `تنبيه نفاد قطعة (${replacementItemTitle}) لطلب بديل ذكي`,
-                            },
-                            'طلب بديل ذكي بعد 24 ساعة'
-                          );
-                        }}
-                        className="px-3.5 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold"
-                      >
-                        تفعيل تنبيه البديل الذكي
-                      </button>
-
-                      {editingOrder.replacementStatus === 'pending_admin' &&
-                        editingOrder.replacementProposal?.replacementTitle && (
-                          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2 text-xs">
-                            <div className="font-bold">
-                              بديل العميل: {editingOrder.replacementProposal.replacementTitle} (
-                              {editingOrder.replacementProposal.replacementPriceSar} SAR)
-                            </div>
-                            <div className="text-[#5F5870] dark:text-[#A9A1BA]">
-                              {editingOrder.replacementProposal.settlementNote}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const prop = editingOrder.replacementProposal!;
-                                const diffSar = prop.diffSar || 0;
-                                const diffLocal = Math.round(
-                                  diffSar * editingOrder.exchangeRate
-                                );
-                                const nextItems = [
-                                  ...editingOrder.items,
-                                  {
-                                    goodsId: `REP-${Date.now().toString().slice(-5)}`,
-                                    sku: 'REPLACEMENT',
-                                    title: prop.replacementTitle || 'بديل معتمد',
-                                    imageUrl: prop.replacementImageUrl || '',
-                                    size: 'One Size',
-                                    color: 'بديل',
-                                    qty: 1,
-                                    unitPriceSar: prop.replacementPriceSar || 0,
-                                    productUrl: prop.replacementUrl || '',
-                                    nonRefundable: false,
-                                    nonRefundableReason: '',
-                                    isReplacement: true,
-                                    replacedFromTitle: prop.targetItemTitle,
-                                    replacementNote: prop.settlementNote,
-                                  },
-                                ];
-                                staffUpdateOrder(
-                                  editingOrder.id,
-                                  {
-                                    replacementStatus: 'approved',
-                                    items: nextItems,
-                                    totalSar: Math.max(0, editingOrder.totalSar + diffSar),
-                                    totalLocal: Math.max(0, editingOrder.totalLocal + diffLocal),
-                                    remainingLocal: Math.max(
-                                      0,
-                                      editingOrder.remainingLocal + diffLocal
-                                    ),
-                                    note: `تم اعتماد البديل (${prop.replacementTitle}) — ${prop.settlementNote}`,
-                                  },
-                                  'اعتماد البديل الذكي'
-                                );
-                              }}
-                              className="w-full py-2 rounded-xl bg-emerald-600 text-white font-bold"
-                            >
-                              اعتماد البديل وتسجيله في الطلب ✓
-                            </button>
-                          </div>
-                        )}
-                    </div>
-                  </div>
-
-                  {/* Point 15: Manager Archive & Delete */}
-                  {isManager && (
-                    <div className="p-4 rounded-2xl border border-rose-500/30 bg-rose-500/5 flex flex-wrap items-center gap-2.5">
-                      <input
-                        type="text"
-                        value={deleteReason}
-                        onChange={(e) => setDeleteReason(e.target.value)}
-                        placeholder="سبب حذف وأرشفة الطلب (إلزامي للتدقيق)..."
-                        className="flex-1 px-3 py-2 rounded-xl border border-rose-500/30 bg-white dark:bg-[#151122] text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await managerArchiveDeleteOrder(editingOrder, deleteReason || 'حذف إداري');
-                          setEditingOrder(null);
-                          setDeleteReason('');
-                        }}
-                        className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold"
-                      >
-                        حذف ونقل لسجل المحذوفات
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="space-y-2.5">
-                {allOrdersForStaff.length === 0 ? (
-                  <div className="p-8 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] text-center text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                    لا توجد طلبات مسجلة حتى الآن أو جاري المزامنة مع السحابة.
-                  </div>
-                ) : (
-                  allOrdersForStaff.map((ord) => {
-                    const proofSrc = ord.payment?.proofUrl || ord.proofImageUrl;
-                    return (
-                      <div
-                        key={ord.id}
-                        className="p-4 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] flex flex-wrap items-center justify-between gap-3"
-                      >
-                        <div className="space-y-0.5">
-                          <div className="font-mono-num font-extrabold text-sm text-violet-700 dark:text-violet-300">
-                            {ord.orderNo} · {ord.receiverName || ord.customerName}
-                          </div>
-                          <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                            {ord.shippingGovernorate} · {ord.items.length} قطعة ·{' '}
-                            {formatMoney(ord.totalLocal, ord.currency)} · {ord.shippingStage}
-                            {proofSrc ? ' · حوالة مرفقة ✓' : ''}
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setPreviewOrder(ord)}
-                            className="px-3.5 py-2 rounded-xl border border-violet-500/40 text-violet-700 dark:text-violet-300 text-xs font-bold flex items-center gap-1.5 hover:bg-violet-500/10"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>معاينة موسّعة</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openOrderEditor(ord)}
-                            className="px-4 py-2 rounded-xl bg-[#F3EFE9] dark:bg-[#1E1830] text-xs font-bold hover:bg-violet-600 hover:text-white transition-colors"
-                          >
-                            إدارة وتحديث
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
+      {!user.isSignedIn ? (
+        <div className="mx-auto max-w-md space-y-4 p-4 sm:p-6">
+          <BrandHeader
+            title="حسابي وإعدادات يمن سيلو"
+            subtitle="سجّل الدخول لإدارة حسابك وطلباتك وعناوين التوصيل"
+            badgeText="تسجيل الدخول"
+          />
+          <div className="rounded-2xl bg-white p-6 text-center shadow-xs space-y-4 dark:border dark:border-[#2D2354] dark:bg-[#130F24]">
+            <div className="mx-auto flex justify-center">
+              <BrandLogo className="h-20 w-20" roundedClass="rounded-2xl" />
             </div>
-          )}
-
-          {/* ADMIN: Financial Reports ("التقارير المالية") */}
-          {adminTab === 'reports' && (
-            <div className="space-y-5">
-              <div className="p-5 rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <BarChart3 className="w-5 h-5 text-violet-600 dark:text-violet-400" />
-                    <div>
-                      <h3 className="font-extrabold text-base">
-                        التقارير المالية — جرد الحوالات البنكية
-                      </h3>
-                      <p className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                        تقرير يومي وبالفترة لكل حساب تحويلي مع الإجمالي والمعادل بالريال السعودي.
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handlePrintFinancialReport}
-                    className="px-4 py-2 rounded-xl bg-[#171321] dark:bg-violet-600 text-white text-xs font-bold flex items-center gap-1.5"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>تصدير وطباعة التقرير PDF</span>
-                  </button>
+            <div>
+              <h2 className="text-lg font-black text-[#5B21B6] dark:text-[#C4B5FD]">يمن سيلو</h2>
+              <p className="text-xs text-[#6B7671] dark:text-[#A79CC8]">
+                سجّل الدخول لإدارة حسابك وطلباتك
+              </p>
+            </div>
+            {customers.length > 0 && (
+              <div className="rounded-2xl border border-[#E9D5FF] bg-[#FAF7FF] p-3 text-right space-y-2 dark:border-[#342370] dark:bg-[#1B1536]">
+                <div className="text-xs font-extrabold text-[#5B21B6] dark:text-[#C4B5FD]">
+                  دخول سريع بحساب محفوظ سابقاً (بدون إعادة كتابة البيانات):
                 </div>
-
-                {/* Period & Bank Account Filters */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-black/10 dark:border-white/10">
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        { k: 'today', l: 'اليوم' },
-                        { k: '7d', l: 'آخر 7 أيام' },
-                        { k: '30d', l: 'آخر 30 يوماً' },
-                        { k: 'all', l: 'الكل' },
-                        { k: 'custom', l: 'فترة مخصصة' },
-                      ] as const
-                    ).map((p) => (
+                <div className="flex flex-wrap gap-1.5">
+                  {customers.slice(0, 6).map((c) => {
+                    const parts = c.fullName.trim().split(/\s+/);
+                    const f = parts[0] || c.fullName;
+                    const l = parts.slice(1).join(' ') || 'العميل';
+                    return (
                       <button
-                        key={p.k}
+                        key={c.uid || c.customerCode || c.phone}
                         type="button"
-                        onClick={() => setReportPeriod(p.k)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border ${
-                          reportPeriod === p.k
-                            ? 'bg-violet-600 text-white border-violet-600'
-                            : 'border-black/15 dark:border-white/15'
-                        }`}
+                        onClick={() =>
+                          login({
+                            firstName: f,
+                            lastName: l,
+                            phone: c.phone,
+                            city: c.city || 'صنعاء',
+                            district: c.district || '',
+                            addressLine: c.addressLine || c.city || 'العنوان المحفوظ',
+                            role: 'customer',
+                          })
+                        }
+                        className="rounded-xl border border-[#7C3AED]/30 bg-white px-3 py-1.5 text-[11px] font-bold text-[#1B1F1D] hover:border-[#7C3AED] dark:border-[#43337D] dark:bg-[#130F24] dark:text-[#F5F3FF]"
                       >
-                        {p.l}
+                        {c.fullName} · {c.phone}
                       </button>
-                    ))}
-                  </div>
-
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <form onSubmit={handleLoginSubmit} className="space-y-3 text-right">
+              <div className="rounded-xl border border-[#E9D5FF] bg-[#FAF7FF] px-3 py-2 text-[11px] font-bold text-[#5B21B6] dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#C4B5FD]">
+                تُسجّل بياناتك مرة واحدة فقط لكل حساب في قاعدة بيانات عملاء يمن سيلو (المديرية اختيارية)
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                    الاسم الأول <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={loginFirstName}
+                    onChange={(e) => setLoginFirstName(e.target.value)}
+                    placeholder="مثال: أحمد"
+                    className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2.5 text-sm text-[#1B1F1D] focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                    اللقب / العائلة <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={loginLastName}
+                    onChange={(e) => setLoginLastName(e.target.value)}
+                    placeholder="مثال: الحميري"
+                    className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2.5 text-sm text-[#1B1F1D] focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                  رقم الهاتف / واتساب <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="tel"
+                  required={!loginEmail.trim()}
+                  value={loginPhone}
+                  onChange={(e) => setLoginPhone(e.target.value)}
+                  placeholder="96777xxxxxxx"
+                  dir="ltr"
+                  className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2.5 text-sm text-[#1B1F1D] focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                  البريد الإلكتروني (للموظفين والإدارة — اختياري للعملاء)
+                </label>
+                <input
+                  type="email"
+                  value={loginEmail}
+                  onChange={(e) => setLoginEmail(e.target.value)}
+                  placeholder="support@yemenseloo.shop أو بريدك الوظيفي"
+                  dir="ltr"
+                  className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2.5 text-xs text-[#1B1F1D] focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                    المحافظة {!loginEmail.trim() && <span className="text-red-500">*</span>}
+                  </label>
                   <select
-                    value={reportAccountFilter}
-                    onChange={(e) => setReportAccountFilter(e.target.value)}
-                    className="px-3.5 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-xs font-bold"
+                    required={!loginEmail.trim()}
+                    value={loginCity}
+                    onChange={(e) => setLoginCity(e.target.value)}
+                    className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2.5 text-xs font-bold text-[#1B1F1D] focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
                   >
-                    <option value="all">جميع الحسابات البنكية والمحافظ</option>
-                    {PAYMENT_ACCOUNTS.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.titleAr} ({acc.numbers[0]})
+                    {YEMEN_GOVERNORATES.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
                       </option>
                     ))}
                   </select>
                 </div>
-
-                {reportPeriod === 'custom' && (
-                  <div className="grid sm:grid-cols-2 gap-3 pt-1">
-                    <div>
-                      <label className="text-[11px] font-bold block mb-1">من تاريخ</label>
-                      <input
-                        type="date"
-                        value={reportFromDate}
-                        onChange={(e) => setReportFromDate(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-bold block mb-1">إلى تاريخ</label>
-                      <input
-                        type="date"
-                        value={reportToDate}
-                        onChange={(e) => setReportToDate(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs font-mono-num"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* Summary KPI Strip */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="p-3.5 rounded-2xl bg-[#FAF8F5] dark:bg-[#0D0B14] border border-black/5 dark:border-white/5">
-                    <div className="text-[11px] text-[#5F5870] dark:text-[#A9A1BA]">إجمالي الحوالات</div>
-                    <div className="font-mono-num font-extrabold text-lg mt-0.5">
-                      {financialReport.rows.length}
-                    </div>
-                  </div>
-                  <div className="p-3.5 rounded-2xl bg-[#FAF8F5] dark:bg-[#0D0B14] border border-black/5 dark:border-white/5">
-                    <div className="text-[11px] text-[#5F5870] dark:text-[#A9A1BA]">معتمدة</div>
-                    <div className="font-mono-num font-extrabold text-lg text-emerald-600 dark:text-emerald-400 mt-0.5">
-                      {financialReport.approvedCount}
-                    </div>
-                  </div>
-                  <div className="p-3.5 rounded-2xl bg-[#FAF8F5] dark:bg-[#0D0B14] border border-black/5 dark:border-white/5">
-                    <div className="text-[11px] text-[#5F5870] dark:text-[#A9A1BA]">قيد المراجعة</div>
-                    <div className="font-mono-num font-extrabold text-lg text-amber-600 dark:text-amber-400 mt-0.5">
-                      {financialReport.pendingCount}
-                    </div>
-                  </div>
-                  <div className="p-3.5 rounded-2xl bg-[#FAF8F5] dark:bg-[#0D0B14] border border-violet-500/30">
-                    <div className="text-[11px] text-[#5F5870] dark:text-[#A9A1BA]">المعادل الإجمالي</div>
-                    <div className="font-mono-num font-extrabold text-lg text-violet-700 dark:text-violet-300 mt-0.5">
-                      {financialReport.totalSar.toFixed(2)} SAR
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Per-Account Breakdown Cards */}
-              {financialReport.accountSummaries.length > 0 && (
-                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {financialReport.accountSummaries.map((ag) => (
-                    <button
-                      key={ag.accountId}
-                      type="button"
-                      onClick={() =>
-                        setReportAccountFilter(
-                          reportAccountFilter === ag.accountId ? 'all' : ag.accountId
-                        )
-                      }
-                      className={`text-start p-4 rounded-2xl border transition-colors ${
-                        reportAccountFilter === ag.accountId
-                          ? 'border-violet-600 bg-violet-600/8'
-                          : 'border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] hover:border-violet-500/40'
-                      }`}
-                    >
-                      <div className="font-extrabold text-xs">{ag.titleAr}</div>
-                      <div className="font-mono-num text-[11px] text-[#5F5870] dark:text-[#A9A1BA] mt-0.5">
-                        رقم الحساب: {ag.accountNumber} · {ag.count} حوالة
-                      </div>
-                      <div className="mt-2 font-mono-num font-extrabold text-sm text-violet-700 dark:text-violet-300">
-                        {ag.totalSar.toFixed(2)} SAR
-                      </div>
-                      <div className="text-[11px] font-mono-num text-[#5F5870] dark:text-[#A9A1BA] mt-1">
-                        {(Object.keys(ag.byCurrency) as AppCurrency[])
-                          .filter((cur) => ag.byCurrency[cur] > 0)
-                          .map((cur) => formatMoney(ag.byCurrency[cur], cur))
-                          .join(' · ')}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Detailed Transfers Table */}
-              <div className="p-5 rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122]">
-                {financialReport.rows.length === 0 ? (
-                  <div className="py-10 text-center text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                    لا توجد حوالات مسجلة ضمن الفترة والحساب المحددين.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto rounded-2xl border border-black/10 dark:border-white/10">
-                    <table className="w-full text-xs text-right">
-                      <thead className="bg-[#F3EFE9] dark:bg-[#1E1830] text-[#5F5870] dark:text-[#A9A1BA]">
-                        <tr>
-                          <th className="p-3 font-bold">التاريخ</th>
-                          <th className="p-3 font-bold">الطلب والعميل</th>
-                          <th className="p-3 font-bold">الحساب</th>
-                          <th className="p-3 font-bold">المبلغ</th>
-                          <th className="p-3 font-bold">SAR</th>
-                          <th className="p-3 font-bold">الحالة والإثبات</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-black/10 dark:divide-white/10">
-                        {financialReport.rows.map((r) => (
-                          <tr key={r.orderId}>
-                            <td className="p-3 font-mono-num whitespace-nowrap">
-                              {new Date(r.at).toLocaleDateString('ar-YE')}
-                            </td>
-                            <td className="p-3">
-                              <div className="font-mono-num font-bold">{r.orderNo}</div>
-                              <div className="text-[11px] text-[#5F5870] dark:text-[#A9A1BA]">
-                                {r.customerName}
-                              </div>
-                            </td>
-                            <td className="p-3">
-                              <div className="font-semibold">{r.accountTitleAr}</div>
-                              <div className="text-[11px] font-mono-num text-[#5F5870] dark:text-[#A9A1BA]">
-                                مرجع: {r.refNo}
-                              </div>
-                            </td>
-                            <td className="p-3 font-mono-num font-bold">
-                              {formatMoney(r.amountLocal, r.currency)}
-                            </td>
-                            <td className="p-3 font-mono-num font-bold text-violet-700 dark:text-violet-300">
-                              {r.amountSar.toFixed(2)}
-                            </td>
-                            <td className="p-3">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className={`font-bold ${
-                                    r.approved
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-amber-600 dark:text-amber-400'
-                                  }`}
-                                >
-                                  {r.approved ? 'معتمد' : 'قيد المراجعة'}
-                                </span>
-                                {r.proofUrl && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setZoomProofUrl(
-                                        sanitizeImageUrl(r.proofUrl, BRAND_IMAGES.kaftan)
-                                      )
-                                    }
-                                    className="text-violet-700 dark:text-violet-300 font-bold hover:underline"
-                                  >
-                                    الصورة
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* ADMIN: Catalog Studio + Profit Calculator + Discount + Batch Import */}
-          {adminTab === 'catalog' && (
-            <div className="space-y-6">
-              <div className="grid md:grid-cols-2 gap-6">
-                <form
-                  onSubmit={handleAddCatalogSingle}
-                  className="p-5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-3"
-                >
-                  <div className="font-extrabold text-sm flex items-center gap-1.5">
-                    <Calculator className="w-4 h-4 text-violet-600 dark:text-violet-400" />
-                    <span>إضافة قطعة وحاسبة هامش الربح</span>
-                  </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                    المديرية / الحي (اختياري)
+                  </label>
                   <input
                     type="text"
-                    value={catTitle}
-                    onChange={(e) => setCatTitle(e.target.value)}
-                    placeholder="اسم القطعة *"
-                    className="w-full px-3.5 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs"
+                    value={loginDistrict}
+                    onChange={(e) => setLoginDistrict(e.target.value)}
+                    placeholder="اختياري (مثال: حدة)"
+                    className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2.5 text-xs text-[#1B1F1D] focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
                   />
-                  <div className="grid sm:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={catUrl}
-                      onChange={(e) => setCatUrl(e.target.value)}
-                      placeholder="رابط SHEIN أو نص المشاركة"
-                      className="px-3.5 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs"
-                    />
-                    <input
-                      type="url"
-                      value={catImgUrl}
-                      onChange={(e) => setCatImgUrl(e.target.value)}
-                      placeholder="رابط صورة المنتج (اختياري)"
-                      className="px-3.5 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={catPriceSar}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setCatPriceSar(v);
-                        const base = parseFloat(v);
-                        const pct = parseFloat(catMarginPct);
-                        if (Number.isFinite(base) && base > 0 && Number.isFinite(pct) && pct >= 0) {
-                          setCatMarginSar(((base * pct) / 100).toFixed(2));
-                        }
-                      }}
-                      placeholder="التكلفة SAR"
-                      className="px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs font-mono-num"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={catMarginSar}
-                      onChange={(e) => {
-                        const m = e.target.value;
-                        setCatMarginSar(m);
-                        const base = parseFloat(catPriceSar);
-                        const mv = parseFloat(m);
-                        if (Number.isFinite(base) && base > 0 && Number.isFinite(mv)) {
-                          setCatMarginPct(((mv / base) * 100).toFixed(1));
-                        }
-                      }}
-                      placeholder="الهامش SAR"
-                      className="px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs font-mono-num"
-                    />
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={catMarginPct}
-                      onChange={(e) => {
-                        const pctVal = e.target.value;
-                        setCatMarginPct(pctVal);
-                        const base = parseFloat(catPriceSar);
-                        const pct = parseFloat(pctVal);
-                        if (Number.isFinite(base) && base > 0 && Number.isFinite(pct)) {
-                          setCatMarginSar(((base * pct) / 100).toFixed(2));
-                        }
-                      }}
-                      placeholder="نسبة الربح %"
-                      className="px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs font-mono-num"
-                    />
-                    <select
-                      value={catCategory}
-                      onChange={(e) => setCatCategory(e.target.value)}
-                      className="px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-xs"
-                    >
-                      {CATALOG_CATEGORIES.filter((c) => c !== 'الكل').map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Live Selling Price Matrix Preview */}
-                  {(parseFloat(catPriceSar) || 0) > 0 && (
-                    <div className="p-3 rounded-xl bg-[#FAF8F5] dark:bg-[#0D0B14] border border-black/5 dark:border-white/5 text-[11px] font-mono-num space-y-1">
-                      {(() => {
-                        const finalSar =
-                          (parseFloat(catPriceSar) || 0) + (parseFloat(catMarginSar) || 0);
-                        const mx = computeCurrencyMatrix(finalSar, settings);
-                        return (
-                          <>
-                            <div className="font-bold text-violet-700 dark:text-violet-300">
-                              سعر البيع النهائي: {mx.sar.toFixed(2)} SAR (${mx.usd.toFixed(2)})
-                            </div>
-                            <div className="text-[#5F5870] dark:text-[#A9A1BA]">
-                              جنوب: {mx.southFromSar.toLocaleString('en-US')} ر.ي · شمال:{' '}
-                              {mx.northFromSar.toLocaleString('en-US')} ر.ي
-                            </div>
-                          </>
-                        );
-                      })()}
-                    </div>
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                  العنوان التفصيلي {!loginEmail.trim() && <span className="text-red-500">*</span>}
+                </label>
+                <input
+                  type="text"
+                  required={!loginEmail.trim()}
+                  value={loginAddressLine}
+                  onChange={(e) => setLoginAddressLine(e.target.value)}
+                  placeholder="الشارع، المعلم القريب، رقم المنزل..."
+                  className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2.5 text-xs text-[#1B1F1D] focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full rounded-xl bg-[#7C3AED] py-3 text-sm font-extrabold text-white dark:bg-[#5B2EFF]"
+              >
+                حفظ البيانات والتسجيل في يمن سيلو ✓
+              </button>
+            </form>
+          </div>
+          {savedAccountsCard}
+          {appSettingsCard}
+        </div>
+      ) : (
+        <div className="mx-auto max-w-2xl space-y-3 p-4">
+          <BrandHeader
+            title="حسابي وإعدادات يمن سيلو"
+            subtitle={`${user.firstName} ${user.lastName} · ${user.phone}`}
+            badgeText={ROLE_LABELS[user.role]}
+          />
+          {/* Identity Banner */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white p-4 shadow-xs dark:border dark:border-[#2D2354] dark:bg-[#130F24]">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#E9D5FF] bg-[#FAF7FF] text-lg font-black text-[#7C3AED] dark:border-[#43337D] dark:bg-[#221947] dark:text-[#C4B5FD]">
+                {user.firstName.slice(0, 1)}
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-sm font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                    {user.firstName} {user.lastName}
+                  </span>
+                  {currentCustomerRecord?.customerCode && (
+                    <span className="rounded-md bg-[#FAF7FF] px-2 py-0.5 text-[10px] font-black text-[#7C3AED] dark:bg-[#221947] dark:text-[#C4B5FD]">
+                      {currentCustomerRecord.customerCode}
+                    </span>
                   )}
+                </div>
+                <div className="text-xs text-[#6B7671] dark:text-[#A79CC8]">{user.phone}</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {currentCustomerRecord?.tier && (
+                <span
+                  className={`rounded-xl px-2.5 py-1 text-[11px] font-extrabold ${
+                    CUSTOMER_TIER_META[currentCustomerRecord.tier].badgeClass
+                  }`}
+                >
+                  {CUSTOMER_TIER_META[currentCustomerRecord.tier].labelAr}
+                </span>
+              )}
+              <span className="rounded-xl border border-[#E9D5FF] bg-[#FAF7FF] px-3 py-1 text-xs font-bold text-[#7C3AED] dark:border-[#43337D] dark:bg-[#221947] dark:text-[#C4B5FD]">
+                {ROLE_LABELS[user.role]}
+              </span>
+            </div>
+          </div>
 
-                  <label className="flex items-center gap-2 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={catNonRef}
-                      onChange={(e) => setCatNonRef(e.target.checked)}
-                    />
-                    <span>وسم غير قابل للاسترداد</span>
-                  </label>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold flex items-center gap-1.5"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>نشر في الكتالوج</span>
-                  </button>
-                </form>
+          {/* SHEIN-style Wallet, Receipts, Points & Coupons Stats Bar */}
+          <div className="rounded-2xl border border-[#E9D5FF] bg-white p-3 shadow-xs dark:border-[#342370] dark:bg-[#130F24]">
+            <div className="grid grid-cols-4 gap-1 text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setWithdrawHolder(`${user.firstName} ${user.lastName}`.trim());
+                  setWalletModalTab('history');
+                  setWalletOpen(true);
+                }}
+                className="flex flex-col items-center justify-center gap-1 rounded-xl p-2 transition hover:bg-[#FAF7FF] dark:hover:bg-[#1B1536]"
+              >
+                <span className="text-xs font-black text-emerald-600 tabular-nums dark:text-emerald-400">
+                  SAR {walletBalanceSar.toFixed(2)}
+                </span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                  <Wallet className="h-3.5 w-3.5 text-[#7C3AED] dark:text-[#A78BFA]" />
+                  محفظة
+                </span>
+              </button>
 
-                <div className="p-5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-3">
-                  <div className="font-extrabold text-sm">استيراد جماعي لعدة روابط دفعة واحدة</div>
-                  <textarea
-                    rows={6}
-                    value={batchLinks}
-                    onChange={(e) => setBatchLinks(e.target.value)}
-                    placeholder="الصق عدة روابط SHEIN أو نصوص مشاركة (رابط في كل سطر)..."
-                    className="w-full p-3 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs"
-                  />
+              <button
+                type="button"
+                onClick={() => openSubView('receipts')}
+                className="flex flex-col items-center justify-center gap-1 rounded-xl p-2 transition hover:bg-[#FAF7FF] dark:hover:bg-[#1B1536]"
+              >
+                <Receipt className="h-4 w-4 text-[#7C3AED] dark:text-[#A78BFA]" />
+                <span className="text-[11px] font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                  إيصال
+                </span>
+              </button>
+
+              <div className="flex flex-col items-center justify-center gap-1 rounded-xl p-2">
+                <span className="text-xs font-black text-[#1B1F1D] tabular-nums dark:text-[#F5F3FF]">
+                  75
+                </span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                  <Gift className="h-3.5 w-3.5 text-amber-500" />
+                  نقاط
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  closeSubView();
+                  setActiveTab('cart');
+                }}
+                className="flex flex-col items-center justify-center gap-1 rounded-xl p-2 transition hover:bg-[#FAF7FF] dark:hover:bg-[#1B1536]"
+              >
+                <span className="text-xs font-black text-[#1B1F1D] tabular-nums dark:text-[#F5F3FF]">
+                  {activeCouponsCount}
+                </span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
+                  <Ticket className="h-3.5 w-3.5 text-[#7C3AED] dark:text-[#A78BFA]" />
+                  كوبونات
+                </span>
+              </button>
+            </div>
+
+            {walletBalanceSar > 0 && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] dark:border-emerald-800/50 dark:bg-emerald-950/30">
+                <div className="font-bold text-emerald-900 dark:text-emerald-300">
+                  رصيد متبقي متاح: {walletBalanceSar.toFixed(2)} ر.س (
+                  {formatMoney(walletLocalEquivalent, currency)})
+                </div>
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={handleBatchCatalogImport}
-                    className="px-5 py-2 rounded-xl bg-[#171321] dark:bg-violet-600 text-white text-xs font-bold"
+                    onClick={() => {
+                      setWalletModalTab('withdraw');
+                      setWalletOpen(true);
+                    }}
+                    className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-extrabold text-white hover:bg-emerald-700"
                   >
-                    تحليل ونشر الكل للكتالوج
+                    طلب سحب
                   </button>
-                </div>
-              </div>
-
-              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {catalog.map((c) => {
-                  const totalSar = c.basePriceSar + c.marginSar;
-                  const editingDisc = discountItemId === c.id;
-                  return (
-                    <div
-                      key={c.id}
-                      className="p-3.5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <img
-                            src={sanitizeImageUrl(c.imageUrl, BRAND_IMAGES.kaftan)}
-                            alt={c.title}
-                            className="w-10 h-10 rounded-xl object-cover shrink-0 bg-[#F3EFE9]"
-                          />
-                          <div className="min-w-0">
-                            <div className="font-bold text-xs truncate">{c.title}</div>
-                            <div className="font-mono-num text-[11px] text-[#5F5870] dark:text-[#A9A1BA]">
-                              {totalSar.toFixed(2)} SAR · #{c.goodsId}
-                              {c.discountPercent ? ` (-${c.discountPercent}%)` : ''}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDiscountItemId(editingDisc ? null : c.id)
-                            }
-                            title="تطبيق تخفيض وإشعار المتابعين"
-                            className="p-1.5 text-amber-600 hover:bg-amber-500/10 rounded-lg"
-                          >
-                            <Percent className="w-4 h-4" />
-                          </button>
-                          {isManager && (
-                            <button
-                              type="button"
-                              onClick={() => deleteCatalogItem(c, 'حذف من لوحة الكتالوج')}
-                              className="p-1.5 text-rose-600 hover:bg-rose-500/10 rounded-lg"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {editingDisc && (
-                        <div className="pt-2 border-t border-black/10 dark:border-white/10 flex items-center gap-2">
-                          <input
-                            type="number"
-                            min={1}
-                            max={89}
-                            value={discountPctInput}
-                            onChange={(e) => setDiscountPctInput(e.target.value)}
-                            placeholder="%"
-                            className="w-16 px-2 py-1 rounded-lg border border-black/15 dark:border-white/15 bg-transparent text-xs font-mono-num text-center"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleApplyQuickDiscount(c)}
-                            className="flex-1 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-bold flex items-center justify-center gap-1"
-                          >
-                            <Tag className="w-3 h-3" />
-                            <span>اعتماد خصم وإرسال إشعار</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* ADMIN: Checkout Alerts */}
-          {adminTab === 'alerts' && (
-            <div className="space-y-4">
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!alertTitle.trim() || !alertMsg.trim()) return;
-                  await saveCheckoutAlert({
-                    title: alertTitle.trim(),
-                    message: alertMsg.trim(),
-                    severity: alertSeverity,
-                    requireAck: alertAck,
-                    active: true,
-                  });
-                  setAlertTitle('');
-                  setAlertMsg('');
-                }}
-                className="p-5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-3"
-              >
-                <div className="font-extrabold text-sm flex items-center gap-1.5">
-                  <AlertCircle className="w-4 h-4 text-amber-600" />
-                  <span>إضافة تنبيه يظهر للعملاء في صفحة الدفع</span>
-                </div>
-                <div className="grid sm:grid-cols-3 gap-2.5">
-                  <input
-                    type="text"
-                    value={alertTitle}
-                    onChange={(e) => setAlertTitle(e.target.value)}
-                    placeholder="عنوان التنبيه *"
-                    className="sm:col-span-2 px-3.5 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs"
-                  />
-                  <select
-                    value={alertSeverity}
-                    onChange={(e) =>
-                      setAlertSeverity(e.target.value as 'info' | 'warning' | 'urgent')
-                    }
-                    className="px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-xs"
-                  >
-                    <option value="info">معلومة عادية</option>
-                    <option value="warning">تنبيه شحن / جمارك</option>
-                    <option value="urgent">عاجل / تغيّر أسعار</option>
-                  </select>
-                </div>
-                <textarea
-                  rows={2}
-                  value={alertMsg}
-                  onChange={(e) => setAlertMsg(e.target.value)}
-                  placeholder="نص الرسالة للعميل قبل الدفع..."
-                  className="w-full p-3 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs"
-                />
-                <div className="flex items-center justify-between">
-                  <label className="flex items-center gap-2 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={alertAck}
-                      onChange={(e) => setAlertAck(e.target.checked)}
-                    />
-                    <span>إلزام العميل بالتأكيد قبل رفع الطلب</span>
-                  </label>
                   <button
-                    type="submit"
-                    className="px-5 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold"
+                    type="button"
+                    onClick={() => {
+                      closeSubView();
+                      setActiveTab('catalog');
+                    }}
+                    className="rounded-lg border border-emerald-500 px-2 py-1 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300"
                   >
-                    نشر التنبيه الآن
+                    استخدم في طلب
                   </button>
                 </div>
-              </form>
-
-              <div className="space-y-2.5">
-                {checkoutAlerts.map((a) => (
-                  <div
-                    key={a.id}
-                    className="p-4 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] flex items-center justify-between gap-3"
-                  >
-                    <div>
-                      <div className="font-bold text-xs">
-                        {a.title} ({a.severity})
-                      </div>
-                      <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">{a.message}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => deleteCheckoutAlert(a.id)}
-                      className="p-1.5 text-rose-600 hover:bg-rose-500/10 rounded-lg"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
               </div>
+            )}
+          </div>
+
+          {/* Saved Accounts Switcher */}
+          {savedAccountsCard}
+
+          {/* App Settings: Theme + Language + Currency + Address + Interactive Guide */}
+          {appSettingsCard}
+
+          {/* Personal Info Form */}
+          <form
+            onSubmit={handleSavePersonal}
+            className="rounded-2xl bg-white p-4 shadow-xs space-y-3 dark:border dark:border-[#2D2354] dark:bg-[#130F24]"
+          >
+            <h3 className="text-sm font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+              البيانات الشخصية
+            </h3>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={firstName}
+                onChange={(e) => setFirstName(e.target.value)}
+                placeholder="الاسم"
+                className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-sm text-[#1B1F1D] focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+              />
+              <input
+                type="text"
+                value={lastName}
+                onChange={(e) => setLastName(e.target.value)}
+                placeholder="اللقب"
+                className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-sm text-[#1B1F1D] focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+              />
             </div>
-          )}
+            <div>
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="967xxxxxxxxx"
+                dir="ltr"
+                className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-sm text-[#1B1F1D] focus:border-[#7C3AED] focus:outline-none dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+              />
+              <p className="mt-1 text-[11px] text-[#6B7671] dark:text-[#A79CC8]">
+                يُستخدم للتواصل عبر واتساب بخصوص الطلب
+              </p>
+            </div>
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-[#7C3AED] py-2.5 text-sm font-bold text-white dark:bg-[#5B2EFF]"
+            >
+              حفظ التغييرات
+            </button>
+          </form>
 
-          {/* ADMIN: Staff Invites */}
-          {adminTab === 'staff' && isManager && (
-            <div className="space-y-4">
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!inviteEmail.trim()) return;
-                  await saveStaffInvite({
-                    email: inviteEmail.trim().toLowerCase(),
-                    name: inviteName.trim(),
-                    role: inviteRoleVal,
-                    active: true,
-                  });
-                  setInviteEmail('');
-                  setInviteName('');
+          {/* Saved Addresses */}
+          <div className="rounded-2xl bg-white p-4 shadow-xs space-y-3 dark:border dark:border-[#2D2354] dark:bg-[#130F24]">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                عناوين التوصيل
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingAddress(null);
+                  setAddressModalOpen(true);
                 }}
-                className="p-5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] grid sm:grid-cols-4 gap-2.5"
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#7C3AED] dark:text-[#A78BFA]"
               >
-                <input
-                  type="email"
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder="البريد الإلكتروني للموظف *"
-                  className="sm:col-span-2 px-3.5 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-transparent text-xs"
-                />
-                <select
-                  value={inviteRoleVal}
-                  onChange={(e) => setInviteRoleVal(e.target.value as StaffRole)}
-                  className="px-3 py-2 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#151122] text-xs"
-                >
-                  <option value="support">خدمة العملاء</option>
-                  <option value="accounting">قسم المحاسبة</option>
-                  <option value="shipping">إدارة الشحن</option>
-                  <option value="marketer">مسوّق الكتالوج</option>
-                  <option value="courier">مندوب توصيل</option>
-                  <option value="manager">مدير</option>
-                </select>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold"
-                >
-                  منح الصلاحية
-                </button>
-              </form>
+                <Plus className="h-3.5 w-3.5" />
+                إضافة عنوان
+              </button>
+            </div>
 
-              <div className="space-y-2">
-                {staffInvites.map((inv) => (
-                  <div
-                    key={inv.email}
-                    className="p-3.5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] flex items-center justify-between text-xs"
-                  >
-                    <div>
-                      <span className="font-bold">{inv.email}</span> ·{' '}
-                      <span className="text-violet-700 dark:text-violet-300 font-bold">
-                        {ROLE_LABELS_AR[inv.role]}
-                      </span>{' '}
-                      · <span>{inv.active ? 'نشط' : 'مسحوب'}</span>
-                    </div>
-                    {inv.active && (
-                      <button
-                        type="button"
-                        onClick={() => removeStaffInvite(inv.email)}
-                        className="text-rose-600 font-bold hover:underline"
-                      >
-                        سحب الصلاحية
-                      </button>
+            {addresses.map((addr) => (
+              <div
+                key={addr.id}
+                className="flex items-start justify-between gap-2 rounded-xl border border-gray-200 p-3 dark:border-[#2D2354] dark:bg-[#1B1536]"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <MapPin className="h-3.5 w-3.5 text-[#7C3AED] dark:text-[#A78BFA]" />
+                    <span className="text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                      {addr.label} · {addr.city} — {addr.district}
+                    </span>
+                    {addr.isDefault && (
+                      <span className="rounded-md bg-[#FAF7FF] px-2 py-0.5 text-[10px] font-bold text-[#7C3AED] dark:bg-[#2B1F59] dark:text-[#C4B5FD]">
+                        افتراضي
+                      </span>
                     )}
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* ADMIN: Audit & Deleted Records */}
-          {adminTab === 'audit' && isManager && (
-            <div className="grid md:grid-cols-2 gap-5">
-              <div className="p-5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-3">
-                <div className="font-extrabold text-sm">سجل المحذوفات والأرشفة ({deletedRecords.length})</div>
-                <div className="space-y-2 max-h-80 overflow-y-auto">
-                  {deletedRecords.map((dr) => (
-                    <div
-                      key={dr.id}
-                      className="p-3 rounded-xl bg-[#FAF8F5] dark:bg-[#0D0B14] text-xs space-y-0.5"
+                  <div className="text-xs text-[#6B7671] dark:text-[#A79CC8]">{addr.line}</div>
+                  <div className="text-[11px] text-[#6B7671] dark:text-[#A79CC8]">
+                    {addr.receiverName} · {addr.phone}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  {!addr.isDefault && (
+                    <button
+                      type="button"
+                      onClick={() => setDefaultAddress(addr.id)}
+                      className="rounded-lg px-2 py-1 text-[11px] font-bold text-[#7C3AED] hover:bg-[#FAF7FF] dark:text-[#A78BFA] dark:hover:bg-[#251C47]"
                     >
-                      <div className="font-bold">{dr.label}</div>
-                      <div className="text-[#5F5870] dark:text-[#A9A1BA]">
-                        السبب: {dr.reason} · حُذف بواسطة: {dr.deletedByName}
-                      </div>
-                    </div>
-                  ))}
+                      تعيين افتراضي
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => deleteAddress(addr.id)}
+                    className="rounded-lg p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
+            ))}
+          </div>
 
-              <div className="p-5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] space-y-3">
-                <div className="font-extrabold text-sm">سجل تدقيق الموظفين ({auditLogs.length})</div>
-                <div className="space-y-2 max-h-80 overflow-y-auto">
-                  {auditLogs.map((al) => (
-                    <div
-                      key={al.id}
-                      className="p-3 rounded-xl bg-[#FAF8F5] dark:bg-[#0D0B14] text-xs space-y-0.5"
-                    >
-                      <div className="font-bold">
-                        {al.action} ({al.targetId})
-                      </div>
-                      <div className="text-[#5F5870] dark:text-[#A9A1BA]">
-                        {al.actorName} ({ROLE_LABELS_AR[al.actorRole as StaffRole] || al.actorRole}) ·{' '}
-                        {al.details}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+          {/* Quick Orders & Support Shortcuts (SHEIN-style طلبي bar) */}
+          <div className="rounded-2xl border border-[#E9D5FF] bg-white p-4 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">طلبي</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    window.sessionStorage.removeItem('seloo_orders_initial_filter');
+                  } catch {
+                    // ignore
+                  }
+                  window.dispatchEvent(new CustomEvent('seloo:orders-filter', { detail: null }));
+                  closeSubView();
+                  setActiveTab('orders');
+                }}
+                className="inline-flex items-center gap-0.5 text-xs font-bold text-[#7C3AED] hover:underline dark:text-[#C4B5FD]"
+              >
+                <span>عرض الكل</span>
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
             </div>
-          )}
+
+            <div className="grid grid-cols-5 gap-1.5 text-center">
+              {[
+                {
+                  label: 'غير مدفوع',
+                  icon: CreditCard,
+                  count: orders.filter((o) => o.status === 'unpaid').length,
+                  action: () => {
+                    try {
+                      window.sessionStorage.setItem('seloo_orders_initial_filter', 'unpaid');
+                    } catch {
+                      // ignore
+                    }
+                    window.dispatchEvent(new CustomEvent('seloo:orders-filter', { detail: 'unpaid' }));
+                    closeSubView();
+                    setActiveTab('orders');
+                  },
+                },
+                {
+                  label: 'قيد التجهيز',
+                  icon: Package,
+                  count: orders.filter((o) => o.status === 'processing').length,
+                  action: () => {
+                    try {
+                      window.sessionStorage.setItem('seloo_orders_initial_filter', 'processing');
+                    } catch {
+                      // ignore
+                    }
+                    window.dispatchEvent(
+                      new CustomEvent('seloo:orders-filter', { detail: 'processing' }),
+                    );
+                    closeSubView();
+                    setActiveTab('orders');
+                  },
+                },
+                {
+                  label: 'تم الشحن',
+                  icon: Truck,
+                  count: orders.filter(
+                    (o) => o.status === 'shipped' || o.status === 'outForDelivery',
+                  ).length,
+                  action: () => {
+                    try {
+                      window.sessionStorage.setItem('seloo_orders_initial_filter', 'shipped');
+                    } catch {
+                      // ignore
+                    }
+                    window.dispatchEvent(new CustomEvent('seloo:orders-filter', { detail: 'shipped' }));
+                    closeSubView();
+                    setActiveTab('orders');
+                  },
+                },
+                {
+                  label: 'تعليق',
+                  icon: MessageSquareText,
+                  count: awaitingReviewCount,
+                  action: () => {
+                    try {
+                      window.sessionStorage.setItem('seloo_orders_initial_filter', 'reviews');
+                    } catch {
+                      // ignore
+                    }
+                    window.dispatchEvent(new CustomEvent('seloo:orders-filter', { detail: 'reviews' }));
+                    closeSubView();
+                    setActiveTab('orders');
+                  },
+                },
+                {
+                  label: 'المنتجات المسترجعة',
+                  icon: RotateCcw,
+                  count: orders.filter((o) => (o.refunds?.length ?? 0) > 0).length,
+                  action: () => {
+                    try {
+                      window.sessionStorage.setItem('seloo_orders_initial_filter', 'refunds');
+                    } catch {
+                      // ignore
+                    }
+                    window.dispatchEvent(new CustomEvent('seloo:orders-filter', { detail: 'refunds' }));
+                    closeSubView();
+                    setActiveTab('orders');
+                  },
+                },
+              ].map((sc) => {
+                const Icon = sc.icon;
+                return (
+                  <button
+                    key={sc.label}
+                    type="button"
+                    onClick={sc.action}
+                    className="relative flex flex-col items-center gap-1.5 rounded-xl p-2 transition hover:bg-[#FAF7FF] dark:hover:bg-[#1B1536]"
+                  >
+                    <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-t-surface text-t-ink">
+                      <Icon className="h-4 w-4 text-t-brand-accent" />
+                      {sc.count > 0 && (
+                        <span className={`absolute -left-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-black ${T.badgeAlert}`}>
+                          {sc.count}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] font-bold leading-tight text-[#1B1F1D] dark:text-[#F5F3FF]">
+                      {sc.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 border-t border-gray-100 pt-2.5 dark:border-[#2D2354]">
+              <button
+                type="button"
+                onClick={() => openSubView('statement')}
+                className="flex items-center justify-center gap-1 rounded-xl border border-[#E9D5FF] bg-[#FAF7FF] py-2 text-xs font-extrabold text-[#5B21B6] transition hover:border-[#7C3AED] dark:border-[#342370] dark:bg-[#221947] dark:text-[#C4B5FD]"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span>كشف الحساب</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openSubView('receipts')}
+                className="flex items-center justify-center gap-1 rounded-xl border border-gray-200 bg-gray-50/70 py-2 text-xs font-bold text-[#1B1F1D] transition hover:border-[#7C3AED] dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+              >
+                <Receipt className="h-3.5 w-3.5 text-[#7C3AED] dark:text-[#A78BFA]" />
+                <span>إيصال</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closeSubView();
+                  setActiveTab('support');
+                }}
+                className="flex items-center justify-center gap-1 rounded-xl border border-gray-200 bg-gray-50/70 py-2 text-xs font-bold text-[#1B1F1D] transition hover:border-[#7C3AED] dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+              >
+                <Headphones className="h-3.5 w-3.5 text-[#7C3AED] dark:text-[#A78BFA]" />
+                <span>الدعم</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Role Switcher & Admin Panel Access */}
+          <div className="rounded-2xl border border-[#E9D5FF] bg-white p-4 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <UserCheck className="h-4 w-4 text-[#7C3AED] dark:text-[#A78BFA]" />
+                <h3 className="text-sm font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                  تجربة الأدوار / لوحة الإدارة
+                </h3>
+              </div>
+              {isStaff && (
+                <span
+                  className={`rounded-lg px-2 py-0.5 text-[10px] font-extrabold ${
+                    isPrimaryManager
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                  }`}
+                >
+                  {isPrimaryManager ? 'مدير رئيسي (كامل الصلاحيات)' : 'حساب موظف/مشترك مقيّد'}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[#6B7671] dark:text-[#A79CC8]">
+              جرّب كل دور لترى كيف تتغير صلاحيات اللوحة: المدير الرئيسي وحده يوزّع الأدوار ويعدّل أخطاء الموظفين، و«مسوّق الكتالوج» ينشر من SHEIN إلى كتالوج يمن سيلو.
+            </p>
+            <div className="rounded-xl border border-[#E9D5FF] bg-[#FAF7FF] px-3 py-2 text-[11px] leading-relaxed text-[#5B21B6] dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#C4B5FD]">
+              <span className="font-extrabold">حسابات المحاكاة الجاهزة:</span>{' '}
+              <span dir="ltr" className="font-mono text-[10px]">
+                apolich97@gmail.com
+              </span>{' '}
+              و{' '}
+              <span dir="ltr" className="font-mono text-[10px]">
+                abode212k@gmail.com
+              </span>{' '}
+              (مديران رئيسيان محميان) ·{' '}
+              <span dir="ltr" className="font-mono text-[10px]">
+                marketer@yemenseloo.shop
+              </span>{' '}
+              ·{' '}
+              <span dir="ltr" className="font-mono text-[10px]">
+                support@yemenseloo.shop
+              </span>{' '}
+              ·{' '}
+              <span dir="ltr" className="font-mono text-[10px]">
+                accounting@yemenseloo.shop
+              </span>{' '}
+              ·{' '}
+              <span dir="ltr" className="font-mono text-[10px]">
+                shipping@yemenseloo.shop
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {(Object.keys(ROLE_LABELS) as UserRole[]).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => switchRole(r)}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                    user.role === r
+                      ? 'bg-[#7C3AED] text-white dark:bg-[#5B2EFF]'
+                      : 'border border-[#E9D5FF] bg-[#FAF7FF] text-[#5B21B6] dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#C4B5FD]'
+                  }`}
+                >
+                  {ROLE_LABELS[r]}
+                </button>
+              ))}
+            </div>
+            {isStaff && (
+              <button
+                type="button"
+                onClick={() => openSubView('admin')}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#7C3AED] bg-[#FAF7FF] py-2.5 text-sm font-extrabold text-[#7C3AED] hover:bg-[#F3EBFF] dark:border-[#5B2EFF] dark:bg-[#221947] dark:text-[#C4B5FD] dark:hover:bg-[#2B2057]"
+              >
+                <Shield className="h-4 w-4" />
+                الدخول إلى لوحة الإدارة ({ROLE_LABELS[user.role]})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={resetSimulationData}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-gray-200 bg-gray-50 py-2 text-xs font-bold text-[#1B1F1D] transition hover:bg-gray-100 dark:border-[#2D2354] dark:bg-[#1B1536] dark:text-[#DDD6FE] dark:hover:bg-[#231B45]"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-[#7C3AED] dark:text-[#A78BFA]" />
+              <span>إعادة ضبط بيانات المحاكاة (استعادة العينات)</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={logout}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl border border-red-200 bg-white py-3 text-sm font-bold text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:bg-[#130F24] dark:text-red-400 dark:hover:bg-red-950/30"
+          >
+            <LogOut className="h-4 w-4" />
+            تسجيل الخروج
+          </button>
         </div>
       )}
 
-      {/* Expanded Staff Order Preview Modal */}
-      {previewOrder && (
+      <AddressFormModal
+        open={addressModalOpen}
+        existing={editingAddress}
+        onClose={() => setAddressModalOpen(false)}
+      />
+
+      {walletOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
-          onClick={() => setPreviewOrder(null)}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 sm:items-center sm:p-4 dark:bg-black/80"
+          onClick={() => setWalletOpen(false)}
         >
           <div
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl dark:border dark:border-[#342370] dark:bg-[#130F24]"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#151122] p-6 space-y-5"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-black/10 dark:border-white/10 pb-4">
-              <div>
-                <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                  معاينة شاملة للطلب · {new Date(previewOrder.createdAt).toLocaleString('ar-YE')}
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  <Wallet className="h-5 w-5" />
                 </div>
-                <h3 className="text-xl font-extrabold font-mono-num text-violet-700 dark:text-violet-300">
-                  {previewOrder.orderNo} — {previewOrder.receiverName || previewOrder.customerName}
-                </h3>
-                <div className="text-xs font-semibold mt-1">
-                  الحالة: {previewOrder.status} · مرحلة الشحن: {previewOrder.shippingStage} · الخطة:{' '}
-                  {previewOrder.paymentPlan === 'half_deferred' ? 'آجل 50%' : 'دفع كامل'}
+                <div>
+                  <h3 className="text-base font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
+                    محفظة العميل
+                  </h3>
+                  <p className="text-[11px] text-[#6B7671] dark:text-[#A79CC8]">
+                    مبالغك المتبقية — استخدمها في الطلب أو اطلب سحبها
+                  </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setWalletOpen(false)}
+                className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 dark:text-[#C4B5FD] dark:hover:bg-[#231B45]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Balance Card */}
+            <div className="mt-4 rounded-2xl bg-gradient-to-l from-[#10B981] to-[#059669] p-4 text-white shadow-sm">
+              <div className="text-xs font-bold opacity-90">الرصيد المتاح حالياً</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="text-2xl font-black tabular-nums">
+                  {walletBalanceSar.toFixed(2)} ر.س
+                </span>
+                <span className="text-xs font-bold opacity-90">
+                  (≈ {formatMoney(walletLocalEquivalent, currency)})
+                </span>
+              </div>
+              <div className="mt-3 flex gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    const target = previewOrder;
-                    setPreviewOrder(null);
-                    openOrderEditor(target);
+                    setWalletOpen(false);
+                    closeSubView();
+                    setActiveTab('catalog');
                   }}
-                  className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold"
+                  className="flex-1 rounded-xl bg-white py-2 text-xs font-extrabold text-emerald-800 shadow-xs hover:bg-emerald-50"
                 >
-                  فتح محرر الإدارة والتتبع
+                  استخدام الرصيد في طلب جديد
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPreviewOrder(null)}
-                  className="p-2 rounded-xl border border-black/15 dark:border-white/15"
-                  aria-label="إغلاق"
+                  onClick={() => setWalletModalTab('withdraw')}
+                  className="flex-1 rounded-xl border border-white/60 bg-white/15 py-2 text-xs font-extrabold text-white hover:bg-white/25"
                 >
-                  <X className="w-4 h-4" />
+                  تقديم طلب سحب نقدي
                 </button>
               </div>
             </div>
 
-            <div className="grid md:grid-cols-2 gap-4">
-              {/* Customer & Address Details */}
-              <div className="p-4 rounded-2xl bg-[#FAF8F5] dark:bg-[#0D0B14] border border-black/10 dark:border-white/10 space-y-2 text-xs">
-                <div className="font-extrabold text-sm">بيانات العميل والعنوان الكامل</div>
-                <div>
-                  المستلم: <strong>{previewOrder.receiverName || previewOrder.address?.receiverName}</strong>
-                </div>
-                <div>
-                  الهاتف:{' '}
-                  <span className="font-mono-num font-bold">
-                    {previewOrder.receiverPhone || previewOrder.address?.phone || '—'}
-                  </span>
-                </div>
-                <div>البريد الإلكتروني: {previewOrder.customerEmail || '—'}</div>
-                <div>
-                  المحافظة والحي: <strong>{previewOrder.shippingGovernorate || previewOrder.address?.city}</strong>
-                  {previewOrder.address?.district ? ` — ${previewOrder.address.district}` : ''}
-                </div>
-                <div>التفاصيل: {previewOrder.address?.line || '—'}</div>
-                <div>
-                  طريقة التسليم:{' '}
-                  {previewOrder.shippingMode === 'driver'
-                    ? `سائق مباشر (${previewOrder.driverName || 'غير محدد'})`
-                    : previewOrder.shippingMode === 'pickup'
-                    ? 'استلام من مقر الشركة'
-                    : `مكتب شحن (${previewOrder.shippingOfficeChoice || previewOrder.shippingOffice || 'الافتراضي'})`}
-                </div>
-                {previewOrder.trackingNo && (
-                  <div className="font-mono-num">رقم التتبع: {previewOrder.trackingNo}</div>
-                )}
-              </div>
-
-              {/* Payment Summary & Zoomable Transfer Proof */}
-              <div className="p-4 rounded-2xl bg-[#FAF8F5] dark:bg-[#0D0B14] border border-black/10 dark:border-white/10 space-y-2 text-xs">
-                <div className="font-extrabold text-sm">بيانات الحوالة وإثبات الدفع</div>
-                <div className="font-mono-num font-bold text-violet-700 dark:text-violet-300">
-                  الإجمالي: {formatMoney(previewOrder.totalLocal, previewOrder.currency)} ({previewOrder.totalSar.toFixed(2)} SAR)
-                </div>
-                <div>
-                  المدفوع: {formatMoney(previewOrder.paidTotalLocal, previewOrder.currency)} · المتبقي:{' '}
-                  {formatMoney(previewOrder.remainingLocal, previewOrder.currency)}
-                </div>
-                <div>الحساب: {previewOrder.payment?.accountTitleAr || 'لم يُحدد'} ({previewOrder.payment?.accountNumber || '—'})</div>
-                <div>
-                  المحول: {previewOrder.payment?.senderName || '—'} · المرجع:{' '}
-                  <span className="font-mono-num">{previewOrder.payment?.refNo || '—'}</span>
-                </div>
-
-                {(previewOrder.payment?.proofUrl || previewOrder.proofImageUrl) ? (
-                  <div className="pt-2 space-y-2">
-                    <div className="rounded-2xl overflow-hidden border border-black/15 dark:border-white/15 bg-white">
-                      <img
-                        src={sanitizeImageUrl(
-                          previewOrder.payment?.proofUrl || previewOrder.proofImageUrl,
-                          BRAND_IMAGES.kaftan
-                        )}
-                        alt="صورة الحوالة"
-                        onClick={() =>
-                          setZoomProofUrl(
-                            sanitizeImageUrl(
-                              previewOrder.payment?.proofUrl || previewOrder.proofImageUrl,
-                              BRAND_IMAGES.kaftan
-                            )
-                          )
-                        }
-                        className="w-full max-h-52 object-contain cursor-zoom-in"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setZoomProofUrl(
-                          sanitizeImageUrl(
-                            previewOrder.payment?.proofUrl || previewOrder.proofImageUrl,
-                            BRAND_IMAGES.kaftan
-                          )
-                        )
-                      }
-                      className="px-3.5 py-1.5 rounded-xl border border-violet-500/40 text-violet-700 dark:text-violet-300 font-bold inline-flex items-center gap-1.5"
-                    >
-                      <ZoomIn className="w-3.5 h-3.5" />
-                      <span>تكبير صورة الحوالة بدقة كاملة</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="text-amber-700 dark:text-amber-300 pt-1">
-                    لم تُرفق صورة حوالة لهذا الطلب بعد.
-                  </div>
-                )}
-              </div>
+            {/* Modal Tabs */}
+            <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-gray-100 p-1 dark:bg-[#1B1536]">
+              <button
+                type="button"
+                onClick={() => setWalletModalTab('history')}
+                className={`rounded-lg py-2 text-xs font-extrabold transition ${
+                  walletModalTab === 'history'
+                    ? 'bg-white text-[#7C3AED] shadow-xs dark:bg-[#2B1F59] dark:text-white'
+                    : 'text-gray-600 dark:text-[#A79CC8]'
+                }`}
+              >
+                الحركات وطلبات السحب ({walletMovements.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setWalletModalTab('withdraw')}
+                className={`rounded-lg py-2 text-xs font-extrabold transition ${
+                  walletModalTab === 'withdraw'
+                    ? 'bg-white text-[#7C3AED] shadow-xs dark:bg-[#2B1F59] dark:text-white'
+                    : 'text-gray-600 dark:text-[#A79CC8]'
+                }`}
+              >
+                سحب الرصيد النقدي
+              </button>
             </div>
 
-            {/* Full Itemized List with Clickable SHEIN Links */}
-            <div className="space-y-3">
-              <div className="font-extrabold text-sm">
-                قائمة القطع المطلوبة ({previewOrder.items.length})
-              </div>
-              <div className="divide-y divide-black/10 dark:divide-white/10 rounded-2xl border border-black/10 dark:border-white/10 overflow-hidden">
-                {previewOrder.items.map((it, idx) => (
-                  <div
-                    key={idx}
-                    className="p-3.5 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#151122]"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={sanitizeImageUrl(it.imageUrl, BRAND_IMAGES.kaftan)}
-                        alt={it.title}
-                        onClick={() =>
-                          setZoomProofUrl(sanitizeImageUrl(it.imageUrl, BRAND_IMAGES.kaftan))
-                        }
-                        className="w-16 h-16 rounded-xl object-cover bg-[#F3EFE9] shrink-0 cursor-zoom-in"
-                      />
-                      <div className="min-w-0 space-y-1">
-                        <div className="font-bold text-xs sm:text-sm">{it.title}</div>
-                        <div className="text-xs text-[#5F5870] dark:text-[#A9A1BA]">
-                          اللون: {it.color} · المقاس: {it.size} · الكمية: {it.qty} · الكود: #{it.goodsId}
-                        </div>
-                        {it.productUrl && /^https?:\/\//i.test(it.productUrl) && (
-                          <a
-                            href={it.productUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-bold text-violet-700 dark:text-violet-300 hover:underline"
+            {walletModalTab === 'withdraw' ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const ok = requestWalletWithdrawal({
+                    amountSar: Number(withdrawAmountSar),
+                    payoutMethod: withdrawMethod,
+                    accountNumber: withdrawAccountNo,
+                    accountHolderName: withdrawHolder,
+                    note: withdrawNote,
+                  });
+                  if (ok) {
+                    setWithdrawAmountSar('');
+                    setWithdrawAccountNo('');
+                    setWithdrawNote('');
+                    setWalletModalTab('history');
+                  }
+                }}
+                className="mt-4 space-y-3"
+              >
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                      المبلغ المطلوب سحبه (ر.س)
+                    </label>
+                    {walletBalanceSar > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setWithdrawAmountSar(String(walletBalanceSar))}
+                        className="text-[11px] font-extrabold text-[#7C3AED] hover:underline dark:text-[#C4B5FD]"
+                      >
+                        سحب كامل الرصيد ({walletBalanceSar.toFixed(2)} ر.س)
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="1"
+                    max={walletBalanceSar}
+                    required
+                    value={withdrawAmountSar}
+                    onChange={(e) => setWithdrawAmountSar(e.target.value)}
+                    placeholder={`الحد الأقصى ${walletBalanceSar.toFixed(2)} ر.س`}
+                    className={`w-full rounded-xl px-3 py-2.5 text-sm ${T.input}`}
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                    وسيلة الاستلام
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { key: 'kuraimi' as const, label: 'بنك الكريمي' },
+                      { key: 'onecash' as const, label: 'محفظة ون كاش' },
+                      { key: 'jawali' as const, label: 'محفظة جوالي' },
+                      { key: 'bank_transfer' as const, label: 'تحويل بنكي آخر' },
+                    ].map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        onClick={() => setWithdrawMethod(m.key)}
+                        className={`rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                          withdrawMethod === m.key ? T.pillActive : T.pillIdle
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  required
+                  value={withdrawAccountNo}
+                  onChange={(e) => setWithdrawAccountNo(e.target.value)}
+                  placeholder="رقم الحساب أو رقم المحفظة للتحويل"
+                  dir="ltr"
+                  className={`w-full rounded-xl px-3 py-2.5 text-sm ${T.input}`}
+                />
+
+                <input
+                  type="text"
+                  required
+                  value={withdrawHolder}
+                  onChange={(e) => setWithdrawHolder(e.target.value)}
+                  placeholder="الاسم الكامل لصاحب الحساب"
+                  className={`w-full rounded-xl px-3 py-2.5 text-sm ${T.input}`}
+                />
+
+                <input
+                  type="text"
+                  value={withdrawNote}
+                  onChange={(e) => setWithdrawNote(e.target.value)}
+                  placeholder="ملاحظة إضافية للمحاسبة (اختياري)"
+                  className={`w-full rounded-xl px-3 py-2.5 text-sm ${T.input}`}
+                />
+
+                <button
+                  type="submit"
+                  disabled={walletBalanceSar <= 0}
+                  className={`flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-extrabold ${T.brandBtn} disabled:opacity-50`}
+                >
+                  <Banknote className="h-4 w-4" />
+                  <span>إرسال طلب السحب للإدارة</span>
+                </button>
+              </form>
+            ) : (
+              <div className="mt-4 space-y-4">
+                {walletWithdrawals.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                      طلبات السحب النقدي
+                    </h4>
+                    {walletWithdrawals.map((w) => (
+                      <div
+                        key={w.id}
+                        className="rounded-xl border border-gray-200 p-3 text-xs space-y-1 dark:border-[#2D2354] dark:bg-[#1B1536]"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
+                            {w.requestNo} · {w.amountSar.toFixed(2)} ر.س
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-extrabold ${
+                              w.status === 'approved'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : w.status === 'rejected'
+                                ? 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            }`}
                           >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            <span>فتح رابط SHEIN للشراء</span>
-                          </a>
+                            {w.status === 'approved' && <CheckCircle2 className="h-3 w-3" />}
+                            {w.status === 'pending' && <Clock className="h-3 w-3" />}
+                            {w.status === 'rejected' && <XCircle className="h-3 w-3" />}
+                            {w.status === 'approved'
+                              ? 'تم التحويل'
+                              : w.status === 'rejected'
+                              ? 'مرفوض (أعيد للمحفظة)'
+                              : 'قيد مراجعة الإدارة'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#6B7671] dark:text-[#A79CC8]">
+                          {w.accountHolderName} · رقم {w.accountNumber} · {formatDateAr(w.createdAt)}
+                        </div>
+                        {w.rejectReason && (
+                          <div className="text-[11px] font-bold text-red-600 dark:text-red-400">
+                            سبب الرفض: {w.rejectReason}
+                          </div>
                         )}
                       </div>
-                    </div>
-                    <div className="text-end font-mono-num">
-                      <div className="font-extrabold text-sm">
-                        {(it.unitPriceSar * it.qty).toFixed(2)} SAR
-                      </div>
-                      <div className="text-[11px] text-[#5F5870] dark:text-[#A9A1BA]">
-                        {it.unitPriceSar.toFixed(2)} × {it.qty}
-                      </div>
-                    </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+                )}
 
-      {/* High-Resolution Image Zoom Lightbox */}
-      {zoomProofUrl && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-4"
-          onClick={() => setZoomProofUrl(null)}
-        >
-          <div className="relative max-w-3xl w-full flex flex-col items-center">
-            <button
-              type="button"
-              onClick={() => setZoomProofUrl(null)}
-              className="mb-3 px-4 py-1.5 rounded-xl bg-white/15 text-white text-xs font-bold flex items-center gap-1.5"
-            >
-              <X className="w-4 h-4" />
-              <span>إغلاق المعاينة</span>
-            </button>
-            <img
-              src={zoomProofUrl}
-              alt="معاينة الصورة بدقة عالية"
-              onClick={(e) => e.stopPropagation()}
-              className="max-h-[82vh] max-w-full rounded-2xl object-contain bg-white"
-            />
+                <div className="space-y-2">
+                  <h4 className="text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                    حركات المحفظة
+                  </h4>
+                  {walletMovements.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-[#6B7671] dark:text-[#A79CC8]">
+                      لا توجد حركات في المحفظة بعد
+                    </p>
+                  ) : (
+                    walletMovements.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex items-start justify-between gap-2 rounded-xl border border-gray-200 p-3 text-xs dark:border-[#2D2354] dark:bg-[#1B1536]"
+                      >
+                        <div className="flex items-start gap-2">
+                          <div
+                            className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                              m.type === 'credit'
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                            }`}
+                          >
+                            {m.type === 'credit' ? (
+                              <ArrowDownLeft className="h-4 w-4" />
+                            ) : (
+                              <ArrowUpRight className="h-4 w-4" />
+                            )}
+                          </div>
+                          <div>
+                            <div className="font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                              {m.reasonAr}
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-[#6B7671] dark:text-[#A79CC8]">
+                              {formatDateAr(m.createdAt)}
+                              {m.orderNo ? ` · طلب ${m.orderNo}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div
+                          className={`shrink-0 font-black tabular-nums ${
+                            m.type === 'credit'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {m.type === 'credit' ? '+' : '-'}
+                          {m.amountSar.toFixed(2)} ر.س
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

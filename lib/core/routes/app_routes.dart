@@ -29,6 +29,7 @@ import '../services/audit_service.dart';
 import '../services/saved_accounts_service.dart';
 import '../../features/notifications/notifications_screen.dart';
 import '../services/push_service.dart';
+import '../services/connectivity_service.dart';
 
 class AppRoutes {
   static const cart = '/cart';
@@ -53,6 +54,7 @@ class InitialBinding extends Bindings {
     if (!Get.isRegistered<SettingsService>()) Get.put<SettingsService>(SettingsService(), permanent: true);
     if (!Get.isRegistered<NotificationService>()) Get.put<NotificationService>(NotificationService(), permanent: true);
     if (!Get.isRegistered<AuditService>()) Get.put<AuditService>(AuditService(), permanent: true);
+    if (!Get.isRegistered<ConnectivityService>()) Get.put<ConnectivityService>(ConnectivityService(), permanent: true);
     Get.put<PricingService>(PricingService(), permanent: true);
     Get.put<AuthService>(AuthService(), permanent: true);
     Get.put<OrderService>(OrderService(), permanent: true);

@@ -12,6 +12,7 @@ import '../../../core/theme/app_theme.dart';
 import '../data/support_guide.dart';
 import '../data/support_models.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/connectivity_service.dart';
 import '../data/support_service.dart';
 
 /// شاشة «خدمة العملاء والدعم»: دليل إرشادي + مساعد ذكي ودردشة حية.
@@ -345,6 +346,16 @@ class _ChatViewState extends State<_ChatView> {
   Future<void> _send({String image = '', bool forceBot = false}) async {
     final t = _text.text.trim();
     if (t.isEmpty && image.isEmpty) return;
+    if (!ConnectivityService.online) {
+      if (Get.isRegistered<ConnectivityService>()) {
+        Get.find<ConnectivityService>().registerRetry(
+          'إرسال رسالة الدعم',
+          () => _send(image: image, forceBot: forceBot),
+        );
+      }
+      Get.snackbar('لا يوجد اتصال بالإنترنت', 'سيُعاد إرسال رسالتك عند الضغط على إعادة المحاولة.');
+      return;
+    }
     setState(() => _sending = true);
     try {
       await _svc.sendCustomerMessage(widget.threadId, t,
@@ -706,15 +717,19 @@ class _ChatViewState extends State<_ChatView> {
                         onSubmitted: (_) => _send(),
                       ),
                     ),
-                    IconButton(
-                      icon: _sending
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Icon(Icons.send, color: AppColors.primary),
-                      onPressed: _sending ? null : () => _send(),
-                    ),
+                    Obx(() {
+                      final bool online = ConnectivityService.online;
+                      return IconButton(
+                        icon: _sending
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2))
+                            : Icon(Icons.send,
+                                color: online ? AppColors.primary : T.muted),
+                        onPressed: (_sending || !online) ? null : () => _send(),
+                      );
+                    }),
                   ],
                 ),
                 TextButton.icon(
