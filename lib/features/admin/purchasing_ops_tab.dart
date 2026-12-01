@@ -11,6 +11,7 @@ import '../../core/models/manager_ops.dart';
 import '../../core/models/order.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/services/manager_ops_service.dart';
+import '../../core/services/coupon_suggestion_service.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/item_thumb.dart';
@@ -2891,21 +2892,66 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
     }
   }
 
+  /// يعرض القطع التي استُبعدت من الكوبون المختار، بصورتها وسببها،
+  /// ليتأكد الموظف بالعين قبل الحفظ.
+  Widget _exclusionsPanel(CouponSuggestionResult suggestion) {
+    if (_couponId.isEmpty) return const SizedBox.shrink();
+    final CouponCandidate? sel = suggestion.ranked
+        .where((CouponCandidate c) => c.coupon.id == _couponId)
+        .firstOrNull;
+    if (sel == null || sel.exclusions.isEmpty) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: T.card,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: T.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'قطعة مستبعدة من ${sel.codeLabel}: ${sel.exclusions.length}',
+            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 6),
+          ...sel.exclusions.map((CouponExclusion e) => Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: <Widget>[
+                    ItemThumb(url: e.imageUrl, size: 28),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '${e.title} · ${e.reasonAr}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 10.5, color: T.muted),
+                      ),
+                    ),
+                  ],
+                ),
+              )),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final beforeSar = _linked.fold<double>(0, (s, i) => s + i.lineTotalSar);
     final linkedPieces = _linked.fold<int>(0, (s, i) => s + i.qty);
     final activeCoupons = widget.coupons.where((c) => c.active).toList();
     final hasFlash = _linked.any((i) => i.isFlashOrExcluded);
-    final itemGids = _linked.map((i) => i.goodsId).where((g) => g.isNotEmpty).toSet();
 
-    // تقييم كل الكوبونات النشطة لهذا القسم
-    final evals = activeCoupons.map((c) {
-      final rejectedHit = itemGids.any((g) => c.rejectedGoodsIds.contains(g));
-      final ev = c.evaluateFor(beforeSar > 0 ? beforeSar : 250);
-      return (coupon: c, eval: ev, rejectedHit: rejectedHit);
-    }).toList()
-      ..sort((a, b) => b.eval.netSavingsSar.compareTo(a.eval.netSavingsSar));
+    // تقييم الكوبونات على القطع المؤهلة فعلاً، لا على مجموع القسم كله
+    final suggestion = CouponSuggestionService.suggestForItems(
+      _linked,
+      activeCoupons,
+      accountCode: _divAccCtrl.text.trim(),
+    );
+    final evals = suggestion.ranked;
 
     // لافتة التحقق الذكي
     final warnings = <String>[..._realCartWarnings];
@@ -3083,7 +3129,7 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
                       fontSize: 11.5, fontWeight: FontWeight.w800)),
             ),
           if (evals.isNotEmpty) ...[
-            const Text('🎯 اقتراحات الكوبون الذكية لهذا القسم (اختر بنقرة):',
+            const Text('🎯 أفضل كوبون لهذا القسم (اختر بنقرة):',
                 style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900)),
             const SizedBox(height: 6),
             SizedBox(
@@ -3101,7 +3147,7 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
                       _couponCodeCtrl.text = row.coupon.couponCode;
                       _divAccCtrl.text = row.coupon.accountCode;
                       if (beforeSar > 0) {
-                        _afterCtrl.text = (beforeSar - row.eval.netSavingsSar)
+                        _afterCtrl.text = (beforeSar - row.discountSar)
                             .toStringAsFixed(2);
                       }
                     }),
@@ -3129,14 +3175,16 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            row.rejectedHit
-                                ? '❌ رُفضت إحدى القطع مع هذا الكوبون'
-                                : row.eval.hintAr,
+                            row.excludedCount > 0 && row.eligibleCount == 0
+                                ? '❌ لا تُقبل أي قطعة مع هذا الكوبون'
+                                : row.excludedCount > 0
+                                    ? '${row.headlineAr} · استُبعدت ${row.excludedCount} قطعة'
+                                    : row.headlineAr,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                                 fontSize: 10.5,
-                                color: row.rejectedHit
+                                color: row.eligibleCount == 0 && row.excludedCount > 0
                                     ? AppColors.danger
                                     : T.muted),
                           ),
@@ -3155,6 +3203,7 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
             ),
             const SizedBox(height: 10),
           ],
+          _exclusionsPanel(suggestion),
           SwitchListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,

@@ -2,10 +2,15 @@ import '../models/manager_ops.dart';
 
 /// سبب استبعاد قطعة واحدة من كوبون معيّن، بلغة يفهمها الموظف.
 class CouponExclusion {
-  const CouponExclusion({required this.title, required this.reasonAr});
+  const CouponExclusion({
+    required this.title,
+    required this.reasonAr,
+    this.imageUrl = '',
+  });
 
   final String title;
   final String reasonAr;
+  final String imageUrl;
 }
 
 /// تقييم كوبون واحد على سلة محددة، مع أرقامه وأسباب استبعاده.
@@ -123,6 +128,7 @@ class CouponSuggestionService {
             exclusions.add(CouponExclusion(
               title: it.title,
               reasonAr: 'استبعدتها أنت يدوياً',
+              imageUrl: it.imageUrl,
             ));
           }
           continue;
@@ -140,7 +146,11 @@ class CouponSuggestionService {
         } else {
           noCount++;
           if (exclusions.length < maxExclusionsPerCoupon) {
-            exclusions.add(CouponExclusion(title: it.title, reasonAr: chk.reasonAr));
+            exclusions.add(CouponExclusion(
+            title: it.title,
+            reasonAr: chk.reasonAr,
+            imageUrl: it.imageUrl,
+          ));
           }
         }
       }
