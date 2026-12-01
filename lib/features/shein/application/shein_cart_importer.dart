@@ -1,6 +1,7 @@
 import 'package:get/get.dart';
 
 import '../../cart/application/cart_counter.dart';
+import '../../cart/data/seloo_cart_link.dart';
 import '../../cart/data/seloo_cart_service.dart';
 import '../data/shein_image_resolver.dart';
 import '../data/shein_product_scraper.dart';
@@ -42,8 +43,9 @@ class SheinCartImporter {
     final String curTitle = '${enriched['title'] ?? ''}'.trim();
     final String curSku = '${enriched['sku'] ?? ''}'.trim();
 
-    if (gid.isNotEmpty &&
-        (curImg.isEmpty || curPrice <= 0.05 || curTitle.startsWith('منتج SHEIN') || curSku.isEmpty)) {
+    // نتحقق دائمًا عند توفّر معرّف المنتج: رابط السلة قد يحمل سعرًا قديمًا
+    // أو بعملة أخرى، وهو أكبر مصدر لاختلاف الأسعار بين شي إن والتطبيق.
+    if (gid.isNotEmpty) {
       try {
         final SheinScrapedProduct? scraped =
             await SheinProductScraper.fetchByGoodsId(gid)
@@ -52,8 +54,19 @@ class SheinCartImporter {
           if (curImg.isEmpty && scraped.imageUrl.isNotEmpty) {
             enriched['imageUrl'] = scraped.imageUrl;
           }
+          if (scraped.priceSar > 0.05 && curPrice > 0.05) {
+            final double diff = (curPrice - scraped.priceSar).abs();
+            if (diff > 0.5 && diff / scraped.priceSar > 0.02) {
+              // نحفظ السعر الحقيقي ونعلّم الفرق بدل تمريره صامتًا
+              enriched['capturedPrice'] = curPrice;
+              enriched['sourcePrice'] = scraped.priceSar;
+              enriched['sourceCurrency'] = 'SAR';
+              enriched['priceMismatch'] = true;
+            }
+          }
           if (curPrice <= 0.05 && scraped.priceSar > 0.05) {
             enriched['sourcePrice'] = scraped.priceSar;
+            enriched['sourceCurrency'] = 'SAR';
           }
           if ((curTitle.isEmpty || curTitle.startsWith('منتج SHEIN')) &&
               scraped.title.isNotEmpty) {
@@ -87,6 +100,8 @@ class SheinCartImporter {
     }
 
     try {
+      // نحفظ رابط سلة SHEIN الحقيقي ليُرفق مع كل رابط نشاركه لاحقًا
+      await SelooCartLink.rememberSheinLink(text);
       final List<Map<String, dynamic>> products =
           await _api.fetchSharedCart(text);
 

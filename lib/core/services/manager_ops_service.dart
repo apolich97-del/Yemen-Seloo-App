@@ -889,6 +889,9 @@ class ManagerOpsParser {
             productUrl: matchedItem.productUrl.isNotEmpty
                 ? matchedItem.productUrl
                 : (p['productUrl'] ?? '').toString(),
+            imageUrl: matchedItem.imageUrl.isNotEmpty
+                ? matchedItem.imageUrl
+                : (p['imageUrl'] ?? '').toString(),
             isUrgent: matchedItem.isUrgent,
             isFlashOrExcluded: matchedItem.isFlashOrExcluded,
             isPreorder: matchedItem.isPreorder,
@@ -906,6 +909,7 @@ class ManagerOpsParser {
             qty: pQty,
             unitPriceSar: pPrice,
             productUrl: (p['productUrl'] ?? '').toString(),
+            imageUrl: (p['imageUrl'] ?? '').toString(),
           ));
         }
       }
@@ -1037,6 +1041,7 @@ class SmartDivisionPlanner {
           qty: rem,
           unitPriceSar: it.unitPriceSar,
           productUrl: it.productUrl,
+          imageUrl: it.imageUrl,
           isUrgent: it.isUrgent,
           isFlashOrExcluded: it.isFlashOrExcluded,
           isPreorder: it.isPreorder,

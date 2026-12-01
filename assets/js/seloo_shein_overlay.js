@@ -499,7 +499,7 @@
       title: title,
       imageUrl: imageUrl,
       sourcePrice: price,
-      sourceCurrency: 'SAR',
+      sourceCurrency: detectCurrency(txt(document.body)),
       quantity: 1,
       color: v.color,
       size: v.size,
@@ -1151,7 +1151,7 @@
           title: (title || ('منتج SHEIN #' + id)).replace(/\s+/g, ' ').slice(0, 300),
           imageUrl: img,
           sourcePrice: price,
-          sourceCurrency: 'SAR',
+          sourceCurrency: detectCurrency(txt(document.body)),
           quantity: qty,
           color: vvWin.color,
           size: vvWin.size,
@@ -1220,7 +1220,7 @@
         title: title.replace(/\s+/g, ' ').slice(0, 300),
         imageUrl: img,
         sourcePrice: price,
-        sourceCurrency: 'SAR',
+        sourceCurrency: detectCurrency(text),
         quantity: qtyFromText(text),
         color: v.color,
         size: v.size,
@@ -1297,7 +1297,7 @@
         title: title.replace(/\s+/g, ' ').slice(0, 300),
         imageUrl: img,
         sourcePrice: price,
-        sourceCurrency: 'SAR',
+        sourceCurrency: detectCurrency(text),
         quantity: qtyFromText(text),
         color: color,
         size: size,
@@ -1414,6 +1414,15 @@
     return min;
   }
 
+  /// عملة الصفحة من رموزها. الطبقة كانت تفترض SAR دائمًا، فإن عرضت شي إن
+  /// بالريال اليمني أو الدولار وصل الرقم للتطبيق بعملة خاطئة وظهر فرق في السعر.
+  function detectCurrency(text) {
+    var s = String(text == null ? '' : text);
+    if (/ر\.ي|ريال\s*يمني|YER/i.test(s)) return 'YER';
+    if (/\$|USD|دولار/i.test(s)) return 'USD';
+    return 'SAR';
+  }
+
   function qtyFromText(t) {
     if (!t) return 1;
     var m = String(t).match(/[-−]\s*(\d{1,2})\s*\+/);
@@ -1470,7 +1479,10 @@
             title: String(title).replace(/\s+/g, ' ').slice(0, 300),
             imageUrl: normImg(node.goods_img || node.goodsImg || (node.goods_imgs && node.goods_imgs[0]) || node.image || node.main_image),
             sourcePrice: price,
-            sourceCurrency: 'SAR',
+            sourceCurrency: detectCurrency(
+              String(node.currency || node.currency_code || node.currencyCode || '') +
+              ' ' + txt(document.body)
+            ),
             quantity: pickQty(node),
             color: vvNode.color,
             size: vvNode.size,

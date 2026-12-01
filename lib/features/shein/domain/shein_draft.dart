@@ -29,6 +29,8 @@ class SheinDraft {
     required this.variantId,
     required this.source,
     required this.clientTs,
+    this.priceMismatch = false,
+    this.capturedPrice = 0,
   });
 
   final String goodsId;
@@ -59,6 +61,13 @@ class SheinDraft {
   /// كيف استُخرجت البيانات: jsonld | globals | meta | dom | merged.
   final String source;
   final DateTime clientTs;
+
+  /// صحيح عندما يختلف السعر الملتقط عن السعر الحقيقي من صفحة المنتج.
+  /// يُعرض للمستخدم كي لا يُفاجأ بفرق في الإجمالي.
+  final bool priceMismatch;
+
+  /// السعر كما وصل في الرابط قبل التحقق، للمقارنة والعرض.
+  final double capturedPrice;
 
   factory SheinDraft.fromBridgePayload(Map<String, dynamic> payload) {
     String requireText(String key, {int maxLength = 500}) {
@@ -147,6 +156,10 @@ class SheinDraft {
       variantId: (payload['variantId'] as String?)?.trim() ?? '',
       source: (payload['source'] as String?)?.trim() ?? 'merged',
       clientTs: DateTime.now().toUtc(),
+      priceMismatch: payload['priceMismatch'] == true,
+      capturedPrice: payload['capturedPrice'] is num
+          ? (payload['capturedPrice'] as num).toDouble()
+          : double.tryParse('${payload['capturedPrice'] ?? 0}') ?? 0,
     );
   }
 
