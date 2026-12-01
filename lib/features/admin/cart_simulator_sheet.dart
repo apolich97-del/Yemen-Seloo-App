@@ -484,7 +484,7 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
                       ),
                       child: Row(
                         children: [
-                          ItemThumb(url: it.imageUrl, size: 40),
+                          ItemThumb(url: it.imageUrl, goodsId: it.goodsId, size: 40),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Column(
@@ -591,7 +591,7 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
                       ),
                       child: Row(
                         children: [
-                          ItemThumb(url: it.imageUrl, size: 40),
+                          ItemThumb(url: it.imageUrl, goodsId: it.goodsId, size: 40),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Column(

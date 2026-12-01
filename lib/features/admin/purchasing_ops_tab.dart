@@ -1885,7 +1885,7 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                         padding: const EdgeInsets.only(bottom: 3),
                         child: Row(
                           children: [
-                            ItemThumb(url: it.imageUrl, size: 30),
+                            ItemThumb(url: it.imageUrl, goodsId: it.goodsId, size: 30),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(
@@ -2920,7 +2920,7 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Row(
                   children: <Widget>[
-                    ItemThumb(url: e.imageUrl, size: 28),
+                    ItemThumb(url: e.imageUrl, goodsId: e.goodsId, size: 28),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(

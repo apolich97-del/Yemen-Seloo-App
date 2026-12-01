@@ -6,11 +6,13 @@ class CouponExclusion {
     required this.title,
     required this.reasonAr,
     this.imageUrl = '',
+    this.goodsId = '',
   });
 
   final String title;
   final String reasonAr;
   final String imageUrl;
+  final String goodsId;
 }
 
 /// تقييم كوبون واحد على سلة محددة، مع أرقامه وأسباب استبعاده.
@@ -129,6 +131,7 @@ class CouponSuggestionService {
               title: it.title,
               reasonAr: 'استبعدتها أنت يدوياً',
               imageUrl: it.imageUrl,
+              goodsId: it.goodsId,
             ));
           }
           continue;
@@ -150,6 +153,7 @@ class CouponSuggestionService {
             title: it.title,
             reasonAr: chk.reasonAr,
             imageUrl: it.imageUrl,
+            goodsId: it.goodsId,
           ));
           }
         }
