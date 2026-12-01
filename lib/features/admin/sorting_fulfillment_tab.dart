@@ -14,6 +14,8 @@ import '../../core/services/manager_ops_service.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_barcode_scanner.dart';
+import '../../core/services/product_scan_resolver.dart';
+import '../../core/widgets/product_scan_matches_sheet.dart';
 import '../../core/widgets/seloo_cached_image.dart';
 import '../../core/widgets/signature_pad_widget.dart';
 import 'admin_shell.dart';
@@ -617,6 +619,17 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
                   final norm = ManagerOpsParser.normalizeDigits(raw.trim());
                   _shipSearchCtrl.text = norm;
                   setState(() => _shipQuery = norm);
+
+                  // باركود منتج؟ اعرض القطعة ولمن، بدل تركه بلا نتيجة في البحث
+                  final matches =
+                      ProductScanResolver.resolve(norm, widget.shipments);
+                  if (matches.isNotEmpty && mounted) {
+                    await ProductScanMatchesSheet.show(
+                      context,
+                      rawCode: norm,
+                      matches: matches,
+                    );
+                  }
                 }
               },
             ),
@@ -1105,6 +1118,104 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
     if (extracted.isNotEmpty && hay.contains(extracted.toLowerCase())) return true;
     if (extracted4.length >= 4 && hay.contains(extracted4.toLowerCase())) return true;
     return false;
+  }
+
+  /// فرز بنقرة بعد مسح باركود المنتج، مع منع فرز القطعة نفسها مرتين.
+  /// مسح باركود المنتج نفسه لتعليمه كمفروز مباشرة، بدل البحث عن العميل.
+  Future<void> _openProductScanForSort() async {
+    final String? raw = await SelooBarcodeScannerSheet.scanSingle(
+      context,
+      title: '📷 مسح باركود المنتج للفرز',
+      subtitle: 'امسح باركود القطعة نفسها لتعليمها كمفروزة فوراً',
+      hint: 'أو أدخل معرّف شي إن أو رمز القطعة يدوياً',
+    );
+    if (raw == null || raw.trim().isEmpty || !mounted) return;
+
+    final List<ProductScanMatch> matches =
+        ProductScanResolver.resolve(raw.trim(), widget.shipments);
+    if (matches.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('لا توجد قطعة بهذا الباركود في الشحنات الحالية')),
+      );
+      return;
+    }
+
+    final ProductScanMatch? picked = await ProductScanMatchesSheet.show(
+      context,
+      rawCode: raw,
+      matches: matches,
+      allowSort: true,
+    );
+    if (picked != null && mounted) await _sortFromScan(picked);
+  }
+
+  Future<void> _sortFromScan(ProductScanMatch m) async {
+    final int alreadySorted = widget.records
+        .where((SortingRecord r) =>
+            r.shipmentId == m.shipment.id &&
+            r.itemIndex == m.item.itemIndex &&
+            r.status != 'missing_reported')
+        .fold<int>(0, (int sum, SortingRecord r) => sum + r.qty);
+    final int remaining = m.item.qty - alreadySorted;
+
+    if (remaining <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('«${m.item.title}» مسجّلة كمفروزة بالفعل')),
+      );
+      return;
+    }
+
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('تعليم كمفروزة؟'),
+        content: Text(
+          '${m.item.title}\n'
+          'العميل: ${m.customerLabel.isEmpty ? "—" : m.customerLabel}\n'
+          'الشحنة: ${m.shipmentCode.isEmpty ? "بلا رمز" : m.shipmentCode}\n'
+          'الكمية المتبقية: $remaining',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('فرز'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    final SortingRecord rec = SortingRecord(
+      id: '',
+      shipmentId: m.shipment.id,
+      sheinOrderNo: m.shipment.sheinOrderNo,
+      trackingNo: m.shipment.trackingNo,
+      trackingLast4: _last4(m.shipment.trackingNo),
+      accountCode: m.shipment.effectiveDivisionAccount,
+      couponCode: m.shipment.couponCode,
+      orderId: m.item.orderId,
+      orderNo: m.item.orderNo,
+      customerName: m.item.customerName,
+      divisionLabel: m.shipment.divisionType.key,
+      itemIndex: m.item.itemIndex,
+      qty: remaining,
+      unitPriceSar: m.item.unitPriceSar,
+      productCode: m.item.sku,
+      skuLast4: _last4(m.item.sku),
+      description: m.item.title,
+      sorterName: widget.staffName,
+      status: 'sorted',
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+    );
+    await widget.ops.saveSortingRecord(rec);
+    if (!mounted) return;
+    widget.onCopy(_sortingCardText(rec), 'تم فرز «${m.item.title}» ✓');
   }
 
   Future<void> _quickSortCandidate(_SearchCandidate cand) async {
@@ -1952,11 +2063,22 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                 controller: _searchCtrl,
                 onChanged: (_) => setState(() {}),
                 decoration: InputDecoration(
-                  prefixIcon: IconButton(
-                    tooltip: 'مسح باركود بالكاميرا',
-                    icon: const Icon(Icons.qr_code_scanner,
-                        size: 21, color: AppColors.primary),
-                    onPressed: _openBarcodeScannerSheet,
+                  prefixIcon: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'مسح باركود بالكاميرا',
+                        icon: const Icon(Icons.qr_code_scanner,
+                            size: 21, color: AppColors.primary),
+                        onPressed: _openBarcodeScannerSheet,
+                      ),
+                      IconButton(
+                        tooltip: 'مسح باركود منتج وفرزه',
+                        icon: const Icon(Icons.inventory_2_outlined,
+                            size: 20, color: AppColors.primary),
+                        onPressed: _openProductScanForSort,
+                      ),
+                    ],
                   ),
                   hintText: 'ابحث أو امسح باركود SKU / التتبع / العميل...',
                   suffixIcon: _searchCtrl.text.isNotEmpty
