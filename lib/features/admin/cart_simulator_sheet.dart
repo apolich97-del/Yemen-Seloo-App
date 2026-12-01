@@ -42,7 +42,32 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
   bool _rememberRejections = true;
   bool _saving = false;
 
+  // كاش مقارنة الكوبونات: يُعاد حسابه فقط عند تغيّر السلة أو الاختيارات
+  Map<String, double> _expectedCache = <String, double>{};
+  String _expectedSig = '';
+
   String _keyOf(ShipmentItemLink it) => '${it.orderId}_${it.itemIndex}_${it.goodsId}';
+
+  /// بصمة السلة الحالية، لتجنّب إعادة تقييم كل كوبون على كل بناء للواجهة.
+  String _simSignature() {
+    double retail = 0;
+    for (final it in _items) {
+      retail += it.lineTotalSar;
+    }
+    return '${_items.length}|${retail.toStringAsFixed(2)}|'
+        '${_manualRejectedKeys.length}|${_forcedIncludeKeys.length}|'
+        '${_productCoupons.length}|${_activeCoupon?.id ?? ''}';
+  }
+
+  Map<String, double> _expectedDiscounts() {
+    final String sig = _simSignature();
+    if (sig == _expectedSig) return _expectedCache;
+    _expectedSig = sig;
+    _expectedCache = <String, double>{
+      for (final cand in _productCoupons) cand.id: _expectedDiscount(cand),
+    };
+    return _expectedCache;
+  }
 
   @override
   void initState() {
@@ -102,6 +127,39 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
       }
     }
     return (eligible: elig, ineligible: inelig);
+  }
+
+  /// الخصم المتوقع لكوبون معيّن على السلة الحالية، بنفس منطق التصنيف اليدوي.
+  double _expectedDiscount(SheinCouponEntry c) {
+    double sum = 0;
+    for (final it in _items) {
+      final k = _keyOf(it);
+      if (_manualRejectedKeys.contains(k)) continue;
+      if (_forcedIncludeKeys.contains(k)) {
+        sum += it.lineTotalSar;
+        continue;
+      }
+      if (c.evaluateItemEligibility(it).eligible) sum += it.lineTotalSar;
+    }
+    return c.evaluateFor(sum).netSavingsSar;
+  }
+
+  /// أفضل كوبون للسلة الحالية بحسب التوفير الفعلي، وليس بحسب الترتيب اليدوي فقط.
+  SheinCouponEntry? _bestCoupon(Map<String, double> expected) {
+    SheinCouponEntry? best;
+    double bestVal = 0;
+    for (final cand in _productCoupons) {
+      final v = expected[cand.id] ?? 0;
+      if (v > bestVal + 0.009) {
+        best = cand;
+        bestVal = v;
+      } else if (best != null &&
+          (v - bestVal).abs() <= 0.009 &&
+          cand.priority < best.priority) {
+        best = cand;
+      }
+    }
+    return bestVal > 0 ? best : null;
   }
 
   Future<void> _editNetPrice(ShipmentItemLink item) async {
@@ -239,13 +297,19 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
         if (ineligibleItems.isNotEmpty) {
           final ineligSum =
               ineligibleItems.fold<double>(0, (s, e) => s + e.lineTotalSar);
+          // نختار للقطع المستثناة الكوبون الأعلى توفيرًا، لا أول كوبون يطابقها
           SheinCouponEntry? altC;
+          double altBest = 0;
           for (final cand in _productCoupons) {
             if (c != null && cand.id == c.id) continue;
-            if (ineligibleItems
+            if (!ineligibleItems
                 .every((it) => cand.evaluateItemEligibility(it).eligible)) {
+              continue;
+            }
+            final s = cand.evaluateFor(ineligSum).netSavingsSar;
+            if (s > altBest) {
+              altBest = s;
               altC = cand;
-              break;
             }
           }
           final altSav = altC?.evaluateFor(ineligSum).netSavingsSar ?? 0.0;
@@ -344,6 +408,10 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
         ? AppColors.danger
         : (overflowSar > 1 ? T.warning : AppColors.success);
 
+    // مقارنة الكوبونات على نفس السلة: التوفير المتوقع لكل كوبون، وأفضلها
+    final Map<String, double> expected = _expectedDiscounts();
+    final SheinCouponEntry? bestCoupon = _bestCoupon(expected);
+
     String fmt(double v) =>
         v.toStringAsFixed(2).replaceFirst(RegExp(r'\.00$'), '');
 
@@ -386,12 +454,14 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
                         final codeLabel = cand.couponCode.isNotEmpty
                             ? cand.couponCode
                             : cand.discountLabel;
+                        final exp = expected[cand.id] ?? 0;
+                        final isBest = bestCoupon?.id == cand.id;
                         return Padding(
                           padding: const EdgeInsets.only(left: 6),
                           child: ChoiceChip(
                             selected: selected,
                             label: Text(
-                              '$codeLabel (${cand.discountLabel} · ${cand.minSpendSar > 0 ? "> ${cand.minSpendSar.toStringAsFixed(0)}" : "مفتوح"})',
+                              '${isBest ? "⭐ " : ""}$codeLabel (${cand.discountLabel} · ${cand.minSpendSar > 0 ? "> ${cand.minSpendSar.toStringAsFixed(0)}" : "مفتوح"}${exp > 0 ? " · يوفّر ${fmt(exp)}" : ""})',
                               style: const TextStyle(
                                   fontSize: 11, fontWeight: FontWeight.w800),
                             ),
@@ -403,6 +473,30 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
                           ),
                         );
                       }).toList(),
+                    ),
+                  ),
+                if (bestCoupon != null && c != null && bestCoupon.id != c.id)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'المقترح: ${bestCoupon.couponCode.isNotEmpty ? bestCoupon.couponCode : bestCoupon.discountLabel} يوفّر ${fmt(expected[bestCoupon.id] ?? 0)} ر.س على هذه السلة',
+                            style: const TextStyle(
+                                fontSize: 11.5, fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() {
+                            _activeCoupon = bestCoupon;
+                            _manualRejectedKeys.clear();
+                            _forcedIncludeKeys.clear();
+                          }),
+                          child: const Text('طبّق المقترح',
+                              style: TextStyle(fontSize: 11.5)),
+                        ),
+                      ],
                     ),
                   ),
                 const SizedBox(height: 6),
