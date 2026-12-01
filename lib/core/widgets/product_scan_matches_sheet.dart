@@ -9,12 +9,13 @@ import '../theme/app_theme.dart';
 class ProductScanMatchesSheet {
   ProductScanMatchesSheet._();
 
-  static Future<void> show(
+  static Future<ProductScanMatch?> show(
     BuildContext context, {
     required String rawCode,
     required List<ProductScanMatch> matches,
+    bool allowSort = false,
   }) {
-    return showModalBottomSheet<void>(
+    return showModalBottomSheet<ProductScanMatch>(
       context: context,
       isScrollControlled: true,
       backgroundColor: T.surface,
@@ -99,6 +100,21 @@ class ProductScanMatchesSheet {
                             '${m.item.sku.isEmpty ? "" : " · ${m.item.sku}"}',
                             style: TextStyle(fontSize: 10.5, color: T.muted),
                           ),
+                          if (allowSort) ...[
+                            const SizedBox(height: 6),
+                            Align(
+                              alignment: AlignmentDirectional.centerEnd,
+                              child: FilledButton.tonalIcon(
+                                onPressed: () => Navigator.of(ctx).pop(m),
+                                icon: const Icon(Icons.inventory_2_outlined,
+                                    size: 15),
+                                label: const Text('فرز هذه القطعة',
+                                    style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800)),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     );
