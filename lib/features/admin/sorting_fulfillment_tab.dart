@@ -16,6 +16,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_barcode_scanner.dart';
 import '../../core/services/product_scan_resolver.dart';
 import '../../core/widgets/product_scan_matches_sheet.dart';
+import '../../core/widgets/item_thumb.dart';
 import '../../core/widgets/seloo_cached_image.dart';
 import '../../core/widgets/signature_pad_widget.dart';
 import 'admin_shell.dart';
@@ -1120,6 +1121,19 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
     return false;
   }
 
+  /// المقاس واللون من سجلات الفرز إن كانت القطعة معروفة مسبقًا.
+  String _sizeColorOf(ProductScanMatch m) {
+    for (final SortingRecord r in widget.records) {
+      if (r.orderId == m.item.orderId && r.itemIndex == m.item.itemIndex) {
+        final List<String> bits = <String>[];
+        if (r.size.trim().isNotEmpty) bits.add('مقاس ${r.size}');
+        if (r.color.trim().isNotEmpty) bits.add('لون ${r.color}');
+        return bits.join(' · ');
+      }
+    }
+    return '';
+  }
+
   /// فرز بنقرة بعد مسح باركود المنتج، مع منع فرز القطعة نفسها مرتين.
   /// مسح باركود المنتج نفسه لتعليمه كمفروز مباشرة، بدل البحث عن العميل.
   Future<void> _openProductScanForSort() async {
@@ -1170,11 +1184,67 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
         title: const Text('تعليم كمفروزة؟'),
-        content: Text(
-          '${m.item.title}\n'
-          'العميل: ${m.customerLabel.isEmpty ? "—" : m.customerLabel}\n'
-          'الشحنة: ${m.shipmentCode.isEmpty ? "بلا رمز" : m.shipmentCode}\n'
-          'الكمية المتبقية: $remaining',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                ItemThumb(
+                  url: m.item.imageUrl,
+                  goodsId: m.item.goodsId,
+                  size: 56,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        m.item.title,
+                        style: const TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w900),
+                      ),
+                      if (_sizeColorOf(m).isNotEmpty)
+                        Text(_sizeColorOf(m),
+                            style: const TextStyle(
+                                fontSize: 11, color: Colors.grey)),
+                      Text(
+                        'طلب ${m.item.orderNo.isEmpty ? "—" : m.item.orderNo}'
+                        ' · العميل ${m.customerLabel.isEmpty ? "—" : m.customerLabel}',
+                        style: const TextStyle(
+                            fontSize: 11, color: Colors.grey),
+                      ),
+                      Text(
+                        'الشحنة ${m.shipmentCode.isEmpty ? "بلا رمز" : m.shipmentCode}'
+                        ' · المتبقي $remaining',
+                        style: const TextStyle(
+                            fontSize: 11, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (m.matchedByAr.contains('آخر'))
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withOpacity(0.18),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Text(
+                    'مطابقة بآخر 4 أرقام — يرجى التحقق من الصورة قبل التأكيد',
+                    style:
+                        TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+          ],
         ),
         actions: <Widget>[
           TextButton(

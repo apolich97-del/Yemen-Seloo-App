@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/product_scan_resolver.dart';
+import 'item_thumb.dart';
 import '../theme/app_theme.dart';
 
 /// يعرض نتيجة مسح باركود المنتج: القطعة لمن؟ وأي شحنة وأي كوبون؟
@@ -66,7 +67,14 @@ class ProductScanMatchesSheet {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
+                              ItemThumb(
+                                url: m.item.imageUrl,
+                                goodsId: m.item.goodsId,
+                                size: 46,
+                              ),
+                              const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
                                   m.item.title,
@@ -99,6 +107,24 @@ class ProductScanMatchesSheet {
                             '${m.item.sku.isEmpty ? "" : " · ${m.item.sku}"}',
                             style: TextStyle(fontSize: 10.5, color: T.muted),
                           ),
+                          if (m.matchedByAr.contains('آخر') || matches.length > 1)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.orange.withOpacity(0.18),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Text(
+                                  'مطابقة بآخر 4 أرقام — يرجى التحقق من الصورة',
+                                  style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ),
                           if (allowSort) ...[
                             const SizedBox(height: 6),
                             Align(
