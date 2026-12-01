@@ -14,6 +14,7 @@ import '../../core/services/manager_ops_service.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_cached_image.dart';
+import 'cart_simulator_sheet.dart';
 import 'admin_shell.dart';
 import 'role_guard.dart';
 
@@ -1601,15 +1602,49 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
           child: ListView(
             padding: const EdgeInsets.all(14),
             children: [
-              FilledButton.icon(
-                onPressed: () => _openDivisionWorkspace(
-                  context,
-                  orders: orders,
-                  coupons: coupons,
-                ),
-                icon: const Icon(Icons.open_in_full, size: 17),
-                label: const Text(
-                    'فتح مساحة التقسيم الموسعة (إنشاء / لصق / ربط ذكي ✂️)'),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => _openDivisionWorkspace(
+                        context,
+                        orders: orders,
+                        coupons: coupons,
+                      ),
+                      icon: const Icon(Icons.open_in_full, size: 16),
+                      label: const Text(
+                          'مساحة التقسيم الموسعة ✂️',
+                          style: TextStyle(fontSize: 11.5)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      final allLinks = visibleDivisions
+                          .expand((d) => d.linkedItems)
+                          .toList();
+                      if (allLinks.isEmpty) {
+                        Get.snackbar('تنبيه', 'لا توجد قطع في صواني التقسيم حالياً');
+                        return;
+                      }
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => CartCouponSimulatorPage(
+                            division: visibleDivisions.length == 1
+                                ? visibleDivisions.first
+                                : null,
+                            initialItems: allLinks,
+                            coupons: coupons,
+                            ops: _ops,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.science_outlined, size: 16),
+                    label: const Text('محاكي السلة 🧪',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
               if (trayKeys.isNotEmpty || noCouponCount > 0) ...[
@@ -1924,6 +1959,24 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
             spacing: 8,
             runSpacing: 6,
             children: [
+              if (s.linkedItems.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => CartCouponSimulatorPage(
+                          division: s,
+                          initialItems: s.linkedItems,
+                          coupons: coupons,
+                          ops: _ops,
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.science_outlined, size: 14),
+                  label: const Text('محاكي السلة 🧪',
+                      style: TextStyle(fontSize: 11)),
+                ),
               if (s.linkedItems.isNotEmpty)
                 OutlinedButton.icon(
                   onPressed: () {
