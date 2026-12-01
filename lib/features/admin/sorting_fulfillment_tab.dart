@@ -14,6 +14,8 @@ import '../../core/services/manager_ops_service.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_barcode_scanner.dart';
+import '../../core/services/product_scan_resolver.dart';
+import '../../core/widgets/product_scan_matches_sheet.dart';
 import '../../core/widgets/seloo_cached_image.dart';
 import '../../core/widgets/signature_pad_widget.dart';
 import 'admin_shell.dart';
@@ -617,6 +619,17 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
                   final norm = ManagerOpsParser.normalizeDigits(raw.trim());
                   _shipSearchCtrl.text = norm;
                   setState(() => _shipQuery = norm);
+
+                  // باركود منتج؟ اعرض القطعة ولمن، بدل تركه بلا نتيجة في البحث
+                  final matches =
+                      ProductScanResolver.resolve(norm, widget.shipments);
+                  if (matches.isNotEmpty && mounted) {
+                    await ProductScanMatchesSheet.show(
+                      context,
+                      rawCode: norm,
+                      matches: matches,
+                    );
+                  }
                 }
               },
             ),
