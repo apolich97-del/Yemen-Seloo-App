@@ -242,6 +242,18 @@ service cloud.firestore {
                        'proposedTotalSar', 'proposedTotalLocal', 'replacementStatus', 'replacementAlert', 'replacementProposal',
                        'items', 'refunds', 'supportNotes', 'timeline', 'updatedAt']);
 
+      // المقسم: مزامنة مرحلة الشحن بعد ضم الأقسام، دون أي حقل مالي
+      allow update: if hasRole('divider')
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
+                       'trackingNo', 'trackingUrl', 'trackingImageUrl', 'timeline', 'updatedAt']);
+      // المقسم: تعليم قطعة كعاجلة فقط، بشرط عدم تغيّر أي مبلغ إجمالي
+      allow update: if hasRole('divider')
+        && request.resource.data.subtotalSar == resource.data.subtotalSar
+        && request.resource.data.totalSar == resource.data.totalSar
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['items', 'urgentItemIndexes', 'updatedAt']);
+
       allow delete: if isManager();
 
       match /events/{e} {
@@ -288,6 +300,12 @@ service cloud.firestore {
     match /support_guide/{g} {
       allow read: if auth();
       allow write: if staff();
+    }
+    // دليل الموظف: يقرأه الفريق فقط، ولا يصل إليه العميل بأي حال
+    match /staff_guide/{docId} {
+      allow read: if staff();
+      allow create, update: if isManager() || hasRole('support');
+      allow delete: if isManager();
     }
     match /support_faq_ignored/{f} { allow read, write: if staff(); }
 
