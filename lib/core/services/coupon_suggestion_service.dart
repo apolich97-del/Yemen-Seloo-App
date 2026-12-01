@@ -200,12 +200,25 @@ class CouponSuggestionService {
   /// يحوّل قطع سلة العميل إلى شكل يقبله محرك التقييم.
   /// يبقى التحويل عند العميل كي لا تعتمد الخدمة على واجهات المتجر.
   static List<ShipmentItemLink> linksFromSimpleItems(
-    List<({String goodsId, String title, int qty, double unitPriceSar, String productUrl})> items,
+    List<({
+      String goodsId,
+      String title,
+      int qty,
+      double unitPriceSar,
+      String productUrl,
+      String imageUrl,
+    })> items,
   ) {
     final List<ShipmentItemLink> out = <ShipmentItemLink>[];
     for (int i = 0; i < items.length; i++) {
-      final ({String goodsId, String title, int qty, double unitPriceSar, String productUrl}) it =
-          items[i];
+      final ({
+        String goodsId,
+        String title,
+        int qty,
+        double unitPriceSar,
+        String productUrl,
+        String imageUrl,
+      }) it = items[i];
       out.add(ShipmentItemLink(
         orderId: '',
         orderNo: '',
@@ -216,6 +229,7 @@ class CouponSuggestionService {
         qty: it.qty <= 0 ? 1 : it.qty,
         unitPriceSar: it.unitPriceSar,
         productUrl: it.productUrl,
+        imageUrl: it.imageUrl,
       ));
     }
     return out;

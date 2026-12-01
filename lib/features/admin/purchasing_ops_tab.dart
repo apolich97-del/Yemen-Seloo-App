@@ -13,6 +13,7 @@ import '../../core/services/auth_service.dart';
 import '../../core/services/manager_ops_service.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/item_thumb.dart';
 import '../../core/widgets/seloo_cached_image.dart';
 import 'cart_simulator_sheet.dart';
 import 'admin_shell.dart';
@@ -466,6 +467,7 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                               qty: u.remaining,
                               unitPriceSar: u.item.unitPriceSar,
                               productUrl: u.item.productUrl,
+                              imageUrl: u.item.imageUrl,
                               isUrgent: true,
                               isFlashOrExcluded: u.item.isFlashOrExcluded,
                               isPreorder: u.item.isPreorder,
@@ -847,6 +849,7 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                   qty: rem,
                   unitPriceSar: it.unitPriceSar,
                   productUrl: it.productUrl,
+                  imageUrl: it.imageUrl,
                   isUrgent: it.isUrgent,
                   isFlashOrExcluded: it.isFlashOrExcluded,
                   isPreorder: it.isPreorder,
@@ -970,6 +973,7 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                                         qty: e.value.qty,
                                         unitPriceSar: e.value.unitPriceSar,
                                         productUrl: e.value.productUrl,
+                                        imageUrl: e.value.imageUrl,
                                         isUrgent: e.value.isUrgent,
                                         isFlashOrExcluded:
                                             e.value.isFlashOrExcluded,
@@ -1880,6 +1884,8 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                         padding: const EdgeInsets.only(bottom: 3),
                         child: Row(
                           children: [
+                            ItemThumb(url: it.imageUrl, size: 30),
+                            const SizedBox(width: 6),
                             Expanded(
                               child: Text(
                                 '${it.orderNo.isNotEmpty ? "${_shortOrderCode(it.orderNo)} · " : ""}${it.title} (${it.qty}×)',
@@ -2832,6 +2838,7 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
             qty: it.qty,
             unitPriceSar: it.unitPriceSar,
             productUrl: it.productUrl,
+            imageUrl: it.imageUrl,
             isUrgent: it.isUrgent,
             isFlashOrExcluded: it.isFlashOrExcluded,
             isPreorder: it.isPreorder,
@@ -2856,6 +2863,7 @@ class _DivisionWorkspacePageState extends State<_DivisionWorkspacePage> {
               qty: it.qty,
               unitPriceSar: it.unitPriceSar,
               productUrl: it.productUrl,
+              imageUrl: it.imageUrl,
               isUrgent: it.isUrgent,
               isFlashOrExcluded: it.isFlashOrExcluded,
               isPreorder: it.isPreorder,
