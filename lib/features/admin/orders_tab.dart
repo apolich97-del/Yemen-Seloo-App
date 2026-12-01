@@ -180,7 +180,8 @@ class _OrdersTabState extends State<OrdersTab> {
                           o.address.phone.contains(q) ||
                           o.address.receiverName.toLowerCase().contains(q) ||
                           o.trackingNo.toLowerCase().contains(q) ||
-                          o.carrier.toLowerCase().contains(q) ||
+                          o.receiverPhone.contains(q) ||
+                          o.couponCode.toLowerCase().contains(q) ||
                           o.items.any((it) =>
                               it.sku.toLowerCase().contains(q) ||
                               it.goodsId.toLowerCase().contains(q)))
