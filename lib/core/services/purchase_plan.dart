@@ -79,8 +79,8 @@ class PurchasePlan {
         .where((PlannedDivision d) => d.items.isNotEmpty)
         .toList()
       ..sort((PlannedDivision a, PlannedDivision b) {
-        final bool aUrgent = a.items.any((ShipmentItemLink it) => it.isUrgentPriority);
-        final bool bUrgent = b.items.any((ShipmentItemLink it) => it.isUrgentPriority);
+        final bool aUrgent = a.items.any((ShipmentItemLink it) => it.isUrgent);
+        final bool bUrgent = b.items.any((ShipmentItemLink it) => it.isUrgent);
         if (aUrgent != bUrgent) return aUrgent ? -1 : 1;
         final int bySaving = b.discountSar.compareTo(a.discountSar);
         if (bySaving != 0) return bySaving;
