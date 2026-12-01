@@ -116,7 +116,7 @@ class SelooBarcodeScannerSheet {
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
-                              color: AppColors.primaryLight,
+                              color: AppColors.primary,
                               width: 2.5,
                             ),
                           ),

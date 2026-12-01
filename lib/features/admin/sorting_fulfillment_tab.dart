@@ -3010,7 +3010,7 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                                 (o) =>
                                     o != null &&
                                     (o.trackingNo.toLowerCase() == norm.toLowerCase() ||
-                                        o.sheinOrderNo.toLowerCase() == norm.toLowerCase() ||
+                                        o.orderNo.toLowerCase() == norm.toLowerCase() ||
                                         o.items.any((it) =>
                                             it.sku.toLowerCase() == norm.toLowerCase())),
                                 orElse: () => null,
