@@ -12,6 +12,7 @@ import '../../core/models/order.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/services/manager_ops_service.dart';
 import '../../core/services/coupon_suggestion_service.dart';
+import '../../core/services/division_plan_writer.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/item_thumb.dart';
@@ -46,6 +47,56 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
   String _plannerMode = 'balanced'; // balanced | max_discount | min_shipments
   String _distributionMode = 'max_savings'; // max_savings | priority_waterfall | manual
   final Set<String> _selectedPlanCouponIds = <String>{};
+  bool _savingPlan = false;
+
+  /// يحفظ أقسام الخطة المقترحة كشحنات في مرحلة division_prep بنقرة واحدة.
+  Widget _smartPlanSaveBar() {
+    final SmartPlanResult? plan = _smartPlan;
+    if (plan == null || plan.sections.isEmpty) return const SizedBox.shrink();
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: FilledButton.icon(
+        onPressed: _savingPlan
+            ? null
+            : () async {
+                setState(() => _savingPlan = true);
+                try {
+                  final DivisionPlanWriteResult res =
+                      await DivisionPlanWriter(ops: _ops).writeSections(plan);
+                  if (!mounted) return;
+                  if (res.hasBlocking) {
+                    Get.snackbar(
+                      'لم تُحفظ الخطة',
+                      res.issues
+                          .where((DivisionWriteIssue i) => i.blocking)
+                          .map((DivisionWriteIssue i) => i.messageAr)
+                          .take(2)
+                          .join(' · '),
+                    );
+                  } else {
+                    Get.snackbar(
+                      'تم الحفظ',
+                      '${res.writtenCount} أقسام · ${res.pieces} قطعة · '
+                          'توفير ${res.totalSavedSar.toStringAsFixed(2)} ر.س',
+                    );
+                    setState(() => _smartPlan = null);
+                  }
+                } catch (_) {
+                  if (mounted) {
+                    Get.snackbar('تعذر الحفظ', 'حاول مرة أخرى');
+                  }
+                } finally {
+                  if (mounted) setState(() => _savingPlan = false);
+                }
+              },
+        icon: _savingPlan
+            ? const SizedBox(
+                width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+            : const Icon(Icons.save_alt, size: 16),
+        label: Text(_savingPlan ? 'جارٍ الحفظ…' : 'حفظ كل الأقسام كشحنات'),
+      ),
+    );
+  }
   final Map<String, String> _manualItemCouponMap = <String, String>{};
   String _divisionCouponTray = 'ALL';
   SmartPlanResult? _smartPlan;
@@ -670,6 +721,8 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                       style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  _smartPlanSaveBar(),
                   const SizedBox(height: 8),
                   ..._smartPlan!.sections.map((sec) => Container(
                         margin: const EdgeInsets.only(bottom: 6),
