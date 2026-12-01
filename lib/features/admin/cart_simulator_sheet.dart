@@ -342,7 +342,7 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
 
     final Color barColor = !meetsMin
         ? AppColors.danger
-        : (overflowSar > 1 ? AppColors.warning : AppColors.success);
+        : (overflowSar > 1 ? T.warning : AppColors.success);
 
     String fmt(double v) =>
         v.toStringAsFixed(2).replaceFirst(RegExp(r'\.00$'), '');
@@ -420,12 +420,12 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
                         minSpend > 0
                             ? 'الحد الأدنى: ${fmt(minSpend)} ر.س'
                             : '✨ بدون حد أدنى',
-                        AppColors.info,
+                        T.info,
                       ),
                       if (maxDisc > 0)
                         _statBadge(
                           'السقف: ${fmt(maxDisc)} ر.س${goldenCap > 0 ? " (الذهبي ≤ ${fmt(goldenCap)} ر.س)" : ""}',
-                          AppColors.warning,
+                          T.warning,
                         ),
                     ],
                   ),
@@ -603,9 +603,9 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
                                 const SizedBox(height: 3),
                                 Text(
                                   '⛔ ${entry.reason} · ${fmt(it.lineTotalSar)} ر.س',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                       fontSize: 10.5,
-                                      color: AppColors.warning,
+                                      color: T.warning,
                                       fontWeight: FontWeight.w800),
                                 ),
                               ],
