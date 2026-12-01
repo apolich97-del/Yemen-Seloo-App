@@ -637,7 +637,7 @@ class _CartScreenState extends State<CartScreen> {
     b.writeln('📍 المنطقة: $regionName');
     try {
       b.writeln('🛒 رابط السلة:');
-      b.writeln(await SelooCartLink.shortWebLink(lines));
+      b.writeln(await SelooCartLink.shortWebLink(lines, sheinCartUrl: SelooCartLink.lastSheinLink()));
     } catch (_) {}
     b.writeln('📞 للتواصل: $_primaryPhone');
     await _sendWhatsApp(b.toString());
@@ -657,7 +657,7 @@ class _CartScreenState extends State<CartScreen> {
       return;
     }
 
-    final String cartLink = await SelooCartLink.shortWebLink(_cart.items);
+    final String cartLink = await SelooCartLink.shortWebLink(_cart.items, sheinCartUrl: SelooCartLink.lastSheinLink());
     final String message = _buildWhatsAppMessage(
       q: q,
       includeCommission: false,
@@ -807,7 +807,7 @@ class _CartScreenState extends State<CartScreen> {
 
     _cart.approveCommission();
 
-    final String cartLink = await SelooCartLink.shortWebLink(_cart.items);
+    final String cartLink = await SelooCartLink.shortWebLink(_cart.items, sheinCartUrl: SelooCartLink.lastSheinLink());
     final String message = _buildWhatsAppMessage(
       q: q,
       includeCommission: true,
@@ -955,7 +955,7 @@ class _CartScreenState extends State<CartScreen> {
         final String resolvedCartLink =
             (cartLink != null && cartLink.trim().isNotEmpty)
                 ? cartLink.trim()
-                : SelooCartLink.webLink(_cart.items);
+                : SelooCartLink.webLink(_cart.items, sheinCartUrl: SelooCartLink.lastSheinLink());
         b.writeln('🛒 رابط السلة كاملة:');
         b.writeln(resolvedCartLink);
         b.writeln('━━━━━━━━━━━━━━━━━━━━━━━');

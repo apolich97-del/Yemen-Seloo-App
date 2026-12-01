@@ -53,26 +53,26 @@ class CartShare {
 
   /// يبني الرابط الكامل الموحد من منتجات السلة.
   static String buildFromItems(List<CartItem> items) =>
-      items.isEmpty ? '' : SelooCartLink.webLinkFromRows(_rowsFromItems(items));
+      items.isEmpty ? '' : SelooCartLink.webLinkFromRows(_rowsFromItems(items), meta: SelooCartLink.defaultMeta());
 
   static String buildFromLines(List<dynamic> lines) =>
-      lines.isEmpty ? '' : SelooCartLink.webLinkFromRows(_rowsFromLines(lines));
+      lines.isEmpty ? '' : SelooCartLink.webLinkFromRows(_rowsFromLines(lines), meta: SelooCartLink.defaultMeta());
 
   static String fromOrderItems(dynamic order) {
     final rows = _rowsFromOrder(order);
-    return rows.isEmpty ? '' : SelooCartLink.webLinkFromRows(rows);
+    return rows.isEmpty ? '' : SelooCartLink.webLinkFromRows(rows, meta: SelooCartLink.defaultMeta());
   }
 
   /// يولّد رابطاً مختصراً (TinyURL / is.gd) مع Fallback تلقائي للرابط الكامل.
   static Future<String> shortFromItems(List<CartItem> items) async =>
-      items.isEmpty ? '' : SelooCartLink.shortWebLinkFromRows(_rowsFromItems(items));
+      items.isEmpty ? '' : SelooCartLink.shortWebLinkFromRows(_rowsFromItems(items), meta: SelooCartLink.defaultMeta());
 
   static Future<String> shortFromLines(List<dynamic> lines) async =>
-      lines.isEmpty ? '' : SelooCartLink.shortWebLinkFromRows(_rowsFromLines(lines));
+      lines.isEmpty ? '' : SelooCartLink.shortWebLinkFromRows(_rowsFromLines(lines), meta: SelooCartLink.defaultMeta());
 
   static Future<String> shortFromOrder(dynamic order) async {
     final rows = _rowsFromOrder(order);
-    return rows.isEmpty ? '' : SelooCartLink.shortWebLinkFromRows(rows);
+    return rows.isEmpty ? '' : SelooCartLink.shortWebLinkFromRows(rows, meta: SelooCartLink.defaultMeta());
   }
 
   static String _short(String t) {

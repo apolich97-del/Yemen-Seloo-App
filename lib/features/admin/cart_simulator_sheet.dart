@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import '../../core/models/manager_ops.dart';
 import '../../core/services/manager_ops_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/item_thumb.dart';
 
 /// شاشة محاكي السلة الذكي قبل دخول شي إن:
 /// 1) بطاقة الكوبون النشط بالأعلى (نسبة، حد أدنى، سقف، نطاق ذهبي)
@@ -224,6 +225,7 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
           qty: item.qty,
           unitPriceSar: newVal,
           productUrl: item.productUrl,
+          imageUrl: item.imageUrl,
           isUrgent: item.isUrgent,
           isFlashOrExcluded: item.isFlashOrExcluded,
           isPreorder: item.isPreorder,
@@ -576,6 +578,8 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
                       ),
                       child: Row(
                         children: [
+                          ItemThumb(url: it.imageUrl, goodsId: it.goodsId, size: 40),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -681,6 +685,8 @@ class _CartCouponSimulatorPageState extends State<CartCouponSimulatorPage> {
                       ),
                       child: Row(
                         children: [
+                          ItemThumb(url: it.imageUrl, goodsId: it.goodsId, size: 40),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,

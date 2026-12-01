@@ -122,8 +122,11 @@ class _OrderConfirmedScreenState extends State<OrderConfirmedScreen> {
   }
 
 
-  Future<void> _uploadSummaryPngInBg(File png) async {
-    if (widget.orderId.isEmpty) return;
+  /// يرفع لقطة الاستمارة ويعيد رابطًا عامًا لها، أو null عند الفشل.
+  /// الرابط يُضاف إلى نص واتساب كي تصل الصورة في المسار النصي أيضًا،
+  /// لأن رابط wa.me لا يقبل مرفقًا.
+  Future<String?> _uploadSummaryPngInBg(File png) async {
+    if (widget.orderId.isEmpty) return null;
     try {
       final uid = FirebaseAuth.instance.currentUser?.uid ?? 'guest';
       final bytes = await png.readAsBytes();
@@ -133,7 +136,9 @@ class _OrderConfirmedScreenState extends State<OrderConfirmedScreen> {
             .ref('order_summaries/$uid/${widget.orderId}_${DateTime.now().millisecondsSinceEpoch}.png');
         await ref.putData(bytes, SettableMetadata(contentType: 'image/png'));
         url = await ref.getDownloadURL();
-      } catch (_) {
+      } catch (e) {
+        debugPrint('[order_summary] فشل رفع اللقطة: $e');
+        // احتياط base64 مقيّد بحجم آمن لمستند Firestore
         if (bytes.length <= 400 * 1024) {
           url = 'data:image/png;base64,${base64Encode(bytes)}';
         }
@@ -143,7 +148,18 @@ class _OrderConfirmedScreenState extends State<OrderConfirmedScreen> {
           'orderSummaryImageUrl': url,
         }, SetOptions(merge: true));
       }
-    } catch (_) {}
+      return url.isEmpty ? null : url;
+    } catch (e) {
+      debugPrint('[order_summary] تعذر حفظ رابط اللقطة: $e');
+      return null;
+    }
+  }
+
+  /// نص واتساب: الاستمارة، ومعه رابط اللقطة إن توفر.
+  String _waText(String? imageUrl) {
+    final base = widget.summary;
+    if (imageUrl == null || imageUrl.isEmpty) return base;
+    return '$base\n\n📸 لقطة الاستمارة: $imageUrl';
   }
 
   Future<void> _persistWhatsAppSent(String label) async {
@@ -163,7 +179,7 @@ class _OrderConfirmedScreenState extends State<OrderConfirmedScreen> {
       final png = await _captureSummaryPng();
       final shortDigits = waPhone.replaceAll(RegExp(r'[^0-9]'), '');
       if (png != null) {
-        _uploadSummaryPngInBg(png);
+        final imageUrl = await _uploadSummaryPngInBg(png);
         Get.snackbar(
           'تم تجهيز لقطة الشاشة + الاستمارة ✓',
           'اختر واتساب ← محادثة $label (${shortDigits.replaceFirst('967', '')}) لإرسال الصورة مع الاستمارة',
@@ -171,17 +187,18 @@ class _OrderConfirmedScreenState extends State<OrderConfirmedScreen> {
         );
         await Share.shareXFiles(
           [XFile(png.path)],
-          text: widget.summary,
+          text: _waText(imageUrl),
           subject: 'استمارة تأكيد طلب ${widget.orderNo} — $label',
         );
       } else {
-        final text = Uri.encodeComponent(widget.summary);
+        debugPrint('[order_summary] التقاط اللقطة أعاد null، سيتم الإرسال نصيًا');
+        final text = Uri.encodeComponent(_waText(null));
         final url = shortDigits.isEmpty
             ? 'https://wa.me/?text=$text'
             : 'https://wa.me/$shortDigits?text=$text';
         final launched = await launchUrl(Uri.parse(url),
             mode: LaunchMode.externalApplication);
-        if (!launched) await Share.share(widget.summary);
+        if (!launched) await Share.share(_waText(null));
       }
       await _persistWhatsAppSent(label);
       if (mounted) {
@@ -198,20 +215,35 @@ class _OrderConfirmedScreenState extends State<OrderConfirmedScreen> {
   }
 
   Future<void> _openDirectWhatsAppChat(String waPhone, String label) async {
-    final clean = waPhone.replaceAll(RegExp(r'[^0-9]'), '');
-    final text = Uri.encodeComponent(widget.summary);
-    final url = clean.isEmpty
-        ? 'https://wa.me/?text=$text'
-        : 'https://wa.me/$clean?text=$text';
-    final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-    if (ok) {
-      await _persistWhatsAppSent(label);
-      if (mounted) {
-        setState(() {
-          _sent = true;
-          _sentTargetLabel = label;
-        });
+    if (_sharingPng) return;
+    setState(() => _sharingPng = true);
+    try {
+      final clean = waPhone.replaceAll(RegExp(r'[^0-9]'), '');
+      final png = await _captureSummaryPng();
+      final imageUrl = png == null ? null : await _uploadSummaryPngInBg(png);
+      await Clipboard.setData(ClipboardData(text: _waText(imageUrl)));
+      final text = Uri.encodeComponent(_waText(imageUrl));
+      final url = clean.isEmpty
+          ? 'https://wa.me/?text=$text'
+          : 'https://wa.me/$clean?text=$text';
+      final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      if (ok) {
+        await _persistWhatsAppSent(label);
+        if (mounted) {
+          setState(() {
+            _sent = true;
+            _sentTargetLabel = label;
+          });
+        }
+      } else {
+        debugPrint('[order_summary] تعذر فتح واتساب للرقم $clean');
+        Get.snackbar('تعذر فتح واتساب', 'جرّب زر لقطة الشاشة + الاستمارة');
       }
+    } catch (e) {
+      debugPrint('[order_summary] خطأ في المحادثة المباشرة: $e');
+      Get.snackbar('تعذر المشاركة', '$e');
+    } finally {
+      if (mounted) setState(() => _sharingPng = false);
     }
   }
 
@@ -220,14 +252,15 @@ class _OrderConfirmedScreenState extends State<OrderConfirmedScreen> {
     try {
       final png = await _captureSummaryPng();
       if (png != null) {
-        _uploadSummaryPngInBg(png);
+        final imageUrl = await _uploadSummaryPngInBg(png);
         await Share.shareXFiles(
           [XFile(png.path)],
-          text: widget.summary,
+          text: _waText(imageUrl),
           subject: 'استمارة تأكيد طلب ${widget.orderNo} — يمن سيلو',
         );
       } else {
-        await Share.share(widget.summary);
+        debugPrint('[order_summary] التقاط اللقطة أعاد null، سيتم الإرسال نصيًا');
+        await Share.share(_waText(null));
       }
       await _persistWhatsAppSent('مشاركة لقطة الشاشة + الاستمارة');
       if (mounted) {
