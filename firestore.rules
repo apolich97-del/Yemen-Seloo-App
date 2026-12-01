@@ -242,13 +242,14 @@ service cloud.firestore {
                        'proposedTotalSar', 'proposedTotalLocal', 'replacementStatus', 'replacementAlert', 'replacementProposal',
                        'items', 'refunds', 'supportNotes', 'timeline', 'updatedAt']);
 
-      // المقسم: مزامنة مرحلة الشحن بعد ضم الأقسام، دون أي حقل مالي
-      allow update: if hasRole('divider')
+      // أدوار العمليات (تقسيم، رفع، فرز، دمج، شحن حكومي):
+      // مزامنة مرحلة الشحن من الشحنة إلى الطلب، بلا أي حقل مالي.
+      allow update: if hasAnyRole(['divider', 'uploader', 'sorter', 'consolidator', 'gov_shipping'])
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['status', 'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
                        'trackingNo', 'trackingUrl', 'trackingImageUrl', 'timeline', 'updatedAt']);
-      // المقسم: تعليم قطعة كعاجلة فقط، بشرط عدم تغيّر أي مبلغ إجمالي
-      allow update: if hasRole('divider')
+      // أدوار العمليات: تعليم قطعة كعاجلة فقط، بشرط ثبات المبالغ تمامًا
+      allow update: if hasAnyRole(['divider', 'uploader', 'sorter', 'consolidator', 'couponer'])
         && request.resource.data.subtotalSar == resource.data.subtotalSar
         && request.resource.data.totalSar == resource.data.totalSar
         && request.resource.data.diff(resource.data).affectedKeys()
