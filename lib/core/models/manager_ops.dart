@@ -301,6 +301,8 @@ class SheinCouponEntry {
   final String channel; // app | web
   final String categoryScope; // all | women | kids | home | no_flash
   final bool excludesFlash;
+  final bool excludesMarketplace;
+  final bool isShippingCoupon;
   final int priority;
   final List<String> excludedKeywords;
   final List<String> includedCategories;
@@ -327,6 +329,8 @@ class SheinCouponEntry {
     this.channel = 'app',
     this.categoryScope = 'all',
     this.excludesFlash = false,
+    this.excludesMarketplace = false,
+    this.isShippingCoupon = false,
     this.priority = 10,
     this.excludedKeywords = const [],
     this.includedCategories = const [],
@@ -357,7 +361,17 @@ class SheinCouponEntry {
     return m == null ? 0 : (double.tryParse(m.group(1)!) ?? 0);
   }
 
+  /// السقف الذهبي للشراء: المبلغ الذي يصل عنده خصم النسبة إلى الحد الأقصى تماماً (مثلاً 40% بسقف 93.57 -> 233.93 ر.س).
+  double get optimalCapSpendSar {
+    final val = parsedNumericDiscount;
+    if (discountType == 'percent' && val > 0 && maxDiscountSar > 0) {
+      return maxDiscountSar / (val / 100.0);
+    }
+    return 0;
+  }
+
   double calcFor(double amountSar) {
+    if (isShippingCoupon) return 0;
     final val = parsedNumericDiscount;
     if (val <= 0 || amountSar <= 0) return 0;
     double raw = discountType == 'fixed' ? val : (amountSar * (val / 100.0));
@@ -369,6 +383,13 @@ class SheinCouponEntry {
   ({bool eligible, int stage, String reasonAr}) evaluateItemEligibility(
       ShipmentItemLink item) {
     final codeTag = couponCode.isNotEmpty ? couponCode : discountLabel;
+    if (isShippingCoupon) {
+      return (
+        eligible: false,
+        stage: 1,
+        reasonAr: 'كوبون شحن فقط (لا يخصم قيمة القطع)',
+      );
+    }
     if (item.goodsId.isNotEmpty && rejectedGoodsIds.contains(item.goodsId)) {
       return (
         eligible: false,
@@ -377,10 +398,22 @@ class SheinCouponEntry {
       );
     }
     final hay = item.title.toLowerCase();
+    if (excludesMarketplace &&
+        (item.isFlashOrExcluded ||
+            RegExp(
+              r'marketplace|ماركت\s*بليس|ترويج|صفقة|shein\s*club|خصم\s*مباشر|بائع\s*خارجي|سيلر|promo',
+              caseSensitive: false,
+            ).hasMatch(item.title))) {
+      return (
+        eligible: false,
+        stage: 1,
+        reasonAr: 'مستثناة (Marketplace / ترويجية) من $codeTag',
+      );
+    }
     if (excludesFlash &&
         (item.isFlashOrExcluded ||
             RegExp(
-              r'عرض\s*سريع|فلاش|تخفيض|خصم|تصفية|flash|sale|clearance|deal',
+              r'عرض\s*سريع|فلاش|تخفيض|خصم|تصفية|flash|sale|clearance|deal|club|صفقة',
               caseSensitive: false,
             ).hasMatch(item.title))) {
       return (
@@ -418,6 +451,19 @@ class SheinCouponEntry {
   }
 
   CouponEval evaluateFor(double amountSar) {
+    if (isShippingCoupon) {
+      return CouponEval(
+        coupon: this,
+        meetsMin: amountSar >= minSpendSar,
+        missingToMinSar:
+            amountSar >= minSpendSar ? 0.0 : (minSpendSar - amountSar),
+        netSavingsSar: 0,
+        effectivePercent: 0,
+        badgeAr: '🚚 كوبون شحن',
+        hintAr:
+            'خصم شحن حتى ${parsedNumericDiscount.toStringAsFixed(0)} ر.س — لا يُحسب ضمن خصم القطع',
+      );
+    }
     final val = parsedNumericDiscount;
     if (val <= 0) {
       return CouponEval(
@@ -438,19 +484,25 @@ class SheinCouponEntry {
 
     String badge = '';
     String hint = '';
-    if (!meets && missing <= 40 && minSpendSar > 0) {
+    final optCap = optimalCapSpendSar;
+    if (!meets && missing <= 85 && minSpendSar > 0) {
       badge = '⚡ قريب التفعيل';
       final pot = calcFor(minSpendSar);
       hint =
-          'أضف ${missing.toStringAsFixed(0)} ر.س لتوفير ${pot.toStringAsFixed(0)} ر.س';
+          'أضف ${missing.toStringAsFixed(2).replaceFirst(RegExp(r'\.00$'), '')} ر.س من قطع مؤهلة لتوفير ${pot.toStringAsFixed(0)} ر.س';
+    } else if (meets && optCap > 0 && amountSar > optCap * 1.15) {
+      badge = '⚠️ تجاوز السقف';
+      final over = amountSar - optCap;
+      hint =
+          'وصل للحد الأقصى ${maxDiscountSar.toStringAsFixed(2).replaceFirst(RegExp(r'\.00$'), '')} ر.س (${effPct.toStringAsFixed(0)}%) — ${over.toStringAsFixed(0)} ر.س زائدة بلا خصم، انقلها لكوبون آخر';
     } else if (meets && effPct >= 20) {
       badge = '💎 كوبون قوي';
       hint =
-          'يوفر ${savings.toStringAsFixed(0)} ر.س (${effPct.toStringAsFixed(0)}%)';
+          'يوفر ${savings.toStringAsFixed(1)} ر.س (${effPct.toStringAsFixed(0)}%)';
     } else if (meets && maxDiscountSar > 0 && savings >= maxDiscountSar) {
-      badge = '⚠️ سقف منخفض';
+      badge = '⚠️ سقف مكتمل';
       hint =
-          'الخصم وصل للحد الأقصى ${maxDiscountSar.toStringAsFixed(0)} ر.س (${effPct.toStringAsFixed(0)}%)';
+          'الخصم وصل للحد الأقصى ${maxDiscountSar.toStringAsFixed(2).replaceFirst(RegExp(r'\.00$'), '')} ر.س (${effPct.toStringAsFixed(0)}%)';
     } else if (meets) {
       hint =
           'يوفر ${savings.toStringAsFixed(0)} ر.س (${effPct.toStringAsFixed(0)}%)';
@@ -483,6 +535,8 @@ class SheinCouponEntry {
         channel: (m['channel'] ?? 'app').toString(),
         categoryScope: (m['categoryScope'] ?? 'all').toString(),
         excludesFlash: (m['excludesFlash'] as bool?) ?? false,
+        excludesMarketplace: (m['excludesMarketplace'] as bool?) ?? false,
+        isShippingCoupon: (m['isShippingCoupon'] as bool?) ?? false,
         priority: (m['priority'] as num?)?.toInt() ?? 10,
         excludedKeywords: ((m['excludedKeywords'] as List?) ?? const [])
             .map((e) => e.toString())
@@ -518,6 +572,8 @@ class SheinCouponEntry {
         'channel': channel,
         'categoryScope': categoryScope,
         'excludesFlash': excludesFlash,
+        'excludesMarketplace': excludesMarketplace,
+        'isShippingCoupon': isShippingCoupon,
         'priority': priority,
         'excludedKeywords': excludedKeywords,
         'includedCategories': includedCategories,

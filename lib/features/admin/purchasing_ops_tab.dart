@@ -93,8 +93,8 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
   Future<(String, String)> _pickImageAndOcr() async {
     final x = await ImagePicker().pickImage(
       source: ImageSource.gallery,
-      imageQuality: 45,
-      maxWidth: 960,
+      imageQuality: 74,
+      maxWidth: 1280,
     );
     if (x == null) return ('', '');
     final bytes = await x.readAsBytes();
@@ -1144,11 +1144,16 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                           children: [
                             _chip('🪙 ${c.discountLabel}'),
                             _chip(c.channelLabelAr),
-                            if (c.minSpendSar > 0)
-                              _chip('حد أدنى: ${c.minSpendSar.toStringAsFixed(0)} ر.س'),
+                            _chip(c.minSpendSar > 0
+                                ? 'حد أدنى: ${c.minSpendSar.toStringAsFixed(0)} ر.س'
+                                : '✨ بدون حد أدنى'),
                             if (c.maxDiscountSar > 0)
-                              _chip('سقف: ${c.maxDiscountSar.toStringAsFixed(0)} ر.س'),
+                              _chip('سقف: ${c.maxDiscountSar.toStringAsFixed(2).replaceFirst(RegExp(r'\.00$'), '')} ر.س'),
+                            if (c.optimalCapSpendSar > 0)
+                              _chip('🎯 النطاق الذهبي: ${c.minSpendSar.toStringAsFixed(0)}–${c.optimalCapSpendSar.toStringAsFixed(0)} ر.س'),
                             if (c.excludesFlash) _chip('🚫 عدا الفلاش'),
+                            if (c.excludesMarketplace) _chip('🚫 عدا Marketplace/ترويج'),
+                            if (c.isShippingCoupon) _chip('🚚 كوبون شحن فقط'),
                             if (c.priority != 10) _chip('🎯 أولوية ${c.priority}'),
                             if (c.excludedKeywords.isNotEmpty)
                               _chip('⛔ مستثنى: ${c.excludedKeywords.take(2).join("/")}'),
@@ -1220,9 +1225,10 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
         text: (existing?.minSpendSar ?? 0) > 0
             ? existing!.minSpendSar.toStringAsFixed(0)
             : '');
+    String fmtNum(double v) => v.toStringAsFixed(2).replaceFirst(RegExp(r'\.00$'), '');
     final maxCtrl = TextEditingController(
         text: (existing?.maxDiscountSar ?? 0) > 0
-            ? existing!.maxDiscountSar.toStringAsFixed(0)
+            ? fmtNum(existing!.maxDiscountSar)
             : '');
     final priorityCtrl = TextEditingController(text: '${existing?.priority ?? 10}');
     final exclKwCtrl = TextEditingController(text: existing?.excludedKeywords.join('، ') ?? '');
@@ -1230,14 +1236,20 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
     final noteCtrl = TextEditingController(text: existing?.note ?? '');
     String channel = existing?.channel ?? 'app';
     bool excludesFlash = existing?.excludesFlash ?? false;
+    bool excludesMarketplace = existing?.excludesMarketplace ?? false;
+    bool isShippingCoupon = existing?.isShippingCoupon ?? false;
     String shot = existing?.screenshotUrl ?? '';
 
     void applyParsed(ParsedCouponInfo p) {
       if (p.discountLabel.isNotEmpty) discCtrl.text = p.discountLabel;
       if (p.couponCode.isNotEmpty) codeCtrl.text = p.couponCode;
-      if (p.minSpendSar > 0) minCtrl.text = p.minSpendSar.toStringAsFixed(0);
+      if (p.explicitNoMin) {
+        minCtrl.text = '0';
+      } else if (p.minSpendSar > 0) {
+        minCtrl.text = fmtNum(p.minSpendSar);
+      }
       if (p.maxDiscountSar > 0) {
-        maxCtrl.text = p.maxDiscountSar.toStringAsFixed(0);
+        maxCtrl.text = fmtNum(p.maxDiscountSar);
       }
       if (p.accountCode.isNotEmpty && accCtrl.text.trim().isEmpty) {
         accCtrl.text = p.accountCode;
@@ -1251,6 +1263,8 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
       }
       channel = p.channel;
       excludesFlash = p.excludesFlash;
+      excludesMarketplace = p.excludesMarketplace;
+      isShippingCoupon = p.isShippingCoupon;
     }
 
     await showDialog<void>(
@@ -1383,10 +1397,28 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                   CheckboxListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
+                    value: excludesMarketplace,
+                    onChanged: (v) =>
+                        setS(() => excludesMarketplace = v ?? false),
+                    title: const Text('يستثني Marketplace والمنتجات الترويجية (شروط شي إن)',
+                        style: TextStyle(fontSize: 11.5)),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
                     value: excludesFlash,
                     onChanged: (v) =>
                         setS(() => excludesFlash = v ?? false),
                     title: const Text('يستثني عروض الفلاش / بعض المنتجات',
+                        style: TextStyle(fontSize: 11.5)),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: isShippingCoupon,
+                    onChanged: (v) =>
+                        setS(() => isShippingCoupon = v ?? false),
+                    title: const Text('كوبون شحن فقط (لا يدخل في خصم وتقسيم القطع)',
                         style: TextStyle(fontSize: 11.5)),
                   ),
                   Row(
@@ -1454,6 +1486,8 @@ class _PurchasingOpsTabState extends State<PurchasingOpsTab>
                     maxDiscountSar: double.tryParse(maxCtrl.text.trim()) ?? 0,
                     channel: channel,
                     excludesFlash: excludesFlash,
+                    excludesMarketplace: excludesMarketplace,
+                    isShippingCoupon: isShippingCoupon,
                     priority: int.tryParse(priorityCtrl.text.trim()) ?? 10,
                     excludedKeywords: exclKwCtrl.text
                         .split(RegExp(r'[,،]'))

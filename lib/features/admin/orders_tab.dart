@@ -4,8 +4,10 @@ import 'package:get/get.dart';
 import '../../core/models/currency.dart';
 import '../../core/models/order.dart';
 import '../../core/services/auth_service.dart';
+import '../../core/services/manager_ops_service.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_barcode_scanner.dart';
 import 'order_preview_sheet.dart';
 import '../orders/order_detail_screen.dart';
 import '../shein/data/shein_share_api.dart';
@@ -24,6 +26,7 @@ class _OrdersTabState extends State<OrdersTab> {
   OrderStatus? _filter;
   bool _newAndVerifyOnly = false;
   String _query = '';
+  final TextEditingController _searchCtrl = TextEditingController();
   final _orders = Get.find<OrderService>();
   Worker? _navWorker;
 
@@ -56,6 +59,7 @@ class _OrdersTabState extends State<OrdersTab> {
   @override
   void dispose() {
     _navWorker?.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -71,9 +75,40 @@ class _OrdersTabState extends State<OrdersTab> {
               children: [
                 Expanded(
                   child: TextField(
-                    decoration: const InputDecoration(
-                      hintText: 'ابحث برقم الطلب أو الهاتف',
-                      prefixIcon: Icon(Icons.search, size: 18),
+                    controller: _searchCtrl,
+                    decoration: InputDecoration(
+                      hintText: 'ابحث برقم الطلب أو التتبع أو الباركود أو الهاتف',
+                      prefixIcon: const Icon(Icons.search, size: 18),
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_query.isNotEmpty)
+                            IconButton(
+                              tooltip: 'مسح البحث',
+                              icon: const Icon(Icons.close, size: 17),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() => _query = '');
+                              },
+                            ),
+                          IconButton(
+                            tooltip: 'مسح باركود الطلب أو القطعة بالكاميرا',
+                            icon: const Icon(Icons.qr_code_scanner, size: 20),
+                            onPressed: () async {
+                              final raw = await SelooBarcodeScannerSheet.scanSingle(
+                                context,
+                                title: '📷 مسح باركود الطلب / القطعة',
+                                subtitle: 'امسح رقم الطلب أو التتبع أو SKU للبحث المباشر',
+                              );
+                              if (raw != null && raw.trim().isNotEmpty && mounted) {
+                                final norm = ManagerOpsParser.normalizeDigits(raw.trim());
+                                _searchCtrl.text = norm;
+                                setState(() => _query = norm);
+                              }
+                            },
+                          ),
+                        ],
+                      ),
                     ),
                     onChanged: (v) => setState(() => _query = v.trim()),
                   ),
@@ -138,12 +173,17 @@ class _OrdersTabState extends State<OrdersTab> {
                   list = list.where((o) => o.status == OrderStatus.unpaid || o.status == OrderStatus.verifying).toList();
                 }
                 if (_query.isNotEmpty) {
-                  final q = _query.toLowerCase();
+                  final q = ManagerOpsParser.normalizeDigits(_query).toLowerCase();
                   list = list
                       .where((o) =>
                           o.orderNo.toLowerCase().contains(q) ||
                           o.address.phone.contains(q) ||
-                          o.address.receiverName.contains(q))
+                          o.address.receiverName.toLowerCase().contains(q) ||
+                          o.trackingNo.toLowerCase().contains(q) ||
+                          o.sheinOrderNo.toLowerCase().contains(q) ||
+                          o.items.any((it) =>
+                              it.sku.toLowerCase().contains(q) ||
+                              it.goodsId.toLowerCase().contains(q)))
                       .toList();
                 }
                 if (list.isEmpty) {

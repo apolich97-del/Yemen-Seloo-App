@@ -86,6 +86,9 @@ class ParsedCouponInfo {
   final String expiresAtLabel;
   final String channel; // app | web
   final bool excludesFlash;
+  final bool excludesMarketplace;
+  final bool isShippingCoupon;
+  final bool explicitNoMin;
   final List<String> excludedKeywords;
   final String note;
 
@@ -100,6 +103,9 @@ class ParsedCouponInfo {
     this.expiresAtLabel = '',
     this.channel = 'app',
     this.excludesFlash = false,
+    this.excludesMarketplace = false,
+    this.isShippingCoupon = false,
+    this.explicitNoMin = false,
     this.excludedKeywords = const [],
     this.note = '',
   });
@@ -341,14 +347,19 @@ class ManagerOpsParser {
     return null;
   }
 
-  /// استخراج شروط الكوبون ذكياً من نص منسوخ أو OCR لقطة شاشة كوبون شي إن (بما فيها كوبون بدون حد أدنى).
+  /// استخراج شروط الكوبون ذكياً من نص منسوخ أو OCR لقطة شاشة كوبون شي إن (يدعم العربي + نص ML Kit اللاتيني).
   static ParsedCouponInfo parseCouponTextOrOcr(String raw) {
-    final text = normalizeDigits(raw);
-    final pctM = RegExp(r'(\d{1,2}(?:\.\d+)?)\s*%').firstMatch(text);
+    final text = normalizeDigits(raw).replaceAll('٪', '%').replaceAll('﷼', ' SR ');
+    // إزالة التواريخ والمؤقتات التنازلية حتى لا تختلط أرقامها بسقف الخصم أو الحد الأدنى
+    final textNoDates = text
+        .replaceAll(RegExp(r'20\d{2}[/-]\d{1,2}[/-]\d{1,2}(?:\s+\d{1,2}:\d{2})?'), ' ')
+        .replaceAll(RegExp(r'\b\d{1,2}\s*:\s*\d{1,2}(?:\s*:\s*\d{1,2})?\b'), ' ');
+
+    final pctM = RegExp(r'(\d{1,2}(?:\.\d+)?)\s*%').firstMatch(textNoDates);
     final fixedM = RegExp(
       r'(?:خصم|وفّر|وفر|off|save|discount)[^\d\n]{0,12}([0-9.,]+)\s*(?:SAR|SR|ر\.?س|ريال|\$)?|([0-9.,]+)\s*(?:SAR|SR|ر\.?س|ريال)\s*(?:off|discount|خصم)?',
       caseSensitive: false,
-    ).firstMatch(text);
+    ).firstMatch(textNoDates);
 
     String discType = 'percent';
     double discVal = 0;
@@ -364,23 +375,82 @@ class ManagerOpsParser {
     }
 
     final noMinExplicit = RegExp(
-      r'بدون\s*حد\s*أدنى|دون\s*حد\s*أدنى|بلا\s*حد\s*أدنى|على\s*(?:جميع|كل)\s*(?:المنتجات|الطلبات)|no\s*min(?:imum)?(?:\s*spend)?|all\s*(?:items|orders|products)',
+      r'بدون\s*حد\s*أدنى|لا\s*يوجد\s*حد\s*أدنى|دون\s*حد\s*أدنى|بلا\s*حد\s*أدنى|على\s*(?:جميع|كل)\s*(?:المنتجات|الطلبات)|no\s*min(?:imum)?(?:\s*spend)?|all\s*(?:items|orders|products)|SHEIN\s*Saver',
       caseSensitive: false,
-    ).hasMatch(text);
+    ).hasMatch(textNoDates);
+
     final minM = noMinExplicit
         ? null
         : RegExp(
-            r'(?:فوق|أكثر\s*من|حد\s*أدنى|orders?\s*over|min(?:imum)?\s*(?:spend)?|للطلبات\s*(?:فوق|من))[^\d\n]{0,14}([0-9.,]+)',
+            r'(?:طلبات\s*أكثر\s*من|أكثر\s*من|فوق|حد\s*أدنى|orders?\s*over|min(?:imum)?\s*(?:spend)?|للطلبات\s*(?:فوق|من)|>)[^\d\n]{0,18}(?:SR|SAR)?\s*([0-9.,]+)',
             caseSensitive: false,
-          ).firstMatch(text);
+          ).firstMatch(textNoDates);
+
     final maxM = RegExp(
-      r'(?:بحد\s*أقصى|سقف\s*الخصم|حتى\s*خصم|up\s*to|max(?:imum)?\s*(?:discount|off)?)[^\d]{0,14}([0-9.,]+)',
+      r'(?:الحد\s*الأقصى|بحد\s*أقصى|سقف\s*الخصم|حتى\s*خصم|up\s*to|max(?:imum)?\s*(?:discount|off)?)[^\d\n]{0,18}(?:SR|SAR)?\s*([0-9.,]+)',
+      caseSensitive: false,
+    ).firstMatch(textNoDates);
+
+    double minSpend = _parseNum(minM?.group(1));
+    double maxDiscount = _parseNum(maxM?.group(1));
+
+    // استخلاص أرقام OCR اللاتيني إذا سقطت الكلمات العربية (مثل 40% + 93.57 + 149 أو 42% + SR42)
+    if (discVal > 0 && discType == 'percent') {
+      final srNumM = RegExp(r'\b(?:SR|SAR)\s*([0-9]+(?:\.[0-9]+)?)\b', caseSensitive: false)
+          .firstMatch(textNoDates);
+      if (maxDiscount <= 0 && srNumM != null) {
+        final v = _parseNum(srNumM.group(1));
+        if (v > 0 && (v - minSpend).abs() > 0.01) {
+          maxDiscount = v;
+        }
+      }
+      if ((maxDiscount <= 0 || (!noMinExplicit && minSpend <= 0))) {
+        final cands = <double>[];
+        for (final m in RegExp(r'\b(\d{2,4}(?:\.\d{1,2})?)\b').allMatches(textNoDates)) {
+          final rawNum = m.group(1)!;
+          final v = _parseNum(rawNum);
+          if (v <= 0 || v == discVal || v > 3000) continue;
+          if (!cands.contains(v)) cands.add(v);
+        }
+        if (cands.isNotEmpty) {
+          cands.sort();
+          final decCand = cands.where((x) => (x - x.roundToDouble()).abs() > 0.01).toList();
+          if (maxDiscount <= 0 && decCand.isNotEmpty) {
+            maxDiscount = decCand.first;
+          }
+          final remaining = cands.where((x) => (x - maxDiscount).abs() > 0.01).toList();
+          if (maxDiscount <= 0 && remaining.length >= 2) {
+            maxDiscount = remaining.first;
+            if (!noMinExplicit && minSpend <= 0 && remaining.last >= 80) {
+              minSpend = remaining.last;
+            }
+          } else if (!noMinExplicit && minSpend <= 0 && remaining.isNotEmpty) {
+            final big = remaining.lastWhere((x) => x >= 89, orElse: () => 0);
+            if (big > 0) minSpend = big;
+          }
+        }
+      }
+    }
+
+    String parsedCode = '';
+    final explicitCodeM = RegExp(
+      r'(?:code|كود|الرمز)\s*[:：]?\s*([A-Z0-9][A-Z0-9\-]{3,22})',
       caseSensitive: false,
     ).firstMatch(text);
-    final codeM = RegExp(
-      r'(?:code|كود|الرمز)\s*[:：]?\s*([A-Z0-9]{4,18})|\b([A-Z]{2,6}[0-9]{2,8}[A-Z0-9]*)\b',
-      caseSensitive: false,
-    ).firstMatch(text);
+    if (explicitCodeM != null) {
+      parsedCode = explicitCodeM.group(1) ?? '';
+    } else {
+      for (final m in RegExp(
+        r'\b([A-Z]{2,6}[-]?[0-9]{2,8}(?:[-]?[A-Z0-9]{2,12})?)\b',
+        caseSensitive: false,
+      ).allMatches(textNoDates)) {
+        final cand = m.group(1) ?? '';
+        if (RegExp(r'^SR\d+$', caseSensitive: false).hasMatch(cand)) continue;
+        parsedCode = cand;
+        break;
+      }
+    }
+
     final accM = RegExp(r'([YS]\.\d+\s*\|\s*[A-Z0-9]+|[YS]\.\d+)', caseSensitive: false)
         .firstMatch(text);
     final expM = RegExp(
@@ -389,14 +459,25 @@ class ManagerOpsParser {
     ).firstMatch(text);
 
     final isWeb = RegExp(r'\bweb\b|المتصفح|الويب', caseSensitive: false).hasMatch(text);
+    final isShipping = RegExp(
+      r'كوبون\s*شحن|خصم\s*(?:على\s*)?الشحن|shipping\s*coupon|free\s*shipping',
+      caseSensitive: false,
+    ).hasMatch(text);
+    final excludesMkt = RegExp(
+      r'marketplace|المنتجات\s*الترويجية|ترويجية|لمنتجات\s*مختارة|منتجات\s*محددة|selected\s*(?:items|products)',
+      caseSensitive: false,
+    ).hasMatch(text);
     final noFlash = RegExp(
-      r'لا\s*يشمل\s*(?:منتجات\s*)?(?:العرض\s*السريع|التخفيضات|الخصومات|الفلاش)|عدا\s*(?:الفلاش|العروض)|مستثنى|selected\s*items|غير\s*شامل\s*الفلاش|no\s*flash|exclude\s*(?:flash|sale|discounted)',
+      r'لا\s*يشمل\s*(?:منتجات\s*)?(?:العرض\s*السريع|التخفيضات|الخصومات|الفلاش)|عدا\s*(?:الفلاش|العروض)|مستثنى|باستثناء|غير\s*شامل\s*الفلاش|no\s*flash|exclude\s*(?:flash|sale|discounted)',
       caseSensitive: false,
     ).hasMatch(text);
 
     final excludedKws = <String>[];
     if (RegExp(r'فلاش|عرض\s*سريع|flash', caseSensitive: false).hasMatch(text)) {
       excludedKws.addAll(['فلاش', 'flash']);
+    }
+    if (excludesMkt) {
+      excludedKws.addAll(['Marketplace', 'ترويجية', 'صفقة']);
     }
     if (RegExp(r'لا\s*يشمل\s*الإكسسوار|بدون\s*اكسسوار|exclude\s*accessor', caseSensitive: false).hasMatch(text)) {
       excludedKws.addAll(['إكسسوار', 'اكسسوار']);
@@ -405,19 +486,28 @@ class ManagerOpsParser {
       excludedKws.addAll(['حذاء', 'أحذية', 'صندل']);
     }
 
+    final noteParts = <String>[];
+    if (isShipping) noteParts.add('كوبون شحن فقط');
+    if (excludesMkt) noteParts.add('يستثني Marketplace والمنتجات الترويجية');
+    if (noFlash) noteParts.add('يستثني عروض الفلاش/بعض المنتجات');
+    if (noMinExplicit) noteParts.add('بدون حد أدنى');
+
     return ParsedCouponInfo(
-      couponCode: (codeM?.group(1) ?? codeM?.group(2) ?? '').toUpperCase().trim(),
+      couponCode: parsedCode.toUpperCase().trim(),
       discountLabel: discLabel,
       discountType: discType,
       discountValue: discVal,
-      minSpendSar: _parseNum(minM?.group(1)),
-      maxDiscountSar: _parseNum(maxM?.group(1)),
+      minSpendSar: noMinExplicit ? 0 : minSpend,
+      maxDiscountSar: maxDiscount,
       accountCode: (accM?.group(1) ?? '').trim(),
       expiresAtLabel: (expM?.group(1) ?? '').trim(),
       channel: isWeb ? 'web' : 'app',
       excludesFlash: noFlash,
+      excludesMarketplace: excludesMkt,
+      isShippingCoupon: isShipping,
+      explicitNoMin: noMinExplicit,
       excludedKeywords: excludedKws.toSet().toList(),
-      note: noFlash ? 'يستثني عروض الفلاش/بعض المنتجات' : '',
+      note: noteParts.join(' · '),
     );
   }
 
@@ -1014,21 +1104,29 @@ class SmartDivisionPlanner {
           reasonAr: 'لا توجد كوبونات مفعّلة — تجميع في قسم واحد',
         ));
       } else {
+        final productCoupons = activeCoupons.where((c) => !c.isShippingCoupon).toList();
+        final poolCoupons = productCoupons.isNotEmpty ? productCoupons : activeCoupons;
+
         final byCoupon = <String, List<ShipmentItemLink>>{
-          for (final c in activeCoupons) c.id: <ShipmentItemLink>[],
+          for (final c in poolCoupons) c.id: <ShipmentItemLink>[],
         };
         final runningSar = <String, double>{
-          for (final c in activeCoupons) c.id: 0.0,
+          for (final c in poolCoupons) c.id: 0.0,
         };
 
-        double estItemSave(double lineTotal, SheinCouponEntry c) {
+        /// حساب الفائدة الحدية لإضافة قطعة على كوبون مع احترام سقف الخصم الفعلي والحد الأدنى
+        double marginalScore(double lineTotal, SheinCouponEntry c) {
           if (lineTotal <= 0) return 0;
-          if (c.discountType == 'percent') {
-            final raw = lineTotal * (c.parsedNumericDiscount / 100.0);
-            return c.maxDiscountSar > 0 ? math.min(raw, c.maxDiscountSar * 0.45) : raw;
-          }
-          final denom = math.max(lineTotal, c.minSpendSar > 0 ? c.minSpendSar : 250.0);
-          return (lineTotal / denom) * c.parsedNumericDiscount;
+          final cur = runningSar[c.id] ?? 0.0;
+          final next = cur + lineTotal;
+          final curSave = c.calcFor(cur);
+          final nextSave = c.calcFor(next);
+          final marginal = math.max(0.0, nextSave - curSave);
+          // إذا امتلأ سقف الكوبون (مثلاً 42% بسقف 42 -> امتلأت 100 ر.س) تهبط أولويته لصالح كوبون آخر لم يُستنفد
+          if (marginal <= 0.05 && c.maxDiscountSar > 0) return -1.0;
+          final minBonus = (c.minSpendSar > 0 && cur < c.minSpendSar) ? 1.5 : 0.0;
+          final openMinSmall = (c.minSpendSar == 0 && c.optimalCapSpendSar <= 140) ? 0.5 : 0.0;
+          return marginal + minBonus + openMinSmall;
         }
 
         final sorted = [...uncoveredNormal]
@@ -1037,7 +1135,7 @@ class SmartDivisionPlanner {
         for (final item in sorted) {
           final eligibleCoupons = <SheinCouponEntry>[];
           final rejectionReasons = <String>[];
-          for (final c in activeCoupons) {
+          for (final c in poolCoupons) {
             final chk = c.evaluateItemEligibility(item);
             if (chk.eligible) {
               eligibleCoupons.add(c);
@@ -1063,8 +1161,8 @@ class SmartDivisionPlanner {
             chosen = eligibleCoupons.firstWhere((c) => c.id == manualCid);
           } else if (distributionMode == 'max_savings') {
             eligibleCoupons.sort((a, b) {
-              final diff = estItemSave(item.lineTotalSar, b) -
-                  estItemSave(item.lineTotalSar, a);
+              final diff = marginalScore(item.lineTotalSar, b) -
+                  marginalScore(item.lineTotalSar, a);
               if (diff.abs() > 0.05) return diff > 0 ? 1 : -1;
               return a.priority.compareTo(b.priority);
             });
@@ -1072,7 +1170,10 @@ class SmartDivisionPlanner {
           } else if (distributionMode == 'priority_waterfall') {
             chosen = eligibleCoupons.firstWhere(
               (c) {
-                final cap = c.minSpendSar > 0 ? c.minSpendSar * 1.6 : 550.0;
+                final opt = c.optimalCapSpendSar;
+                final cap = opt > 0
+                    ? opt
+                    : (c.minSpendSar > 0 ? c.minSpendSar * 1.45 : 350.0);
                 return (runningSar[c.id] ?? 0) < cap ||
                     eligibleCoupons.length == 1;
               },
@@ -1094,7 +1195,7 @@ class SmartDivisionPlanner {
         ];
         int secIdx = 0;
 
-        for (final c in activeCoupons) {
+        for (final c in poolCoupons) {
           final itemsForCoupon = byCoupon[c.id] ?? const <ShipmentItemLink>[];
           if (itemsForCoupon.isEmpty) continue;
 
@@ -1114,22 +1215,42 @@ class SmartDivisionPlanner {
             continue;
           }
 
+          final optCap = c.optimalCapSpendSar;
           double targetMin = mode == 'max_discount' ? 220.0 : 350.0;
           if (c.minSpendSar > 0) {
             targetMin = c.minSpendSar;
-          } else if (c.maxDiscountSar > 0 &&
-              c.discountType == 'percent' &&
-              c.discountValue > 0) {
-            targetMin =
-                (c.maxDiscountSar / (c.discountValue / 100.0)).clamp(150.0, 600.0);
+          } else if (optCap > 0) {
+            targetMin = optCap;
           }
+          final double targetCap = optCap > 0
+              ? math.max(targetMin, optCap)
+              : (c.minSpendSar > 0 ? c.minSpendSar * 1.55 : targetMin * 1.3);
 
           final bucket = <ShipmentItemLink>[];
           double bucketSum = 0;
           for (final item in itemsForCoupon) {
+            if (bucket.isNotEmpty &&
+                bucketSum >= targetMin &&
+                bucketSum + item.lineTotalSar > targetCap * 1.08) {
+              final ev = c.evaluateFor(bucketSum);
+              final sym = symbols[secIdx % symbols.length];
+              final codeTitle = c.couponCode.isNotEmpty ? c.couponCode : c.discountLabel;
+              planned.add(PlannedSection(
+                symbol: sym,
+                title: '${sym.emoji} صينية $codeTitle · دفعة ${secIdx + 1}',
+                items: List<ShipmentItemLink>.from(bucket),
+                coupon: c,
+                couponEval: ev,
+                reasonAr: 'نطاق الكوبون الذهبي (${bucketSum.toStringAsFixed(0)} ر.س)',
+              ));
+              bucket.clear();
+              bucketSum = 0;
+              secIdx++;
+            }
             bucket.add(item);
             bucketSum += item.lineTotalSar;
-            if (bucketSum >= targetMin) {
+            if (bucketSum >= targetMin &&
+                (optCap <= 0 || bucketSum >= optCap * 0.92)) {
               final ev = c.evaluateFor(bucketSum);
               final sym = symbols[secIdx % symbols.length];
               final codeTitle = c.couponCode.isNotEmpty ? c.couponCode : c.discountLabel;

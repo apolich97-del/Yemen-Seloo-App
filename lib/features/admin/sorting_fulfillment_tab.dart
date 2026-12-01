@@ -13,6 +13,7 @@ import '../../core/services/auth_service.dart';
 import '../../core/services/manager_ops_service.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/seloo_barcode_scanner.dart';
 import '../../core/widgets/seloo_cached_image.dart';
 import '../../core/widgets/signature_pad_widget.dart';
 import 'admin_shell.dart';
@@ -301,6 +302,14 @@ class _Stage6PrepView extends StatefulWidget {
 class _Stage6PrepViewState extends State<_Stage6PrepView> {
   bool _showAllInTransit = false;
   String _couponFilter = 'الكل';
+  final TextEditingController _shipSearchCtrl = TextEditingController();
+  String _shipQuery = '';
+
+  @override
+  void dispose() {
+    _shipSearchCtrl.dispose();
+    super.dispose();
+  }
 
   String _last4(String raw) => ManagerOpsParser.extractSkuLast4(raw);
 
@@ -511,9 +520,23 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
     ];
     final activeCoupon =
         couponTags.contains(_couponFilter) ? _couponFilter : 'الكل';
-    final filteredSaudi = activeCoupon == 'الكل'
+    final couponFiltered = activeCoupon == 'الكل'
         ? saudiList
         : saudiList.where((sh) => shipCouponTag(sh) == activeCoupon).toList();
+    final sq = ManagerOpsParser.normalizeDigits(_shipQuery).trim().toLowerCase();
+    final filteredSaudi = sq.isEmpty
+        ? couponFiltered
+        : couponFiltered.where((sh) {
+            final t4 = _last4(sh.trackingNo).toLowerCase();
+            return sh.trackingNo.toLowerCase().contains(sq) ||
+                (t4.isNotEmpty && sq.endsWith(t4)) ||
+                sh.sheinOrderNo.toLowerCase().contains(sq) ||
+                sh.customerLabel.toLowerCase().contains(sq) ||
+                sh.couponCode.toLowerCase().contains(sq) ||
+                sh.linkedItems.any((li) =>
+                    li.sku.toLowerCase().contains(sq) ||
+                    li.orderNo.toLowerCase().contains(sq));
+          }).toList();
 
     return ListView(
       padding: const EdgeInsets.all(12),
@@ -550,6 +573,54 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _shipSearchCtrl,
+                decoration: InputDecoration(
+                  hintText: '🔍 ابحث أو امسح باركود التتبع (IMILE / GSH / SKU)',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                  suffixIcon: _shipQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close, size: 17),
+                          onPressed: () {
+                            _shipSearchCtrl.clear();
+                            setState(() => _shipQuery = '');
+                          },
+                        )
+                      : null,
+                ),
+                onChanged: (v) => setState(() => _shipQuery = v),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              ),
+              icon: const Icon(Icons.qr_code_scanner, size: 18),
+              label: const Text('كاميرا',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+              onPressed: () async {
+                final raw = await SelooBarcodeScannerSheet.scanSingle(
+                  context,
+                  title: '📷 مسح باركود الشحنة الواصلة',
+                  subtitle: 'امسح باركود IMILE أو GSH أو القطعة لمطابقتها فوراً',
+                );
+                if (raw != null && raw.trim().isNotEmpty && mounted) {
+                  final norm = ManagerOpsParser.normalizeDigits(raw.trim());
+                  _shipSearchCtrl.text = norm;
+                  setState(() => _shipQuery = norm);
+                }
+              },
+            ),
+          ],
         ),
         const SizedBox(height: 8),
         if (couponTags.length > 1) ...[
@@ -2832,6 +2903,15 @@ class _Stage9DeliveryView extends StatefulWidget {
 }
 
 class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
+  final TextEditingController _deliverySearchCtrl = TextEditingController();
+  String _deliveryQuery = '';
+
+  @override
+  void dispose() {
+    _deliverySearchCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _newCollectionDialog() async {
     final activeOrders = widget.orders
         .where((o) => o.status != OrderStatus.cancelled)
@@ -2874,7 +2954,7 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                     style:
                         TextStyle(fontSize: 15, fontWeight: FontWeight.w900)),
                 const SizedBox(height: 10),
-                if (activeOrders.isNotEmpty)
+                if (activeOrders.isNotEmpty) ...[
                   DropdownButtonFormField<Order>(
                     value: selectedOrder,
                     isExpanded: true,
@@ -2909,6 +2989,53 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                       });
                     },
                   ),
+                  const SizedBox(height: 6),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.qr_code_scanner, size: 17),
+                    label: const Text(
+                      '📷 مسح باركود الكيس / الطلب للتعبئة الفورية',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                    ),
+                    onPressed: () async {
+                      final raw = await SelooBarcodeScannerSheet.scanSingle(
+                        sctx,
+                        title: '📷 مسح باركود الطلب للتسليم',
+                        subtitle: 'امسح باركود الطلب أو الفاتورة لتعبئة بيانات العميل والمبلغ تلقائياً',
+                      );
+                      if (raw == null || raw.trim().isEmpty) return;
+                      final norm = ManagerOpsParser.normalizeDigits(raw.trim());
+                      final matched = ManagerOpsParser.matchOrderByCodeOrSuffix(
+                              activeOrders, norm) ??
+                          activeOrders.cast<Order?>().firstWhere(
+                                (o) =>
+                                    o != null &&
+                                    (o.trackingNo.toLowerCase() == norm.toLowerCase() ||
+                                        o.sheinOrderNo.toLowerCase() == norm.toLowerCase() ||
+                                        o.items.any((it) =>
+                                            it.sku.toLowerCase() == norm.toLowerCase())),
+                                orElse: () => null,
+                              );
+                      setSt(() {
+                        if (matched != null) {
+                          selectedOrder = matched;
+                          ordNoCtrl.text = matched.orderNo;
+                          custCtrl.text = matched.receiverName.isNotEmpty
+                              ? matched.receiverName
+                              : matched.address.receiverName;
+                          phoneCtrl.text = matched.receiverPhone.isNotEmpty
+                              ? matched.receiverPhone
+                              : matched.address.phone;
+                          currencyKey = matched.currency.key;
+                          if (matched.remainingLocal > 0) {
+                            amtCtrl.text = matched.remainingLocal.toStringAsFixed(0);
+                          }
+                        } else {
+                          ordNoCtrl.text = norm;
+                        }
+                      });
+                    },
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -3184,13 +3311,68 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
           ),
         ),
         const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _deliverySearchCtrl,
+                decoration: InputDecoration(
+                  hintText: '🔍 بحث أو مسح باركود التسليم (رقم الطلب / العميل / السند)',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                  suffixIcon: _deliveryQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close, size: 17),
+                          onPressed: () {
+                            _deliverySearchCtrl.clear();
+                            setState(() => _deliveryQuery = '');
+                          },
+                        )
+                      : null,
+                ),
+                onChanged: (v) => setState(() => _deliveryQuery = v),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              ),
+              icon: const Icon(Icons.qr_code_scanner, size: 18),
+              label: const Text('كاميرا',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+              onPressed: () async {
+                final raw = await SelooBarcodeScannerSheet.scanSingle(
+                  context,
+                  title: '📷 مسح باركود الطلب المسلم',
+                  subtitle: 'ابحث عن سند التسليم بالكاميرا مباشرة',
+                );
+                if (raw != null && raw.trim().isNotEmpty && mounted) {
+                  final norm = ManagerOpsParser.normalizeDigits(raw.trim());
+                  _deliverySearchCtrl.text = norm;
+                  setState(() => _deliveryQuery = norm);
+                }
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
         if (widget.collections.isEmpty)
           _emptyBox(
             Icons.local_shipping_outlined,
             'لا توجد تسليمات مسجلة بعد',
             'يسجل المندوب كل طلب مسلم مع صورة الحوالة/السند والتوقيع الإلكتروني ليظهر للمحاسب والمدير.',
           ),
-        ...widget.collections.map((c) {
+        ...widget.collections.where((c) {
+          final dq = ManagerOpsParser.normalizeDigits(_deliveryQuery).trim().toLowerCase();
+          if (dq.isEmpty) return true;
+          return c.orderNo.toLowerCase().contains(dq) ||
+              c.customerName.toLowerCase().contains(dq) ||
+              c.customerPhone.toLowerCase().contains(dq) ||
+              c.refNo.toLowerCase().contains(dq);
+        }).map((c) {
           final cur = AppCurrencyX.fromKey(c.currencyKey);
           return Container(
             margin: const EdgeInsets.only(bottom: 10),

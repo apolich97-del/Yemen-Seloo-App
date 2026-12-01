@@ -95,6 +95,90 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
     );
   }
 
+  Future<void> _inspectCartCouponExclusions() async {
+    try {
+      final raw = await _webViewController?.evaluateJavascript(
+        source: 'window.__selooInspectCouponCart ? window.__selooInspectCouponCart() : "{}";',
+      );
+      final str = raw is String ? raw : jsonEncode(raw ?? {});
+      final decoded = jsonDecode(str);
+      final map = decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+      final shortfall = (map['shortfallText'] ?? '').toString().trim();
+      final promoLines = ((map['promoLines'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      final excluded = ((map['excludedTitles'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      if (!mounted) return;
+      await showModalBottomSheet<void>(
+        context: context,
+        builder: (sctx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    '🧪 فحص شروط وتطبيق الكوبون على السلة الحالية',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+                  ),
+                  const SizedBox(height: 8),
+                  if (shortfall.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF3C7),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFF59E0B)),
+                      ),
+                      child: Text(
+                        '⚠️ تنبيه شي إن المرصود: $shortfall\nالسبب غالباً وجود قطع Marketplace أو ترويجية/صفقة لا تُحسب ضمن الحد الأدنى.',
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                      ),
+                    )
+                  else
+                    const Text(
+                      'افتح صفحة السلة أو الدفع في شي إن ثم اضغط فحص لقراءة العجز أو القطع المستثناة إن وجدت.',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                  if (excluded.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      '🚫 قطع مرشحة للاستثناء (${excluded.length}):',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 4),
+                    ...excluded.map((t) => Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Text('• $t', style: const TextStyle(fontSize: 11)),
+                        )),
+                  ],
+                  if (promoLines.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    const Text(
+                      '📋 نصوص العروض والكوبون المرصودة:',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 4),
+                    ...promoLines.map((l) => Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Text('• $l', style: const TextStyle(fontSize: 10.5)),
+                        )),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (_) {
+      Get.snackbar('تنبيه', 'افتح صفحة السلة في شي إن أولاً ثم أعد المحاولة');
+    }
+  }
+
   /// يحوّل أي رابط وارد (sheinlink:// أو رابط مشاركة) إلى صفحة سلة صالحة
   static String? _shareUrlFrom(Object? raw) {
     final String s = (raw ?? '').toString().trim();
@@ -741,6 +825,17 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                                   color: Color(0xFF4C1D95)),
                               overflow: TextOverflow.ellipsis,
                             ),
+                          ),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: _inspectCartCouponExclusions,
+                            icon: const Icon(Icons.fact_check_outlined, size: 14),
+                            label: const Text('فحص الكوبون',
+                                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800)),
                           ),
                           TextButton.icon(
                             style: TextButton.styleFrom(

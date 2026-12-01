@@ -484,6 +484,13 @@
       if (allColors.length) opts._colors = JSON.stringify(allColors);
       if (allSizes.length) opts._sizes = JSON.stringify(allSizes);
       if (Object.keys(sizePrices).length) opts._sizePrices = JSON.stringify(sizePrices);
+      var bt = (document.body ? document.body.innerText : '') || '';
+      if (/flash\s*sale|lightning\s*deal|عرض\s*فلاش|خصم\s*محدود|non[-\s]?coupon|excluded\s*from\s*coupon|marketplace|shein\s*club|منتجات\s*ترويجية|صفقة\s*الخصم/i.test(bt)) {
+        opts.flashOrExcluded = 'true';
+      }
+      if (/pre[-\s]?order|طلب\s*مسبق|شحن\s*خلال\s*(?:7|10|14)/i.test(bt)) {
+        opts.isPreorder = 'true';
+      }
     } catch (e) {}
 
     return {
@@ -500,17 +507,6 @@
       sourceStore: 'SHEIN',
       colors: allColors,
       sizes: allSizes,
-      options: (function () {
-        try {
-          var bt = (document.body ? document.body.innerText : '') || '';
-          var flash = /flash\s*sale|lightning\s*deal|عرض\s*فلاش|خصم\s*محدود|non[-\s]?coupon|excluded\s*from\s*coupon/i.test(bt);
-          var pre = /pre[-\s]?order|طلب\s*مسبق|شحن\s*خلال\s*(?:7|10|14)/i.test(bt);
-          var opts = {};
-          if (flash) opts.flashOrExcluded = true;
-          if (pre) opts.isPreorder = true;
-          return opts;
-        } catch (e) { return {}; }
-      })(),
       sku: (function () {
         var sk = (stateData.sku || '').trim();
         if (!sk) {
@@ -1212,6 +1208,10 @@
       var title = longestTitle(card);
       if (!title || title.length < 8) title = text.slice(0, 120);
       var v = readVariantFrom(card);
+      var cardOpts = {};
+      if (/marketplace|shein\s*club|عرض\s*سريع|فلاش|صفقة\s*الخصم|منتجات\s*ترويجية|flash\s*sale|non[-\s]?coupon|excluded/i.test(text + ' ' + html.slice(0, 600))) {
+        cardOpts.flashOrExcluded = 'true';
+      }
 
       seen[id] = true;
       out.push({
@@ -1224,7 +1224,7 @@
         quantity: qtyFromText(text),
         color: v.color,
         size: v.size,
-        options: {},
+        options: cardOpts,
         sourceStore: 'SHEIN',
         sku: (function () {
           var sm = html.match(/"(?:goods_sn|sku_code|skuCode)"\s*:\s*"([A-Za-z0-9_-]{6,})"/) || html.match(/\b(sk\d{10,})\b/i);
@@ -1285,6 +1285,10 @@
       // المقاس واللون: نبحث عن عنصر صغير نصه "بني / L" بدقة
       var v = readVariantFrom(card);
       var color = v.color, size = v.size;
+      var domOpts = {};
+      if (/marketplace|shein\s*club|عرض\s*سريع|فلاش|صفقة\s*الخصم|منتجات\s*ترويجية|flash\s*sale|non[-\s]?coupon|excluded/i.test(text)) {
+        domOpts.flashOrExcluded = 'true';
+      }
 
       seen[id] = true;
       out.push({
@@ -1297,7 +1301,7 @@
         quantity: qtyFromText(text),
         color: color,
         size: size,
-        options: {},
+        options: domOpts,
         sourceStore: 'SHEIN',
         sku: (function () {
           try {
@@ -1758,6 +1762,40 @@
       removeBulkButton();
     }
   }
+
+  /// فاحص استبعاد الكوبونات الحي داخل سلة / صفحة الدفع في شي إن
+  window.__selooInspectCouponCart = function () {
+    try {
+      var bodyText = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim();
+      var shortfallM = bodyText.match(/(?:أضف|اضف)\s*([0-9.,]+)\s*(?:﷼|ر\.?س|SAR|SR)?\s*(?:أكثر|اكثر)[^.!\n]{0,60}|Add\s*([0-9.,]+)\s*more[^.!\n]{0,60}/i);
+      var shortfallText = shortfallM ? shortfallM[0].trim() : '';
+      var promoLines = [];
+      var candEls = qa('[class*="coupon"], [class*="Coupon"], [class*="promo"], [class*="Promo"], [class*="discount"], [class*="banner"], [class*="tip"]');
+      for (var i = 0; i < candEls.length && promoLines.length < 8; i++) {
+        var t = txt(candEls[i]);
+        if (!t || t.length < 6 || t.length > 140) continue;
+        if (/كوبون|قسيمة|أضف|مستثن|Marketplace|صفقة|عرض|خصم|limit|coupon|more/i.test(t)) {
+          if (promoLines.indexOf(t) === -1) promoLines.push(t);
+        }
+      }
+      var cards = scrapeCartCards();
+      var excludedTitles = [];
+      for (var j = 0; j < cards.length; j++) {
+        if (cards[j].options && cards[j].options.flashOrExcluded) {
+          excludedTitles.push(cards[j].title.slice(0, 65) + ' (' + cards[j].sourcePrice + ' ر.س)');
+        }
+      }
+      return JSON.stringify({
+        url: window.location.href,
+        shortfallText: shortfallText,
+        promoLines: promoLines,
+        totalCards: cards.length,
+        excludedTitles: excludedTitles
+      });
+    } catch (e) {
+      return JSON.stringify({ error: String(e) });
+    }
+  };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () { setTimeout(sync, 800); });
