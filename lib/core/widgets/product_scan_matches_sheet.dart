@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../models/manager_ops.dart';
 import '../services/product_scan_resolver.dart';
 import '../theme/app_theme.dart';
 
