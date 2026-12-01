@@ -20,6 +20,7 @@ import '../catalog/presentation/catalog_studio_tab.dart';
 import 'alerts_tab.dart';
 import 'audit_tab.dart';
 import 'reviews_tab.dart';
+import '../guide/staff_guide_screen.dart';
 import 'wallet_requests_tab.dart';
 
 /// المرحلة 5 — لوحة الإدارة (تعمل على الويب والجوال بنفس الكود).
@@ -67,26 +68,27 @@ class _AdminShellState extends State<AdminShell> {
   static const _withdrawals = _TabDef('طلبات السحب', Icons.savings_outlined);
   static const _alerts = _TabDef('تنبيهات الدفع', Icons.campaign_outlined);
   static const _audit = _TabDef('سجل المحذوفات', Icons.history_edu_outlined);
+  static const _guide = _TabDef('دليل العمل', Icons.menu_book_outlined);
 
   static const List<_TabDef> _allManagerTabs = [
     _dash, _ops, _sorting, _control, _cardLedger, _orders, _customers,
     _catalog, _pays, _reports, _receipts, _withdrawals, _reviews,
-    _support, _alerts, _ship, _audit, _settings,
+    _support, _alerts, _ship, _audit, _guide, _settings,
   ];
 
   static List<_TabDef> _tabsForSingleRole(String role) => switch (role) {
         'manager' || 'owner' => _allManagerTabs,
-        'support' => [_support, _orders, _customers, _alerts, _receipts, _ops, _sorting, _control],
-        'marketer' => [_catalog, _orders, _dash],
-        'couponer' => [_ops],
-        'divider' => [_ops, _orders, _control],
-        'uploader' => [_ops, _orders, _control],
-        'shipping' => [_ops, _ship, _sorting, _control, _orders, _alerts],
-        'sorter' => [_sorting, _ops, _control],
-        'consolidator' => [_sorting, _ops, _control, _orders],
-        'gov_shipping' => [_sorting, _ship, _orders, _control],
-        'courier' => [_sorting, _ship, _orders, _control],
-        'accounting' => [_pays, _reports, _receipts, _withdrawals, _orders, _customers, _sorting, _control],
+        'support' => [_support, _orders, _customers, _alerts, _receipts, _ops, _sorting, _control, _guide],
+        'marketer' => [_catalog, _orders, _dash, _guide],
+        'couponer' => [_ops, _guide],
+        'divider' => [_ops, _orders, _control, _guide],
+        'uploader' => [_ops, _orders, _control, _guide],
+        'shipping' => [_ops, _ship, _sorting, _control, _orders, _alerts, _guide],
+        'sorter' => [_sorting, _ops, _control, _guide],
+        'consolidator' => [_sorting, _ops, _control, _orders, _guide],
+        'gov_shipping' => [_sorting, _ship, _orders, _control, _guide],
+        'courier' => [_sorting, _ship, _orders, _control, _guide],
+        'accounting' => [_pays, _reports, _receipts, _withdrawals, _orders, _customers, _sorting, _control, _guide],
         _ => [_orders],
       };
 
@@ -138,6 +140,7 @@ class _AdminShellState extends State<AdminShell> {
         'طلبات السحب' => const WalletRequestsTab(),
         'تنبيهات الدفع' => const AlertsTab(),
         'سجل المحذوفات' => const AuditTab(),
+        'دليل العمل' => const StaffGuideScreen(),
         _ => const SettingsTab(),
       };
       if (wide) {

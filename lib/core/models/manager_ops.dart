@@ -601,6 +601,9 @@ class ShipmentItemLink {
   final int qty;
   final double unitPriceSar;
   final String productUrl;
+
+  /// صورة القطعة كما وصلت من الطلب، لعرض مصغّر يتحقق به الموظف.
+  final String imageUrl;
   final bool isUrgent;
   final bool isFlashOrExcluded;
   final bool isPreorder;
@@ -616,6 +619,7 @@ class ShipmentItemLink {
     this.qty = 1,
     this.unitPriceSar = 0,
     this.productUrl = '',
+    this.imageUrl = '',
     this.isUrgent = false,
     this.isFlashOrExcluded = false,
     this.isPreorder = false,
@@ -642,6 +646,7 @@ class ShipmentItemLink {
         qty: (m['qty'] as num?)?.toInt() ?? 1,
         unitPriceSar: (m['unitPriceSar'] as num?)?.toDouble() ?? 0,
         productUrl: (m['productUrl'] ?? '').toString(),
+        imageUrl: (m['imageUrl'] ?? '').toString(),
         isUrgent: (m['isUrgent'] as bool?) ?? false,
         isFlashOrExcluded: (m['isFlashOrExcluded'] as bool?) ?? false,
         isPreorder: (m['isPreorder'] as bool?) ?? false,
@@ -658,6 +663,7 @@ class ShipmentItemLink {
         'qty': qty,
         'unitPriceSar': unitPriceSar,
         'productUrl': productUrl,
+        'imageUrl': imageUrl,
         'isUrgent': isUrgent,
         'isFlashOrExcluded': isFlashOrExcluded,
         'isPreorder': isPreorder,
