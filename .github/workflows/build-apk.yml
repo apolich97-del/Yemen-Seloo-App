@@ -39,6 +39,7 @@ jobs:
             --org com.yemenseloo \
             --project-name yemen_seloo \
             --no-pub
+          rm -f test/widget_test.dart
 
       - name: نسخ google-services.json (احتياطي)
         run: |
