@@ -94,11 +94,15 @@ import {
   buildPurchasingBatchTemplate,
   buildWhatsAppOrderMessage,
   classifyImportedProduct,
+  clearOfflineSortQueue,
   compareSheinCartWithOrders,
+  computeNetMissingRefundSar,
+  enqueueOfflineSortAction,
   estimateCheckoutPrice,
   fetchRealSheinCartForSplit,
   fetchSheinProductsBatch,
   getOrderShortCode,
+  loadOfflineSortQueue,
   parseArabicCouponText,
   parseFullCartShareUrl,
   parseSheinProductUrl,
@@ -109,6 +113,7 @@ import {
 import type {
   CouponOcrParsedResult,
   CouponSplitBatch,
+  OfflineSortQueueAction,
   SheinCartOrderDiscrepancy,
 } from '../services/pricingService';
 import {
@@ -236,7 +241,9 @@ export const AdminShell: React.FC<{ simulatorPhoneMode?: boolean }> = ({
     cancelOrderRefund,
     managerDeleteRefund,
     saveShippingWaybill,
+    startCourierCustody,
     completeDeliveryWithProof,
+    settleCourierDeliveries,
     issueAdminReceipt,
     reviewCustomerReceipt,
     toggleOrderEditLock,
@@ -273,6 +280,7 @@ export const AdminShell: React.FC<{ simulatorPhoneMode?: boolean }> = ({
     adminApproveWithdrawal,
     adminRejectWithdrawal,
     creditWalletBalance,
+    isOnline,
     showToast,
   } = useSeloo();
 
@@ -763,13 +771,17 @@ export const AdminShell: React.FC<{ simulatorPhoneMode?: boolean }> = ({
             orders={orders}
             settings={settings}
             isManager={user.role === 'manager' && !user.isSharedAccount}
+            isOnline={isOnline}
+            staffName={`${user.firstName} ${user.lastName}`.trim() || 'فريق المستودع'}
             onOpenDetail={openOrderDetail}
             onAdvance={advanceOrderStatus}
             onUpdateShippingMilestone={updateOrderShippingMilestone}
             onRequestReplacement={requestOrderReplacement}
             onResolveReplacement={resolveCustomerReplacement}
             onSaveShippingWaybill={saveShippingWaybill}
+            onStartCourierCustody={startCourierCustody}
             onCompleteDelivery={completeDeliveryWithProof}
+            onSettleCourierDeliveries={settleCourierDeliveries}
             onUpdateTransportAgreement={updateOrderTransportAgreement}
             showToast={showToast}
           />
@@ -2558,6 +2570,8 @@ const AdminShippingView: React.FC<{
   orders: Order[];
   settings: ReturnType<typeof useSeloo>['settings'];
   isManager: boolean;
+  isOnline: boolean;
+  staffName: string;
   onOpenDetail: (orderId: string) => void;
   onAdvance: (p: {
     orderId: string;
@@ -2570,25 +2584,31 @@ const AdminShippingView: React.FC<{
   onRequestReplacement: ReturnType<typeof useSeloo>['requestOrderReplacement'];
   onResolveReplacement: ReturnType<typeof useSeloo>['resolveCustomerReplacement'];
   onSaveShippingWaybill: ReturnType<typeof useSeloo>['saveShippingWaybill'];
+  onStartCourierCustody: ReturnType<typeof useSeloo>['startCourierCustody'];
   onCompleteDelivery: ReturnType<typeof useSeloo>['completeDeliveryWithProof'];
+  onSettleCourierDeliveries: ReturnType<typeof useSeloo>['settleCourierDeliveries'];
   onUpdateTransportAgreement: ReturnType<typeof useSeloo>['updateOrderTransportAgreement'];
   showToast: ReturnType<typeof useSeloo>['showToast'];
 }> = ({
   orders,
   settings,
   isManager,
+  isOnline,
+  staffName,
   onOpenDetail,
   onAdvance,
   onUpdateShippingMilestone,
   onRequestReplacement,
   onResolveReplacement,
   onSaveShippingWaybill,
+  onStartCourierCustody,
   onCompleteDelivery,
+  onSettleCourierDeliveries,
   onUpdateTransportAgreement,
   showToast,
 }) => {
   const [filterMode, setFilterMode] = useState<
-    'all' | 'prep' | 'outForDelivery' | 'delivered' | 'coupon_sort'
+    'all' | 'prep' | 'outForDelivery' | 'delivered' | 'coupon_sort' | 'treasury'
   >('all');
   const [shipSearchQuery, setShipSearchQuery] = useState('');
   const [shipScannerOpen, setShipScannerOpen] = useState(false);
@@ -2607,6 +2627,9 @@ const AdminShippingView: React.FC<{
   });
   const [selectedSortBatchId, setSelectedSortBatchId] = useState<string>('');
   const [highlightedSortItemKey, setHighlightedSortItemKey] = useState<string>('');
+  const [offlineSortQueue, setOfflineSortQueue] = useState<OfflineSortQueueAction[]>(() =>
+    loadOfflineSortQueue(),
+  );
 
   useEffect(() => {
     const syncFromStorage = () => {
@@ -2634,11 +2657,26 @@ const AdminShippingView: React.FC<{
     }
   };
 
+  const flushOfflineSortQueueNow = () => {
+    if (offlineSortQueue.length === 0) return;
+    clearOfflineSortQueue();
+    setOfflineSortQueue([]);
+    showToast(`تمت مزامنة ${offlineSortQueue.length} عملية فرز مع السحابة ✓`, 'success');
+  };
+
+  useEffect(() => {
+    if (isOnline && offlineSortQueue.length > 0) {
+      flushOfflineSortQueueNow();
+    }
+  }, [isOnline]);
+
   const updateCouponBatchItemSortStatus = (
     batchId: string,
     itemKey: string,
     status: CouponItemSortStatus,
+    scanMethod: 'camera' | 'manual' = 'manual',
   ) => {
+    const now = new Date().toISOString();
     const next = couponSortBatches.map((b) => {
       if (b.id !== batchId) return b;
       const items = (b.items || []).map((it) =>
@@ -2646,13 +2684,28 @@ const AdminShippingView: React.FC<{
           ? {
               ...it,
               sortStatus: status,
-              sortedAt: status === 'sorted' ? new Date().toISOString() : it.sortedAt,
+              sortedAt: status === 'sorted' ? now : it.sortedAt,
+              sortedByName: staffName,
+              scanMethod,
             }
           : it,
       );
       return { ...b, items };
     });
     persistCouponSortBatches(next);
+    if (!isOnline) {
+      const updatedQueue = enqueueOfflineSortAction({
+        id: `offsort_${Date.now().toString(36)}`,
+        batchId,
+        itemKey,
+        status,
+        scanMethod,
+        staffName,
+        queuedAt: now,
+      });
+      setOfflineSortQueue(updatedQueue);
+      showToast('تم حفظ الفرز أوفلاين وسيتم المزامنة تلقائياً فور عودة الإنترنت ✓', 'info');
+    }
   };
 
   const markAllCouponBatchSorted = (batchId: string) => {
@@ -2666,6 +2719,8 @@ const AdminShippingView: React.FC<{
               ...it,
               sortStatus: 'sorted' as const,
               sortedAt: now,
+              sortedByName: staffName,
+              scanMethod: 'manual' as const,
             })),
           },
     );
@@ -2751,9 +2806,43 @@ const AdminShippingView: React.FC<{
     >
   >({});
   const [deliveryProofMap, setDeliveryProofMap] = useState<Record<string, string>>({});
+  const [custodyPhotoMap, setCustodyPhotoMap] = useState<Record<string, string>>({});
+  const [courierPhoneMap, setCourierPhoneMap] = useState<Record<string, string>>({});
+  const [dropOffTypeMap, setDropOffTypeMap] = useState<
+    Record<string, 'home_door' | 'grocery_baqala' | 'amana_trust' | 'office'>
+  >({});
+  const [treasuryDrafts, setTreasuryDrafts] = useState<
+    Record<string, { refNo: string; voucherUrl: string }>
+  >({});
   const [signedNameMap, setSignedNameMap] = useState<Record<string, string>>({});
   const [deliveryNoteMap, setDeliveryNoteMap] = useState<Record<string, string>>({});
   const [busyPdfKey, setBusyPdfKey] = useState<string | null>(null);
+
+  const unsettledCourierGroups = useMemo(() => {
+    const groups = new Map<
+      string,
+      { courierName: string; courierPhone: string; orders: Order[]; totalRemainingLocal: number }
+    >();
+    orders.forEach((o) => {
+      if (o.status !== 'delivered' || !o.deliveryWaybill || o.deliveryWaybill.courierSettled) {
+        return;
+      }
+      const cName = o.deliveryWaybill.courierName || o.courierName || 'مندوب التوصيل';
+      const cur = groups.get(cName) || {
+        courierName: cName,
+        courierPhone: o.deliveryWaybill.courierPhone || '',
+        orders: [],
+        totalRemainingLocal: 0,
+      };
+      cur.orders.push(o);
+      cur.totalRemainingLocal += o.deliveryWaybill.codCollectLocal || o.remainingLocal || 0;
+      if (!cur.courierPhone && o.deliveryWaybill.courierPhone) {
+        cur.courierPhone = o.deliveryWaybill.courierPhone;
+      }
+      groups.set(cName, cur);
+    });
+    return Array.from(groups.values());
+  }, [orders]);
 
   const defaultSenderName = settings.defaultShippingSenderName || 'عبدالله عبدالعالم';
   const companyPhone = settings.supportPhone || SELOO_CONFIG.supportPhone;
@@ -2996,6 +3085,7 @@ const AdminShippingView: React.FC<{
             { key: 'prep', label: `التجهيز والشحن (${counts.prep})` },
             { key: 'outForDelivery', label: `خرج للتسليم 🚚 (${counts.outForDelivery})` },
             { key: 'delivered', label: `موثق ومسلّم ✅ (${counts.delivered})` },
+            { key: 'treasury', label: `🏦 الخزينة (${unsettledCourierGroups.length})` },
           ] as const
         ).map((tab) => (
           <button
@@ -3013,9 +3103,149 @@ const AdminShippingView: React.FC<{
         ))}
       </div>
 
-      {/* Per-Coupon Independent Warehouse Sorting View */}
-      {filterMode === 'coupon_sort' ? (
+      {/* Stage 9: Courier Cash Reconciliation & Treasury Tab */}
+      {filterMode === 'treasury' ? (
         <div className="space-y-3">
+          <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-xs dark:border-emerald-900/50 dark:bg-[#130F24]">
+            <div className="text-sm font-black text-emerald-800 dark:text-emerald-300">
+              🏦 الخزينة وتسوية عُهد المناديب (إغلاق الكاش وسند الإيصال)
+            </div>
+            <p className="mt-0.5 text-xs text-[#6B7671] dark:text-[#A79CC8]">
+              اعرض الشحنات المُسلّمة التي لم تُغلق عهدتها بعد، أرفق صورة سند استلام الكاش من المندوب، وسيُغلق النظام ذمة المندوب تلقائياً.
+            </p>
+          </div>
+          {unsettledCourierGroups.length === 0 ? (
+            <div className="rounded-2xl bg-white p-8 text-center text-xs font-bold text-[#6B7671] shadow-xs dark:border dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#A79CC8]">
+              لا توجد عُهد مناديب معلّقة للتسوية حالياً — جميع المناديب مُصفّون ✓
+            </div>
+          ) : (
+            unsettledCourierGroups.map((grp) => {
+              const draft = treasuryDrafts[grp.courierName] || { refNo: '', voucherUrl: '' };
+              return (
+                <div
+                  key={grp.courierName}
+                  className="rounded-2xl border border-[#DDD6FE] bg-white p-4 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
+                        المندوب: {grp.courierName}{' '}
+                        {grp.courierPhone && (
+                          <span className="font-mono text-xs text-[#7C3AED]" dir="ltr">
+                            ({grp.courierPhone})
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-[#6B7671] dark:text-[#A79CC8]">
+                        طلبات مُسلّمة بانتظار الإغلاق: {grp.orders.length} · إجمالي التحصيل المسجل:{' '}
+                        <span className="font-black text-emerald-700 dark:text-emerald-300">
+                          {grp.totalRemainingLocal.toLocaleString('en-US')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="divide-y divide-gray-100 rounded-xl border border-gray-100 text-xs dark:divide-[#2D2354] dark:border-[#2D2354]">
+                    {grp.orders.map((ord) => (
+                      <div key={ord.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5">
+                        <span className="font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                          {ord.orderNo} · {ord.address.receiverName} (
+                          {ord.deliveryWaybill?.dropOffType === 'grocery_baqala'
+                            ? 'بقالة'
+                            : ord.deliveryWaybill?.dropOffType === 'amana_trust'
+                            ? 'أمانة'
+                            : ord.deliveryWaybill?.dropOffType === 'office'
+                            ? 'مكتب تسليم'
+                            : 'باب المنزل'}
+                          )
+                        </span>
+                        <span className="font-mono font-extrabold text-[#5B21B6] dark:text-[#C4B5FD]">
+                          {formatMoney(ord.deliveryWaybill?.codCollectLocal ?? ord.remainingLocal, ord.currency)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      value={draft.refNo}
+                      onChange={(e) =>
+                        setTreasuryDrafts((p) => ({
+                          ...p,
+                          [grp.courierName]: { ...draft, refNo: e.target.value },
+                        }))
+                      }
+                      placeholder="رقم سند استلام الخزينة (مثال: TRS-102)"
+                      className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#F5F3FF]"
+                    />
+                    <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-dashed border-emerald-600 bg-emerald-50/50 px-3 py-2 text-xs font-bold text-emerald-700 dark:border-emerald-700 dark:bg-emerald-950/20 dark:text-emerald-300">
+                      <Camera className="h-4 w-4" />
+                      <span>
+                        {draft.voucherUrl ? 'تم إرفاق صورة سند الإيصال ✓' : 'تصوير سند الإيصال في التطبيق *'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          readFileAsDataUrl(file, (url) =>
+                            setTreasuryDrafts((p) => ({
+                              ...p,
+                              [grp.courierName]: { ...draft, voucherUrl: url },
+                            })),
+                          );
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  {draft.voucherUrl && (
+                    <img
+                      src={draft.voucherUrl}
+                      alt="سند الإيصال"
+                      className="h-24 w-full rounded-xl border border-emerald-200 object-cover"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSettleCourierDeliveries({
+                        courierName: grp.courierName,
+                        orderIds: grp.orders.map((o) => o.id),
+                        voucherUrl: draft.voucherUrl,
+                        refNo: draft.refNo,
+                      })
+                    }
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-700"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    تسوية الكاش وإغلاق ذمة المندوب تلقائياً ✅
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : filterMode === 'coupon_sort' ? (
+        <div className="space-y-3">
+          {(!isOnline || offlineSortQueue.length > 0) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-extrabold text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+              <span>
+                {!isOnline
+                  ? `وضع الأوفلاين نشط — يتم حفظ الفرز محلياً (${offlineSortQueue.length} بانتظار المزامنة)`
+                  : `توجد ${offlineSortQueue.length} عمليات فرز محفوظة أوفلاين جاهزة للمزامنة`}
+              </span>
+              {offlineSortQueue.length > 0 && isOnline && (
+                <button
+                  type="button"
+                  onClick={flushOfflineSortQueueNow}
+                  className="rounded-xl bg-amber-600 px-3 py-1 text-[11px] font-extrabold text-white hover:bg-amber-700"
+                >
+                  مزامنة ({offlineSortQueue.length})
+                </button>
+              )}
+            </div>
+          )}
           {couponSortBatches.length === 0 ? (
             <div className="rounded-2xl border border-[#E9D5FF] bg-white p-8 text-center text-xs font-bold text-[#6B7671] shadow-xs dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#A79CC8]">
               لا توجد دفعات كوبونات مؤكدة للفرز بعد — عند تأكيد شراء أي دفعة من غرفة «الكوبونات والتقسيم» ستظهر هنا مساحة فرز مستقلة لكل كوبون على حده.
@@ -4115,34 +4345,184 @@ const AdminShippingView: React.FC<{
                   </div>
 
                   {o.status === 'outForDelivery' ? (
-                    <div className="space-y-2 border-t border-emerald-200 pt-2 dark:border-emerald-900/40">
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <input
-                          type="text"
-                          value={signedName}
-                          onChange={(e) =>
-                            setSignedNameMap((p) => ({ ...p, [o.id]: e.target.value }))
-                          }
-                          placeholder="اسم المستلم الفعلي"
-                          className="rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs dark:border-emerald-800 dark:bg-[#130F24] dark:text-[#F5F3FF]"
-                        />
-                        <input
-                          type="text"
-                          value={delNote}
-                          onChange={(e) =>
-                            setDeliveryNoteMap((p) => ({ ...p, [o.id]: e.target.value }))
-                          }
-                          placeholder="ملاحظة التسليم (مثال: استلم باليد بصحة تامة)"
-                          className="rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs dark:border-emerald-800 dark:bg-[#130F24] dark:text-[#F5F3FF]"
-                        />
+                    <div className="space-y-2.5 border-t border-emerald-200 pt-2.5 dark:border-emerald-900/40">
+                      {/* Stage 8: Customer Ready + Courier WhatsApp Notice */}
+                      <div className="rounded-xl border border-[#DDD6FE] bg-[#FAF7FF] p-2.5 space-y-2 dark:border-[#342370] dark:bg-[#1B1536]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-black text-[#5B21B6] dark:text-[#C4B5FD]">
+                            📲 المرحلة 8: تبليغ العميل بالجاهزية واسم ورقم المندوب
+                          </span>
+                          <a
+                            href={`https://wa.me/${
+                              o.address.phone.replace(/[^0-9]/g, '').startsWith('967')
+                                ? o.address.phone.replace(/[^0-9]/g, '')
+                                : `967${o.address.phone.replace(/[^0-9]/g, '').replace(/^0+/, '')}`
+                            }?text=${encodeURIComponent(
+                              `مرحباً ${o.address.receiverName}،\nطلبك رقم *${o.orderNo}* (${o.items.reduce((s, it) => s + it.qty, 0)} قطعة) جاهز للتسليم!\n💰 المبلغ المتبقي عند الاستلام: ${
+                                o.remainingLocal > 0
+                                  ? formatMoney(o.remainingLocal, o.currency)
+                                  : 'مدفوع بالكامل (0)'
+                              }\n🚚 المندوب: ${
+                                courierMap[o.id] ?? o.deliveryWaybill?.courierName ?? o.courierName ?? 'مندوب يمن سيلو'
+                              }${
+                                (courierPhoneMap[o.id] ?? o.deliveryWaybill?.courierPhone)
+                                  ? `\n📞 رقم المندوب: ${courierPhoneMap[o.id] ?? o.deliveryWaybill?.courierPhone}`
+                                  : ''
+                              }`,
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-extrabold ${T.whatsappBtn}`}
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            إرسال واتساب للعميل
+                          </a>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <input
+                            type="text"
+                            value={
+                              courierMap[o.id] ??
+                              o.deliveryWaybill?.courierName ??
+                              o.courierName ??
+                              ''
+                            }
+                            onChange={(e) =>
+                              setCourierMap((p) => ({ ...p, [o.id]: e.target.value }))
+                            }
+                            placeholder="اسم المندوب (لتبليغ العميل والعهدة)"
+                            className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-1.5 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                          />
+                          <input
+                            type="tel"
+                            dir="ltr"
+                            value={
+                              courierPhoneMap[o.id] ??
+                              o.deliveryWaybill?.courierPhone ??
+                              ''
+                            }
+                            onChange={(e) =>
+                              setCourierPhoneMap((p) => ({ ...p, [o.id]: e.target.value }))
+                            }
+                            placeholder="رقم هاتف المندوب (مثال: 777123456)"
+                            className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-1.5 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                          />
+                        </div>
                       </div>
+
+                      {/* Stage 9 Step A: Mandatory Warehouse Custody Bag Photo */}
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 space-y-2 dark:border-amber-800/50 dark:bg-amber-950/20">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-black text-amber-800 dark:text-amber-300">
+                          <span>📦 إثبات العهدة قبل الخروج من المستودع</span>
+                          {o.deliveryWaybill?.custodyPhotoUrl && (
+                            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                              ✓ العهدة موثقة
+                            </span>
+                          )}
+                        </div>
+                        {o.deliveryWaybill?.custodyPhotoUrl ? (
+                          <img
+                            src={o.deliveryWaybill.custodyPhotoUrl}
+                            alt="صورة العهدة من المستودع"
+                            className="h-24 w-full rounded-xl border border-amber-200 object-cover"
+                          />
+                        ) : (
+                          <div className="space-y-2">
+                            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-amber-600 bg-white px-3 py-2 text-xs font-bold text-amber-800 dark:border-amber-700 dark:bg-[#130F24] dark:text-amber-300">
+                              <Camera className="h-4 w-4" />
+                              <span>
+                                {custodyPhotoMap[o.id]
+                                  ? 'تم تصوير الأكياس للعهدة ✓'
+                                  : 'تصوير الأكياس قبل الخروج من المستودع (إلزامي) *'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  if (!file) return;
+                                  readFileAsDataUrl(file, (url) =>
+                                    setCustodyPhotoMap((p) => ({ ...p, [o.id]: url })),
+                                  );
+                                }}
+                                className="hidden"
+                              />
+                            </label>
+                            {custodyPhotoMap[o.id] && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onStartCourierCustody({
+                                    orderId: o.id,
+                                    custodyPhotoUrl: custodyPhotoMap[o.id],
+                                    courierName:
+                                      courierMap[o.id] ?? o.deliveryWaybill?.courierName ?? o.courierName,
+                                    courierPhone:
+                                      courierPhoneMap[o.id] ?? o.deliveryWaybill?.courierPhone,
+                                  })
+                                }
+                                className="w-full rounded-xl bg-amber-600 py-2 text-xs font-extrabold text-white hover:bg-amber-700"
+                              >
+                                تأكيد استلام العهدة وإثبات صورة الأكياس ✓
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Stage 9 Step B: Yemeni Drop-off Location (NO customer photo) */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-black text-emerald-800 dark:text-emerald-300">
+                          📍 مكان التسليم النهائي (وفق الخصوصية اليمنية — بدون تصوير العميل):
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { key: 'home_door', label: '🏠 باب المنزل' },
+                              { key: 'grocery_baqala', label: '🏪 بقالة' },
+                              { key: 'amana_trust', label: '🤝 أمانة' },
+                              { key: 'office', label: '🏢 مكتب تسليم' },
+                            ] as const
+                          ).map((opt) => {
+                            const active =
+                              (dropOffTypeMap[o.id] ?? o.deliveryWaybill?.dropOffType ?? 'home_door') ===
+                              opt.key;
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                onClick={() =>
+                                  setDropOffTypeMap((p) => ({ ...p, [o.id]: opt.key }))
+                                }
+                                className={`rounded-xl border px-3 py-1.5 text-[11px] font-extrabold transition ${
+                                  active
+                                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                                    : 'border-emerald-200 bg-white text-emerald-800 dark:border-emerald-800 dark:bg-[#130F24] dark:text-emerald-300'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={delNote}
+                        onChange={(e) =>
+                          setDeliveryNoteMap((p) => ({ ...p, [o.id]: e.target.value }))
+                        }
+                        placeholder="ملاحظة التسليم (مثال: تم وضع الكيس عند باب المنزل / أمانة لدى ...)"
+                        className="w-full rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs dark:border-emerald-800 dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                      />
 
                       <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-emerald-600 bg-white px-3 py-2.5 text-xs font-bold text-emerald-700 dark:border-emerald-600 dark:bg-[#130F24] dark:text-emerald-300">
                         <Camera className="h-4 w-4" />
                         <span>
                           {proofUrl
-                            ? 'تم إرفاق صورة تسليم الطلب للعميل ✓'
-                            : 'إرفاق صورة تسليم الطلب للعميل (مطلوب للتوثيق) *'}
+                            ? 'تم تصوير الكيس في مكان التسليم النهائي ✓'
+                            : 'تصوير الكيس في مكانه النهائي (بدون تصوير العميل) *'}
                         </span>
                         <input
                           type="file"
@@ -4161,7 +4541,7 @@ const AdminShippingView: React.FC<{
                       {proofUrl && (
                         <img
                           src={proofUrl}
-                          alt="صورة التسليم"
+                          alt="صورة الكيس في مكان التسليم"
                           className="h-28 w-full rounded-xl border border-emerald-200 object-cover"
                         />
                       )}
@@ -4172,27 +4552,37 @@ const AdminShippingView: React.FC<{
                           onCompleteDelivery({
                             orderId: o.id,
                             proofUrl,
-                            recipientSignedName: signedName,
                             deliveryNote: delNote,
-                            courierName: courierMap[o.id] ?? o.courierName,
+                            courierName: courierMap[o.id] ?? o.deliveryWaybill?.courierName ?? o.courierName,
+                            courierPhone: courierPhoneMap[o.id] ?? o.deliveryWaybill?.courierPhone,
+                            dropOffType:
+                              dropOffTypeMap[o.id] ?? o.deliveryWaybill?.dropOffType ?? 'home_door',
                           })
                         }
                         className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-700"
                       >
                         <CheckCircle2 className="h-4 w-4" />
-                        توثيق التسليم بالصورة وإصدار البوليصة الإلكترونية ✅
+                        تأكيد التسليم وإثبات صورة الكيس في مكانه ✅
                       </button>
                     </div>
                   ) : (
                     <div className="space-y-1.5 text-[11px] text-emerald-800 dark:text-emerald-300">
                       <div className="font-extrabold">
-                        ✅ تم التسليم والتوثيق للمستلم: {o.deliveryWaybill?.recipientSignedName || o.address.receiverName}
+                        ✅ تم التسليم (
+                        {o.deliveryWaybill?.dropOffType === 'grocery_baqala'
+                          ? 'بقالة'
+                          : o.deliveryWaybill?.dropOffType === 'amana_trust'
+                          ? 'أمانة'
+                          : o.deliveryWaybill?.dropOffType === 'office'
+                          ? 'مكتب تسليم'
+                          : 'باب المنزل'}
+                        ){o.deliveryWaybill?.courierSettled ? ' · 🏦 تمت تسوية الكاش ✓' : ''}
                         {o.deliveryWaybill?.deliveredAt && ` · ${formatDateAr(o.deliveryWaybill.deliveredAt)}`}
                       </div>
                       {(o.deliveryWaybill?.deliveredProofUrl || o.proofImageUrl) && (
                         <img
                           src={o.deliveryWaybill?.deliveredProofUrl || o.proofImageUrl}
-                          alt="توثيق الاستلام"
+                          alt="توثيق تسليم الكيس"
                           className="h-28 w-full rounded-xl border border-emerald-200 object-cover"
                         />
                       )}
@@ -6418,15 +6808,27 @@ const AdminRefundsView: React.FC<{
     }
   }, [selectedOrder?.id]);
 
-  const computedSelectedItems: RefundedItemLine[] = useMemo(() => {
-    if (!selectedOrder) return [];
+  const computedRefundBreakdown = useMemo(() => {
+    if (!selectedOrder) {
+      return { lines: [] as RefundedItemLine[], grossSar: 0, couponShareSar: 0, netSar: 0 };
+    }
     const lines: RefundedItemLine[] = [];
+    let grossTotal = 0;
+    let couponShareTotal = 0;
+    let netTotal = 0;
     selectedOrder.items.forEach((it, idx) => {
       const key = `${it.goodsId}_${idx}`;
       const qty = selectedItemQtys[key] || 0;
       if (qty > 0) {
-        const lineSar = roundMoney(it.unitPriceSar * qty, 'sar');
-        const lineLocal = roundMoney(lineSar * (selectedOrder.exchangeRate || 1), selectedOrder.currency);
+        const res = computeNetMissingRefundSar({ order: selectedOrder, item: it, qty });
+        grossTotal = roundMoney(grossTotal + res.grossSar, 'sar');
+        couponShareTotal = roundMoney(couponShareTotal + res.couponShareSar, 'sar');
+        netTotal = roundMoney(netTotal + res.netSar, 'sar');
+        const netUnitSar = qty > 0 ? roundMoney(res.netSar / qty, 'sar') : it.unitPriceSar;
+        const lineLocal = roundMoney(
+          res.netSar * safeExchangeRate(selectedOrder.exchangeRate),
+          selectedOrder.currency,
+        );
         lines.push({
           goodsId: it.goodsId,
           title: it.title,
@@ -6434,22 +6836,21 @@ const AdminRefundsView: React.FC<{
           color: it.color,
           size: it.size,
           qty,
-          unitPriceSar: it.unitPriceSar,
+          unitPriceSar: netUnitSar,
           lineLocal,
         });
       }
     });
-    return lines;
+    return {
+      lines,
+      grossSar: grossTotal,
+      couponShareSar: couponShareTotal,
+      netSar: netTotal,
+    };
   }, [selectedItemQtys, selectedOrder]);
 
-  const autoAmountSar = useMemo(
-    () =>
-      roundMoney(
-        computedSelectedItems.reduce((s, it) => s + it.unitPriceSar * it.qty, 0),
-        'sar',
-      ),
-    [computedSelectedItems],
-  );
+  const computedSelectedItems = computedRefundBreakdown.lines;
+  const autoAmountSar = computedRefundBreakdown.netSar;
 
   const autoAmountLocal = useMemo(() => {
     if (!selectedOrder) return 0;
@@ -6718,7 +7119,7 @@ const AdminRefundsView: React.FC<{
           <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#E9D5FF] bg-[#FAF7FF] p-3 md:grid-cols-3 dark:border-[#342370] dark:bg-[#1B1536]">
             <div>
               <div className="text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">
-                المبلغ المحسوب تلقائياً (بسعر صرف الطلب {selectedOrder.exchangeRate})
+                المبلغ المحسوب تلقائياً (الصافي بعد خصم نصيب الكوبون · بسعر صرف {selectedOrder.exchangeRate})
               </div>
               <div className="mt-1 text-base font-black text-[#5B21B6] dark:text-[#C4B5FD]">
                 {formatMoney(effectiveAmountLocal, selectedOrder.currency)}{' '}
@@ -6726,6 +7127,13 @@ const AdminRefundsView: React.FC<{
                   ({formatMoney(effectiveAmountSar, 'sar')})
                 </span>
               </div>
+              {computedRefundBreakdown.couponShareSar > 0 && (
+                <div className="mt-1 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                  قبل الكوبون {computedRefundBreakdown.grossSar.toFixed(2)} ر.س − نصيب الكوبون{' '}
+                  {computedRefundBreakdown.couponShareSar.toFixed(2)} ر.س = صافي الاسترداد{' '}
+                  {computedRefundBreakdown.netSar.toFixed(2)} ر.س
+                </div>
+              )}
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">

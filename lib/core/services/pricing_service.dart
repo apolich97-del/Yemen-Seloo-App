@@ -1,6 +1,7 @@
 import '../models/app_settings.dart';
 import '../models/cart.dart';
 import '../models/currency.dart';
+import '../models/order.dart';
 
 /// نتيجة تقدير السعر — تُعرض في شاشة الملخص، وتوحّد أسعار الصرف (سعودي / دولار / شمال / جنوب).
 class PriceEstimate {
@@ -42,6 +43,20 @@ class PriceEstimate {
 
   bool get shippingIsFree => shippingFeeSar == 0;
   double localOf(num sar) => roundMoney(sar * rate, currency);
+}
+
+
+class MissingItemNetRefund {
+  final double grossSar;
+  final double discountShareSar;
+  final double netRefundSar;
+  final bool exactItemMatch;
+  const MissingItemNetRefund({
+    required this.grossSar,
+    required this.discountShareSar,
+    required this.netRefundSar,
+    this.exactItemMatch = false,
+  });
 }
 
 class PricingService {
@@ -125,6 +140,127 @@ class PricingService {
       out[eligibleLines[i].variantKey] = allocs[i] / 100.0;
     }
     return out;
+  }
+
+
+  /// حساب صافي تعويض القطعة الناقصة بعد خصم نصيبها من الكوبون (Pro-Rata بالهللة)
+  /// حتى لا يُعوض العميل بالسعر الإجمالي قبل الكوبون عن قطعة أخذت خصماً.
+  static MissingItemNetRefund computeNetMissingRefund({
+    Order? order,
+    required double unitPriceSar,
+    required int missingQty,
+    String productCode = '',
+    String description = '',
+    int? itemIndex,
+  }) {
+    final qty = missingQty > 0 ? missingQty : 1;
+    final cleanCode = productCode.trim().toLowerCase();
+    double resolvedUnitSar = unitPriceSar > 0 ? unitPriceSar : 0.0;
+    OrderItem? matchedItem;
+
+    if (order != null && order.items.isNotEmpty) {
+      if (itemIndex != null && itemIndex >= 0 && itemIndex < order.items.length) {
+        matchedItem = order.items[itemIndex];
+      }
+      if (matchedItem == null && cleanCode.isNotEmpty) {
+        for (final it in order.items) {
+          final skuLower = it.sku.trim().toLowerCase();
+          final gidLower = it.goodsId.trim().toLowerCase();
+          final vkLower = it.variantKey.trim().toLowerCase();
+          if ((vkLower.isNotEmpty && vkLower == cleanCode) ||
+              (skuLower.isNotEmpty && skuLower == cleanCode) ||
+              (gidLower.isNotEmpty && gidLower == cleanCode)) {
+            matchedItem = it;
+            break;
+          }
+        }
+      }
+      if (matchedItem == null && description.trim().isNotEmpty) {
+        final dLower = description.trim().toLowerCase();
+        for (final it in order.items) {
+          if (it.title.trim().toLowerCase() == dLower) {
+            matchedItem = it;
+            break;
+          }
+        }
+      }
+      if (resolvedUnitSar <= 0 && matchedItem != null) {
+        resolvedUnitSar = matchedItem.unitPriceSar;
+      }
+    }
+
+    final grossSar = roundMoney(resolvedUnitSar * qty, AppCurrency.sar);
+    if (grossSar <= 0 || order == null || order.discountSar <= 0) {
+      return MissingItemNetRefund(
+        grossSar: grossSar,
+        discountShareSar: 0,
+        netRefundSar: grossSar,
+      );
+    }
+
+    // 1) البحث أولاً في خريطة itemDiscounts المحفوظة بالطلب
+    if (order.itemDiscounts.isNotEmpty && matchedItem != null) {
+      double? lineTotalDiscount;
+      final vk = matchedItem.variantKey.trim();
+      if (vk.isNotEmpty && order.itemDiscounts.containsKey(vk)) {
+        lineTotalDiscount = order.itemDiscounts[vk];
+      } else {
+        final gid = matchedItem.goodsId.trim();
+        for (final entry in order.itemDiscounts.entries) {
+          if (gid.isNotEmpty && entry.key.startsWith('$gid|')) {
+            lineTotalDiscount = entry.value;
+            break;
+          }
+        }
+      }
+      if (lineTotalDiscount != null) {
+        final lineQty = matchedItem.qty > 0 ? matchedItem.qty : 1;
+        final share = roundMoney(
+          (lineTotalDiscount * (qty.clamp(1, lineQty) / lineQty))
+              .clamp(0.0, grossSar),
+          AppCurrency.sar,
+        );
+        final net = roundMoney(
+          (grossSar - share).clamp(0.0, grossSar),
+          AppCurrency.sar,
+        );
+        return MissingItemNetRefund(
+          grossSar: grossSar,
+          discountShareSar: share,
+          netRefundSar: net,
+          exactItemMatch: true,
+        );
+      }
+    }
+
+    // 2) قطعة مستثناة (فلاش/تصفية) لم يدخل عليها خصم أصلاً -> تُرد 100%
+    if (matchedItem != null && matchedItem.isFlashOrExcluded) {
+      return MissingItemNetRefund(
+        grossSar: grossSar,
+        discountShareSar: 0,
+        netRefundSar: grossSar,
+      );
+    }
+
+    // 3) التناسب الاحتياطي على الأساس المؤهل (أو المجموع الفرعي)
+    final baseSar = order.eligibleSubtotalSar > 0
+        ? order.eligibleSubtotalSar
+        : order.subtotalSar;
+    if (baseSar <= 0) {
+      return MissingItemNetRefund(
+        grossSar: grossSar,
+        discountShareSar: 0,
+        netRefundSar: grossSar,
+      );
+    }
+    final ratio = (order.discountSar / baseSar).clamp(0.0, 1.0);
+    final share = roundMoney(grossSar * ratio, AppCurrency.sar);
+    final net = roundMoney((grossSar - share).clamp(0.0, grossSar), AppCurrency.sar);
+    return MissingItemNetRefund(
+      grossSar: grossSar,
+      discountShareSar: share,
+      netRefundSar: net,
+    );
   }
 
   PriceEstimate estimate({

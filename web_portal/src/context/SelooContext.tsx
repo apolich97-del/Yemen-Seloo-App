@@ -531,12 +531,26 @@ interface SelooContextValue {
     voucherImageUrl: string;
     notes?: string;
   }) => ShippingWaybill | null;
+  startCourierCustody: (params: {
+    orderId: string;
+    custodyPhotoUrl: string;
+    courierName?: string;
+    courierPhone?: string;
+  }) => void;
   completeDeliveryWithProof: (params: {
     orderId: string;
     proofUrl: string;
     recipientSignedName?: string;
     deliveryNote?: string;
     courierName?: string;
+    courierPhone?: string;
+    dropOffType?: 'home_door' | 'grocery_baqala' | 'amana_trust' | 'office';
+  }) => void;
+  settleCourierDeliveries: (params: {
+    courierName: string;
+    orderIds: string[];
+    voucherUrl: string;
+    refNo?: string;
   }) => void;
   requestExpedite: (orderId: string) => void;
   toggleOrderEditLock: (orderId: string) => void;
@@ -3218,6 +3232,7 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           unitPriceSar: c.sourcePrice,
           productUrl: c.sourceUrl,
           nonRefundable: c.nonRefundable,
+          variantKey: c.lineId || c.variantId || `${c.goodsId}|${c.color}|${c.size}`,
         })),
         deliveryMinDays: settings.deliveryMinDays,
         deliveryMaxDays: settings.deliveryMaxDays,
@@ -3227,6 +3242,8 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         deliveryFeeSar: draft.estimate.deliveryFeeSar,
         deliveryLocal: draft.estimate.deliveryLocal,
         discountSar: draft.estimate.discountSar,
+        eligibleSubtotalSar: draft.estimate.eligibleSubtotalSar,
+        itemDiscounts: draft.estimate.itemDiscounts,
         totalSar,
         totalLocal,
         couponCode: draft.estimate.couponCode,
@@ -3486,6 +3503,7 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           unitPriceSar: c.sourcePrice,
           productUrl: c.sourceUrl || `https://m.shein.com/ar/pdsearch/${c.goodsId}/`,
           nonRefundable: c.nonRefundable,
+          variantKey: c.lineId || c.variantId || `${c.goodsId}|${c.color}|${c.size}`,
         })),
         deliveryMinDays: settings.deliveryMinDays,
         deliveryMaxDays: settings.deliveryMaxDays,
@@ -3495,6 +3513,8 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         deliveryFeeSar: estimate.deliveryFeeSar,
         deliveryLocal: estimate.deliveryLocal,
         discountSar: estimate.discountSar,
+        eligibleSubtotalSar: estimate.eligibleSubtotalSar,
+        itemDiscounts: estimate.itemDiscounts,
         totalSar: estimate.totalSar,
         totalLocal: estimate.totalLocal,
         couponCode: estimate.couponCode,
@@ -6161,6 +6181,69 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     ],
   );
 
+  const startCourierCustody = useCallback(
+    (params: {
+      orderId: string;
+      custodyPhotoUrl: string;
+      courierName?: string;
+      courierPhone?: string;
+    }) => {
+      const safeCustodyUrl = sanitizeImageUrl(params.custodyPhotoUrl);
+      if (!safeCustodyUrl) {
+        showToast('يجب تصوير الأكياس لإثبات العهدة قبل الخروج للتسليم', 'error');
+        return;
+      }
+      const now = new Date().toISOString();
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (o.id !== params.orderId) return o;
+          const resolvedCourier =
+            params.courierName?.trim() ||
+            o.deliveryWaybill?.courierName ||
+            o.courierName ||
+            `${user.firstName} ${user.lastName}`;
+          const resolvedPhone =
+            params.courierPhone?.trim() || o.deliveryWaybill?.courierPhone || '';
+          const delivery: DeliveryWaybill = {
+            ...(o.deliveryWaybill || {
+              waybillNo: `DLV-${o.orderNo.replace(/[^0-9]/g, '').slice(-6)}`,
+              dispatchedAt: now,
+              courierName: resolvedCourier,
+              receiverName: o.address.receiverName,
+              receiverPhone: o.address.phone,
+              city: o.address.city,
+              addressLine: `${o.address.district} — ${o.address.line}`,
+              codCollectLocal: o.remainingLocal,
+            }),
+            courierName: resolvedCourier,
+            courierPhone: resolvedPhone,
+            custodyStatus: 'in_custody',
+            custodyPhotoUrl: safeCustodyUrl,
+            custodyAt: now,
+          };
+          return {
+            ...o,
+            status: o.status === 'delivered' ? 'delivered' : 'outForDelivery',
+            courierName: resolvedCourier,
+            deliveryWaybill: delivery,
+            updatedAt: now,
+            timeline: [
+              ...o.timeline,
+              {
+                status: o.status === 'delivered' ? 'delivered' : 'outForDelivery',
+                at: now,
+                note: `تم استلام العهدة وتصوير الأكياس من المستودع بواسطة المندوب ${resolvedCourier}`,
+                byName: resolvedCourier,
+              },
+            ],
+          };
+        }),
+      );
+      showToast('تم إثبات استلام العهدة وتصوير الأكياس ✓', 'success');
+    },
+    [showToast, user.firstName, user.lastName],
+  );
+
   const completeDeliveryWithProof = useCallback(
     (params: {
       orderId: string;
@@ -6168,12 +6251,23 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       recipientSignedName?: string;
       deliveryNote?: string;
       courierName?: string;
+      courierPhone?: string;
+      dropOffType?: 'home_door' | 'grocery_baqala' | 'amana_trust' | 'office';
     }) => {
       const safeProofUrl = sanitizeImageUrl(params.proofUrl);
       if (!safeProofUrl) {
-        showToast('أرفق صورة تسليم الطلب للعميل لتوثيق الاستلام', 'error');
+        showToast('أرفق صورة الكيس في مكان التسليم لتوثيق الإيصال (بدون تصوير العميل)', 'error');
         return;
       }
+      const dropOffType = params.dropOffType || 'home_door';
+      const dropOffLabelAr =
+        dropOffType === 'grocery_baqala'
+          ? 'بقالة'
+          : dropOffType === 'amana_trust'
+          ? 'أمانة'
+          : dropOffType === 'office'
+          ? 'مكتب تسليم'
+          : 'باب المنزل';
       const now = new Date().toISOString();
       let completedOrder: { order: Order; delivery: DeliveryWaybill } | null = null;
 
@@ -6185,12 +6279,16 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             o.deliveryWaybill?.courierName ||
             o.courierName ||
             `${user.firstName} ${user.lastName}`;
+          const resolvedPhone =
+            params.courierPhone?.trim() || o.deliveryWaybill?.courierPhone || '';
           const delivery: DeliveryWaybill = {
+            ...o.deliveryWaybill,
             waybillNo:
               o.deliveryWaybill?.waybillNo ||
               `DLV-${o.orderNo.replace(/[^0-9]/g, '').slice(-6)}`,
             dispatchedAt: o.deliveryWaybill?.dispatchedAt || now,
             courierName: resolvedCourier,
+            courierPhone: resolvedPhone,
             receiverName: o.address.receiverName,
             receiverPhone: o.address.phone,
             city: o.address.city,
@@ -6198,8 +6296,14 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             codCollectLocal: o.remainingLocal,
             deliveredAt: now,
             deliveredProofUrl: safeProofUrl,
-            recipientSignedName: params.recipientSignedName?.trim() || o.address.receiverName,
-            deliveryNote: params.deliveryNote?.trim() || 'تم تسليم الطلب للعميل وتوثيقه بالصورة',
+            dropOffType,
+            dropOffPhotoUrl: safeProofUrl,
+            custodyStatus: 'delivered',
+            courierSettled: o.deliveryWaybill?.courierSettled ?? false,
+            recipientSignedName:
+              params.recipientSignedName?.trim() || `${dropOffLabelAr} · ${o.address.receiverName}`,
+            deliveryNote:
+              params.deliveryNote?.trim() || `تم التسليم في (${dropOffLabelAr}) وتصوير الكيس في مكانه`,
             verifiedByName: `${user.firstName} ${user.lastName}`,
           };
 
@@ -6216,7 +6320,7 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               {
                 status: 'delivered',
                 at: now,
-                note: `تم التسليم والتوثيق بالصورة (${delivery.waybillNo}) للمستلم ${delivery.recipientSignedName}`,
+                note: `تم التسليم (${dropOffLabelAr}) وتصوير الكيس في مكانه النهائي (${delivery.waybillNo})`,
                 byName: resolvedCourier,
               },
             ],
@@ -6237,8 +6341,8 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             orderId: ord.id,
             orderNo: ord.orderNo,
             receiptNo: delivery.waybillNo,
-            titleAr: `تم استلام وتوثيق طلبك ${ord.orderNo} ✓`,
-            messageAr: `تم توثيق تسليم الطلب لصالح (${delivery.recipientSignedName}) وإرفاق صورة الاستلام مع البوليصة الإلكترونية.`,
+            titleAr: `تم تسليم طلبك ${ord.orderNo} (${dropOffLabelAr}) ✓`,
+            messageAr: `تم تسليم الشحنة في (${dropOffLabelAr}) وإرفاق صورة الكيس في مكانه كإثبات تسليم.`,
             amountPaidLocal: 0,
             remainingAfterLocal: ord.remainingLocal,
             currency: ord.currency,
@@ -6251,7 +6355,55 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ]);
       }
 
-      showToast('تم توثيق تسليم الطلب بالصورة وإصدار بوليصة الاستلام ✓', 'success');
+      showToast(`تم توثيق التسليم (${dropOffLabelAr}) بالصورة بنجاح ✓`, 'success');
+    },
+    [showToast, user.firstName, user.lastName],
+  );
+
+  const settleCourierDeliveries = useCallback(
+    (params: {
+      courierName: string;
+      orderIds: string[];
+      voucherUrl: string;
+      refNo?: string;
+    }) => {
+      const safeVoucher = sanitizeImageUrl(params.voucherUrl);
+      if (!safeVoucher) {
+        showToast('أرفق صورة سند إيصال الخزينة لإغلاق ذمة المندوب', 'error');
+        return;
+      }
+      if (params.orderIds.length === 0) return;
+      const now = new Date().toISOString();
+      const targetSet = new Set(params.orderIds);
+      const settler = `${user.firstName} ${user.lastName}`.trim() || 'المحاسبة';
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (!targetSet.has(o.id) || !o.deliveryWaybill) return o;
+          return {
+            ...o,
+            updatedAt: now,
+            deliveryWaybill: {
+              ...o.deliveryWaybill,
+              custodyStatus: 'settled',
+              courierSettled: true,
+              settlementVoucherUrl: safeVoucher,
+              settlementRefNo: params.refNo?.trim() || '',
+              settledAt: now,
+              settledByName: settler,
+            },
+            timeline: [
+              ...o.timeline,
+              {
+                status: o.status,
+                at: now,
+                note: `تمت تسوية الكاش وإغلاق عهدة المندوب (${params.courierName})${params.refNo?.trim() ? ` · سند #${params.refNo.trim()}` : ''}`,
+                byName: settler,
+              },
+            ],
+          };
+        }),
+      );
+      showToast(`تمت تسوية وإغلاق ذمة المندوب ${params.courierName} (${params.orderIds.length} طلبات) ✓`, 'success');
     },
     [showToast, user.firstName, user.lastName],
   );
@@ -7281,7 +7433,9 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     toggleCheckoutAlert,
     deleteCheckoutAlert,
     saveShippingWaybill,
+    startCourierCustody,
     completeDeliveryWithProof,
+    settleCourierDeliveries,
     requestExpedite,
     toggleOrderEditLock,
     approveOrderEdits,

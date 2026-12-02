@@ -2145,5 +2145,135 @@ export function splitOrdersIntoCouponBatches(params: {
   }).batches;
 }
 
+export interface NetMissingRefundResult {
+  grossSar: number;
+  couponShareSar: number;
+  netSar: number;
+  usedExactProRata: boolean;
+}
+
+/**
+ * Computes net refund for a missing/out-of-stock order item after subtracting
+ * its pro-rata coupon share so missing items are never refunded at gross price.
+ */
+export function computeNetMissingRefundSar(params: {
+  order: Pick<
+    Order,
+    'items' | 'discountSar' | 'subtotalSar' | 'eligibleSubtotalSar' | 'itemDiscounts'
+  >;
+  item: Order['items'][number];
+  qty: number;
+}): NetMissingRefundResult {
+  const { order, item, qty } = params;
+  const safeQty = Math.max(0, Math.min(item.qty || 1, qty));
+  const grossSar = roundMoney(item.unitPriceSar * safeQty, 'sar');
+  if (grossSar <= 0 || (order.discountSar || 0) <= 0) {
+    return { grossSar, couponShareSar: 0, netSar: grossSar, usedExactProRata: true };
+  }
+
+  const map = order.itemDiscounts || {};
+  const variantKey =
+    item.variantKey ||
+    `${item.goodsId || ''}|${item.color || ''}|${item.size || ''}`;
+  const fullLineDis =
+    (variantKey && map[variantKey]) ??
+    (item.goodsId ? map[item.goodsId] : undefined);
+
+  if (typeof fullLineDis === 'number' && fullLineDis > 0 && item.qty > 0) {
+    const share = Math.min(
+      grossSar,
+      roundMoney(fullLineDis * (safeQty / item.qty), 'sar'),
+    );
+    return {
+      grossSar,
+      couponShareSar: share,
+      netSar: roundMoney(Math.max(0, grossSar - share), 'sar'),
+      usedExactProRata: true,
+    };
+  }
+
+  const lower = (item.title || '').toLowerCase();
+  const isFlashExcluded =
+    Boolean(item.isFlashOrExcluded) ||
+    /عرض\s*سريع|فلاش|تصفية|flash|clearance/i.test(lower);
+  if (isFlashExcluded) {
+    return { grossSar, couponShareSar: 0, netSar: grossSar, usedExactProRata: true };
+  }
+
+  const itemsEligibleFallback = order.items
+    .filter(
+      (x) =>
+        !x.isFlashOrExcluded &&
+        !/عرض\s*سريع|فلاش|تصفية|flash|clearance/i.test((x.title || '').toLowerCase()),
+    )
+    .reduce((s, x) => s + x.unitPriceSar * x.qty, 0);
+  const denom =
+    (order.eligibleSubtotalSar && order.eligibleSubtotalSar > 0
+      ? order.eligibleSubtotalSar
+      : itemsEligibleFallback) ||
+    order.subtotalSar ||
+    0;
+
+  if (denom <= 0) {
+    return { grossSar, couponShareSar: 0, netSar: grossSar, usedExactProRata: false };
+  }
+
+  const share = Math.min(
+    grossSar,
+    roundMoney((grossSar / denom) * order.discountSar, 'sar'),
+  );
+  return {
+    grossSar,
+    couponShareSar: share,
+    netSar: roundMoney(Math.max(0, grossSar - share), 'sar'),
+    usedExactProRata: false,
+  };
+}
+
+export const OFFLINE_SORT_QUEUE_KEY = 'seloo_offline_sort_queue_v1';
+
+export interface OfflineSortQueueAction {
+  id: string;
+  batchId: string;
+  itemKey: string;
+  status: 'pending' | 'sorted' | 'missing';
+  scanMethod: 'camera' | 'manual';
+  staffName: string;
+  queuedAt: string;
+}
+
+export function loadOfflineSortQueue(): OfflineSortQueueAction[] {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_SORT_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as OfflineSortQueueAction[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function enqueueOfflineSortAction(action: OfflineSortQueueAction): OfflineSortQueueAction[] {
+  const prev = loadOfflineSortQueue().filter(
+    (x) => !(x.batchId === action.batchId && x.itemKey === action.itemKey),
+  );
+  const next = [action, ...prev];
+  try {
+    window.localStorage.setItem(OFFLINE_SORT_QUEUE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota
+  }
+  return next;
+}
+
+export function clearOfflineSortQueue(): void {
+  try {
+    window.localStorage.removeItem(OFFLINE_SORT_QUEUE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+
 
 

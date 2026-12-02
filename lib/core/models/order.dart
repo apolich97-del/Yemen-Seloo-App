@@ -231,6 +231,7 @@ class OrderItem {
   /// معرّف شي إن الرقمي — بدونه لا يستطيع السيرفر تسعير السطر.
   final String goodsId;
   final String sku;
+  final String variantKey;
   final String title;
   final String imageUrl;
   final String size;
@@ -252,6 +253,7 @@ class OrderItem {
 
   const OrderItem({
     required this.sku,
+    this.variantKey = '',
     this.goodsId = '',
     required this.title,
     required this.imageUrl,
@@ -296,6 +298,7 @@ class OrderItem {
   }) =>
       OrderItem(
         sku: sku,
+        variantKey: variantKey,
         goodsId: goodsId,
         title: title,
         imageUrl: imageUrl,
@@ -319,6 +322,7 @@ class OrderItem {
   factory OrderItem.fromMap(Map<String, dynamic> m) => OrderItem(
         goodsId: (m['goodsId'] ?? '') as String,
         sku: (m['sku'] ?? '') as String,
+        variantKey: (m['variantKey'] ?? '') as String,
         title: (m['title'] ?? '') as String,
         imageUrl: (m['imageUrl'] ?? '') as String,
         size: (m['size'] ?? '') as String,
@@ -341,6 +345,7 @@ class OrderItem {
   Map<String, dynamic> toMap() => {
         'goodsId': goodsId,
         'sku': sku,
+        if (variantKey.isNotEmpty) 'variantKey': variantKey,
         'title': title,
         'imageUrl': imageUrl,
         'size': size,
@@ -445,6 +450,8 @@ class Order {
   final double exchangeRate;
   final List<OrderItem> items;
   final double subtotalSar;
+  final double eligibleSubtotalSar;
+  final Map<String, double> itemDiscounts;
   final double shippingFeeSar;
   final double deliveryFeeSar;
 
@@ -568,6 +575,8 @@ class Order {
     required this.exchangeRate,
     required this.items,
     required this.subtotalSar,
+    this.eligibleSubtotalSar = 0,
+    this.itemDiscounts = const <String, double>{},
     required this.shippingFeeSar,
     required this.deliveryFeeSar,
     this.commissionSar = 0,
@@ -753,6 +762,10 @@ class Order {
       deliveryMinDays: (m['deliveryMinDays'] as num?)?.toInt() ?? 15,
       deliveryMaxDays: (m['deliveryMaxDays'] as num?)?.toInt() ?? 20,
       subtotalSar: (m['subtotalSar'] as num?)?.toDouble() ?? 0,
+      eligibleSubtotalSar: (m['eligibleSubtotalSar'] as num?)?.toDouble() ?? 0,
+      itemDiscounts: ((m['itemDiscounts'] as Map?) ?? const <String, dynamic>{}).map(
+        (k, v) => MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0),
+      ),
       shippingFeeSar: (m['shippingFeeSar'] as num?)?.toDouble() ?? 0,
       serviceFeeSar: (m['serviceFeeSar'] as num?)?.toDouble() ?? 0,
       deliveryFeeSar: (m['deliveryFeeSar'] as num?)?.toDouble() ?? 0,

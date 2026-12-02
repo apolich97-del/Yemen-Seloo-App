@@ -146,6 +146,8 @@ export interface OrderItem {
   unitPriceSar: number;
   productUrl: string;
   nonRefundable?: boolean;
+  isFlashOrExcluded?: boolean;
+  variantKey?: string;
   isReplacement?: boolean;
   replacedGoodsId?: string;
 }
@@ -270,6 +272,16 @@ export interface DeliveryWaybill {
   deliveryPin?: string;
   deliveryNote?: string;
   verifiedByName?: string;
+  custodyStatus?: 'in_custody' | 'delivered' | 'settled';
+  custodyPhotoUrl?: string;
+  custodyAt?: string;
+  dropOffType?: 'home_door' | 'grocery_baqala' | 'amana_trust' | 'office';
+  dropOffPhotoUrl?: string;
+  courierSettled?: boolean;
+  settlementVoucherUrl?: string;
+  settlementRefNo?: string;
+  settledAt?: string;
+  settledByName?: string;
 }
 
 export type RefundReason = 'out_of_stock' | 'shipping_unavailable' | 'damaged' | 'other';
@@ -366,6 +378,8 @@ export interface Order {
   deliveryFeeSar: number;
   deliveryLocal: number;
   discountSar: number;
+  eligibleSubtotalSar?: number;
+  itemDiscounts?: Record<string, number>;
   totalSar: number;
   totalLocal: number;
   couponCode: string;
@@ -769,6 +783,8 @@ export interface PurchasingBatchItem {
   eligibilityReasonAr?: string;
   sortStatus?: CouponItemSortStatus;
   sortedAt?: string;
+  sortedByName?: string;
+  scanMethod?: 'camera' | 'manual';
 }
 
 export interface ConfirmedPurchasingBatch {

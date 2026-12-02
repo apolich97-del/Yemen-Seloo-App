@@ -7,7 +7,10 @@ import 'package:get/get.dart';
 import '../models/manager_ops.dart';
 import '../models/order.dart';
 import '../../features/shein/data/shein_share_api.dart';
+import 'connectivity_service.dart';
 import 'notification_service.dart';
+import 'offline_sorting_cache.dart';
+import 'pricing_service.dart';
 import 'wallet_service.dart';
 
 
@@ -1331,8 +1334,23 @@ class SmartDivisionPlanner {
 class ManagerOpsService extends GetxService {
   final _db = FirebaseFirestore.instance;
   final _auth = FirebaseAuth.instance;
-
+  final RxInt offlineSortQueueCount = 0.obs;
+  bool _flushingOfflineQueue = false;
   String get _email => _auth.currentUser?.email ?? 'المدير';
+  String get _uid => _auth.currentUser?.uid ?? '';
+
+  @override
+  void onInit() {
+    super.onInit();
+    offlineSortQueueCount.value = OfflineSortingCache.loadSortQueue().length;
+    if (Get.isRegistered<ConnectivityService>()) {
+      ever<bool>(Get.find<ConnectivityService>().isOnline, (online) {
+        if (online && offlineSortQueueCount.value > 0) {
+          flushOfflineSortQueue();
+        }
+      });
+    }
+  }
 
   CollectionReference<Map<String, dynamic>> get _cardsCol =>
       _db.collection('manager_cards');
@@ -1383,6 +1401,7 @@ class ManagerOpsService extends GetxService {
             .map((d) => SheinShipment.fromDoc(d.id, d.data()))
             .toList();
         list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        OfflineSortingCache.saveShipmentsSnapshot(list);
         return list;
       });
 
@@ -1995,6 +2014,7 @@ class ManagerOpsService extends GetxService {
             .map((d) => SortingRecord.fromDoc(d.id, d.data()))
             .toList();
         list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        OfflineSortingCache.saveRecordsSnapshot(list);
         return list;
       });
 
@@ -2003,22 +2023,75 @@ class ManagerOpsService extends GetxService {
     required String sorterName,
     String? saudiReceivedDate,
   }) async {
+    final cleanSorter = sorterName.trim();
     await _shipmentsCol.doc(shipment.id).update({
-      'assignedSorterName': sorterName.trim(),
+      'assignedSorterName': cleanSorter,
       'sortingStage': 'assigned',
       if (saudiReceivedDate != null && saudiReceivedDate.trim().isNotEmpty)
         'saudiReceivedDate': saudiReceivedDate.trim(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
+    try {
+      await _staffAlertsCol.add({
+        'target': 'sorter',
+        'orderId': shipment.linkedItems.isNotEmpty ? shipment.linkedItems.first.orderId : '',
+        'orderNo': shipment.yemenOrderRefs.isNotEmpty ? shipment.yemenOrderRefs.join('، ') : shipment.sheinOrderNo,
+        'title': 'إسناد شحنة للفرز — $cleanSorter',
+        'body': 'الشحنة ${shipment.sheinOrderNo.isNotEmpty ? shipment.sheinOrderNo : shipment.trackingNo} (${shipment.sectionPieces} قطع) أُسندت إلى $cleanSorter بواسطة $_email',
+        'createdAt': FieldValue.serverTimestamp(),
+        'read': false,
+      });
+    } catch (_) {}
   }
 
   Future<String> saveSortingRecord(SortingRecord rec) async {
     final doc = rec.id.isEmpty ? _sortingCol.doc() : _sortingCol.doc(rec.id);
-    final map = rec.toMap();
+    final enriched = SortingRecord(
+      id: doc.id,
+      shipmentId: rec.shipmentId,
+      sheinOrderNo: rec.sheinOrderNo,
+      trackingNo: rec.trackingNo,
+      trackingLast4: rec.trackingLast4,
+      accountCode: rec.accountCode,
+      couponCode: rec.couponCode,
+      orderId: rec.orderId,
+      orderNo: rec.orderNo,
+      customerName: rec.customerName,
+      customerPhone: rec.customerPhone,
+      userId: rec.userId,
+      divisionLabel: rec.divisionLabel,
+      itemIndex: rec.itemIndex,
+      qty: rec.qty,
+      unitPriceSar: rec.unitPriceSar,
+      productCode: rec.productCode,
+      skuLast4: rec.skuLast4,
+      size: rec.size,
+      ageLabel: rec.ageLabel,
+      color: rec.color,
+      description: rec.description,
+      itemNotes: rec.itemNotes,
+      imageUrl: rec.imageUrl,
+      sorterName: rec.sorterName,
+      sorterUid: rec.sorterUid.isNotEmpty ? rec.sorterUid : _uid,
+      scanMethod: rec.scanMethod,
+      scannedBarcode: rec.scannedBarcode,
+      auditLogId: rec.auditLogId.isNotEmpty
+          ? rec.auditLogId
+          : 'sort_${DateTime.now().millisecondsSinceEpoch}_${rec.itemIndex}',
+      offlineQueued: false,
+      sortedAt: rec.sortedAt ?? DateTime.now(),
+      status: rec.status,
+      missingPhotoUrl: rec.missingPhotoUrl,
+      missingReason: rec.missingReason,
+      missingRefundedSar: rec.missingRefundedSar,
+      customerNotified: rec.customerNotified,
+      createdAt: rec.createdAt,
+      updatedAt: DateTime.now(),
+    );
+    final map = enriched.toMap();
     if (rec.id.isEmpty) map['createdAt'] = FieldValue.serverTimestamp();
     map['updatedAt'] = FieldValue.serverTimestamp();
     await doc.set(map, SetOptions(merge: true));
-
     if (rec.shipmentId.isNotEmpty) {
       await _shipmentsCol.doc(rec.shipmentId).update({
         'sortingStage': rec.status == 'consolidated' || rec.status == 'ready_notify'
@@ -2027,7 +2100,113 @@ class ManagerOpsService extends GetxService {
         'updatedAt': FieldValue.serverTimestamp(),
       });
     }
+    try {
+      await _db.collection('audit_logs').add({
+        'action': rec.status == 'missing_reported' ? 'missing_item_report' : 'sorter_confirm',
+        'auditLogId': enriched.auditLogId,
+        'orderId': enriched.orderId,
+        'orderNo': enriched.orderNo,
+        'sorterName': enriched.sorterName,
+        'sorterUid': enriched.sorterUid,
+        'productCode': enriched.productCode,
+        'scannedBarcode': enriched.scannedBarcode,
+        'scanMethod': enriched.scanMethod,
+        'qty': enriched.qty,
+        'sortedAt': (enriched.sortedAt ?? DateTime.now()).toIso8601String(),
+        'byEmail': _email,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
     return doc.id;
+  }
+
+  /// حفظ سجل الفرز مع الدعم الكامل للعمل أوفلاين (Offline-First)
+  /// إذا انقطع الإنترنت يُخزَّن محلياً ويُزامَن تلقائياً فور عودة الاتصال.
+  Future<({String id, bool queuedOffline})> saveSortingRecordOfflineAware(
+    SortingRecord rec,
+  ) async {
+    final withAudit = SortingRecord(
+      id: rec.id,
+      shipmentId: rec.shipmentId,
+      sheinOrderNo: rec.sheinOrderNo,
+      trackingNo: rec.trackingNo,
+      trackingLast4: rec.trackingLast4,
+      accountCode: rec.accountCode,
+      couponCode: rec.couponCode,
+      orderId: rec.orderId,
+      orderNo: rec.orderNo,
+      customerName: rec.customerName,
+      customerPhone: rec.customerPhone,
+      userId: rec.userId,
+      divisionLabel: rec.divisionLabel,
+      itemIndex: rec.itemIndex,
+      qty: rec.qty,
+      unitPriceSar: rec.unitPriceSar,
+      productCode: rec.productCode,
+      skuLast4: rec.skuLast4,
+      size: rec.size,
+      ageLabel: rec.ageLabel,
+      color: rec.color,
+      description: rec.description,
+      itemNotes: rec.itemNotes,
+      imageUrl: rec.imageUrl,
+      sorterName: rec.sorterName,
+      sorterUid: rec.sorterUid.isNotEmpty ? rec.sorterUid : _uid,
+      scanMethod: rec.scanMethod,
+      scannedBarcode: rec.scannedBarcode,
+      auditLogId: rec.auditLogId.isNotEmpty
+          ? rec.auditLogId
+          : 'sort_${DateTime.now().millisecondsSinceEpoch}_${rec.itemIndex}',
+      offlineQueued: false,
+      sortedAt: rec.sortedAt ?? DateTime.now(),
+      status: rec.status,
+      missingPhotoUrl: rec.missingPhotoUrl,
+      missingReason: rec.missingReason,
+      missingRefundedSar: rec.missingRefundedSar,
+      customerNotified: rec.customerNotified,
+      createdAt: rec.createdAt,
+      updatedAt: DateTime.now(),
+    );
+
+    final online = ConnectivityService.online;
+    if (online) {
+      try {
+        final id = await saveSortingRecord(withAudit)
+            .timeout(const Duration(seconds: 7));
+        return (id: id, queuedOffline: false);
+      } catch (_) {}
+    }
+
+    final q = OfflineSortingCache.enqueueSortAction(withAudit);
+    offlineSortQueueCount.value = q.length;
+    return (id: 'offline_${withAudit.auditLogId}', queuedOffline: true);
+  }
+
+  Future<int> flushOfflineSortQueue() async {
+    if (_flushingOfflineQueue) return 0;
+    final queue = OfflineSortingCache.loadSortQueue();
+    if (queue.isEmpty) {
+      offlineSortQueueCount.value = 0;
+      return 0;
+    }
+    _flushingOfflineQueue = true;
+    int synced = 0;
+    final remaining = <SortingRecord>[];
+    try {
+      for (final item in queue) {
+        try {
+          await saveSortingRecord(item).timeout(const Duration(seconds: 8));
+          synced++;
+        } catch (_) {
+          remaining.add(item);
+        }
+      }
+      OfflineSortingCache.saveSortQueue(remaining);
+      offlineSortQueueCount.value = remaining.length;
+    } finally {
+      _flushingOfflineQueue = false;
+    }
+    return synced;
   }
 
   Future<void> deleteSortingRecord(String id) async {
@@ -2089,34 +2268,51 @@ class ManagerOpsService extends GetxService {
     } catch (_) {}
   }
 
-  /// خصم قيمة القطعة الناقصة لصالح العميل (المحاسب / المدير) وإضافتها لمحفظته.
-  Future<void> deductMissingItemForCustomer(SortingRecord rec) async {
-    final amountSar = rec.unitPriceSar * (rec.qty > 0 ? rec.qty : 1);
-    if (amountSar <= 0) return;
-
+  /// خصم صافي قيمة القطعة الناقصة (بعد حصة الكوبون Pro-Rata) لصالح العميل.
+  Future<double> deductMissingItemForCustomer(SortingRecord rec) async {
+    Order? order;
     String targetUid = rec.userId.trim();
     double rate = 140.0;
+    DocumentReference<Map<String, dynamic>>? orderRef;
+
     if (rec.orderId.trim().isNotEmpty) {
-      final orderRef = _db.collection('orders').doc(rec.orderId.trim());
+      orderRef = _db.collection('orders').doc(rec.orderId.trim());
       final snap = await orderRef.get();
       if (snap.exists) {
-        final o = Order.fromDoc(snap.id, snap.data()!);
-        if (targetUid.isEmpty) targetUid = o.userId;
-        if (o.exchangeRate > 0) rate = o.exchangeRate;
-        final amountLocal = amountSar * rate;
-        final newRem = (o.remainingLocal - amountLocal).clamp(0.0, 999999999.0);
-        await orderRef.update({
-          'refundedTotalSar': o.refundedTotalSar + amountSar,
-          'remainingLocal': newRem,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-        await orderRef.collection('events').add({
-          'status': o.status.key,
-          'at': Timestamp.now(),
-          'byName': _email,
-          'note': 'خصم قيمة قطعة ناقصة: ${rec.description} (${amountSar.toStringAsFixed(2)} ر.س) وإضافتها لرصيد العميل',
-        });
+        order = Order.fromDoc(snap.id, snap.data()!);
+        if (targetUid.isEmpty) targetUid = order.userId;
+        if (order.exchangeRate > 0) rate = order.exchangeRate;
       }
+    }
+
+    final calc = PricingService.computeNetMissingRefund(
+      order: order,
+      unitPriceSar: rec.unitPriceSar,
+      missingQty: rec.qty,
+      productCode: rec.productCode,
+      description: rec.description,
+      itemIndex: rec.itemIndex,
+    );
+    final amountSar = calc.netRefundSar;
+    if (amountSar <= 0) return 0;
+
+    if (orderRef != null && order != null) {
+      final amountLocal = amountSar * rate;
+      final newRem = (order.remainingLocal - amountLocal).clamp(0.0, 999999999.0);
+      await orderRef.update({
+        'refundedTotalSar': order.refundedTotalSar + amountSar,
+        'remainingLocal': newRem,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      final discountNote = calc.discountShareSar > 0
+          ? ' (قبل الكوبون ${calc.grossSar.toStringAsFixed(2)} - حصة الكوبون ${calc.discountShareSar.toStringAsFixed(2)} = صافي ${amountSar.toStringAsFixed(2)} ر.س)'
+          : ' (${amountSar.toStringAsFixed(2)} ر.س)';
+      await orderRef.collection('events').add({
+        'status': order.status.key,
+        'at': Timestamp.now(),
+        'byName': _email,
+        'note': 'خصم قيمة قطعة ناقصة: ${rec.description}$discountNote وإضافتها لرصيد العميل',
+      });
     }
 
     if (targetUid.isNotEmpty && Get.isRegistered<WalletService>()) {
@@ -2127,21 +2323,20 @@ class ManagerOpsService extends GetxService {
         note: 'تعويض قطعة ناقصة — طلب ${rec.orderNo}: ${rec.description}',
       );
     }
-
     if (targetUid.isNotEmpty && Get.isRegistered<NotificationService>()) {
       await Get.find<NotificationService>().pushUserNotification(
         targetUid: targetUid,
-        title: 'خصم قيمة قطعة ناقصة — ${rec.orderNo}',
-        body: 'تمت إضافة ${amountSar.toStringAsFixed(2)} ر.س لمحفظتك عن القطعة الناقصة (${rec.description}).',
+        title: 'تعويض قطعة ناقصة — ${rec.orderNo}',
+        body: 'تمت إضافة ${amountSar.toStringAsFixed(2)} ر.س (صافي بعد خصم الكوبون) لمحفظتك عن (${rec.description}).',
         type: 'refund',
         orderId: rec.orderId,
       );
     }
-
     await _sortingCol.doc(rec.id).update({
       'missingRefundedSar': amountSar,
       'updatedAt': FieldValue.serverTimestamp(),
     });
+    return amountSar;
   }
 
   /// تبليغ العميل من خدمة العملاء بأن طلبه جاهز للتسليم.
@@ -2192,21 +2387,58 @@ class ManagerOpsService extends GetxService {
         return list;
       });
 
-  Future<void> saveDeliveryCollection(DeliveryCollectionRecord rec) async {
+  /// تسجيل استلام العهدة من المستودع (صورة الأكياس قبل خروج المندوب).
+  Future<String> saveCourierCustody(DeliveryCollectionRecord rec) async {
     final doc = rec.id.isEmpty ? _deliveryCol.doc() : _deliveryCol.doc(rec.id);
     final map = rec.toMap();
+    map['custodyStatus'] = 'in_custody';
+    map['custodyAt'] = Timestamp.fromDate(rec.custodyAt ?? DateTime.now());
     map['deliveredAt'] = Timestamp.fromDate(rec.deliveredAt);
-    map['createdAt'] = FieldValue.serverTimestamp();
+    if (rec.id.isEmpty) map['createdAt'] = FieldValue.serverTimestamp();
+    map['updatedAt'] = FieldValue.serverTimestamp();
     await doc.set(map, SetOptions(merge: true));
-
     if (rec.orderId.trim().isNotEmpty) {
       try {
         final orderRef = _db.collection('orders').doc(rec.orderId.trim());
         await orderRef.update({
+          'status': OrderStatus.outForDelivery.key,
+          'shippingStage': ShippingMilestone.outForDelivery.key,
+          'courierName': rec.courierName,
+          if (rec.custodyPhotoUrl.isNotEmpty) 'proofImageUrl': rec.custodyPhotoUrl,
+          'shippingStageUpdatedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        await orderRef.collection('events').add({
+          'status': OrderStatus.outForDelivery.key,
+          'at': Timestamp.now(),
+          'byName': rec.courierName.isNotEmpty ? rec.courierName : _email,
+          'note': '📦 استلم المندوب (${rec.courierName}) العهدة وخرج للتسليم',
+        });
+      } catch (_) {}
+    }
+    return doc.id;
+  }
+
+  /// توثيق التسليم الميداني باليمن (باب المنزل / بقالة / أمانة) + صورة الكيس في مكانه النهائي (بدون تصوير العميل).
+  Future<void> saveDeliveryCollection(DeliveryCollectionRecord rec) async {
+    final doc = rec.id.isEmpty ? _deliveryCol.doc() : _deliveryCol.doc(rec.id);
+    final map = rec.toMap();
+    map['custodyStatus'] = rec.courierSettled ? 'settled' : 'delivered';
+    map['deliveredAt'] = Timestamp.fromDate(rec.deliveredAt);
+    if (rec.id.isEmpty) map['createdAt'] = FieldValue.serverTimestamp();
+    map['updatedAt'] = FieldValue.serverTimestamp();
+    await doc.set(map, SetOptions(merge: true));
+    if (rec.orderId.trim().isNotEmpty) {
+      try {
+        final orderRef = _db.collection('orders').doc(rec.orderId.trim());
+        final finalProof = rec.dropOffPhotoUrl.isNotEmpty
+            ? rec.dropOffPhotoUrl
+            : rec.receiptImageUrl;
+        await orderRef.update({
           'status': OrderStatus.delivered.key,
           'shippingStage': ShippingMilestone.delivered.key,
           'courierName': rec.courierName,
-          if (rec.receiptImageUrl.isNotEmpty) 'proofImageUrl': rec.receiptImageUrl,
+          if (finalProof.isNotEmpty) 'proofImageUrl': finalProof,
           if (rec.signatureUrl.isNotEmpty) 'customerSignatureUrl': rec.signatureUrl,
           if (rec.signatureUrl.isNotEmpty) 'deliverySigned': true,
           'shippingStageUpdatedAt': FieldValue.serverTimestamp(),
@@ -2217,7 +2449,7 @@ class ManagerOpsService extends GetxService {
           'at': Timestamp.now(),
           'byName': rec.courierName.isNotEmpty ? rec.courierName : _email,
           'note':
-              '✅ تم التوصيل والتحصيل (${rec.method == "cash" ? "نقدي" : "حوالة"}: ${rec.collectedAmount.toStringAsFixed(0)})',
+              '✅ تم التسليم (${rec.dropOffTypeAr}) والتحصيل (${rec.method == "cash" ? "نقدي" : "حوالة"}: ${rec.collectedAmount.toStringAsFixed(0)})',
         });
       } catch (_) {}
     }
@@ -2228,6 +2460,50 @@ class ManagerOpsService extends GetxService {
       'accountingApproved': approved,
       'updatedAt': FieldValue.serverTimestamp(),
     });
+  }
+
+  /// إغلاق ذمة المندوب وتوريد التحصيل للخزينة مع صورة سند الإيصال (PR #10).
+  Future<void> settleCourierCollectionsBatch({
+    required List<DeliveryCollectionRecord> records,
+    required String voucherUrl,
+    required String voucherRefNo,
+    required String settledByName,
+  }) async {
+    if (records.isEmpty) return;
+    final batch = _db.batch();
+    final now = DateTime.now();
+    for (final rec in records) {
+      batch.update(_deliveryCol.doc(rec.id), {
+        'accountingApproved': true,
+        'courierSettled': true,
+        'custodyStatus': 'settled',
+        'settlementVoucherUrl': voucherUrl,
+        'settlementRefNo': voucherRefNo.trim(),
+        'settledAt': now.toIso8601String(),
+        'settledByName': settledByName.trim(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    try {
+      final totalCash = records
+          .where((r) => r.method == 'cash')
+          .fold<double>(0, (s, r) => s + r.collectedAmount);
+      final totalTransfer = records
+          .where((r) => r.method != 'cash')
+          .fold<double>(0, (s, r) => s + r.collectedAmount);
+      await _db.collection('audit_logs').add({
+        'action': 'courier_treasury_settlement',
+        'courierName': records.first.courierName,
+        'count': records.length,
+        'totalCash': totalCash,
+        'totalTransfer': totalTransfer,
+        'voucherRefNo': voucherRefNo.trim(),
+        'settledBy': settledByName.trim(),
+        'byEmail': _email,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
   }
 
   // ════════════════ المرحلة 3: تعليق الشحنات، ملاحظات التوصيل، التنبيهات ════════════════

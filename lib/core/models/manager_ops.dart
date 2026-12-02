@@ -211,6 +211,17 @@ class CardTransaction {
         'occurredAt': occurredAt,
         'createdBy': createdBy,
       };
+
+  Map<String, dynamic> toCacheJson() => {
+        'id': id,
+        ...toMap(),
+        'createdAt': createdAt.toIso8601String(),
+        'updatedAt': updatedAt.toIso8601String(),
+      };
+
+  factory SheinShipment.fromCacheJson(Map<String, dynamic> m) =>
+      SheinShipment.fromDoc((m['id'] ?? '').toString(), m);
+
 }
 
 /// رموز تقسيم الطلب المعتمدة لدى الإدارة.
@@ -957,7 +968,14 @@ class SortingRecord {
   final String color;
   final String description;
   final String itemNotes;
+  final String imageUrl;
   final String sorterName;
+  final String sorterUid;
+  final String scanMethod; // camera_barcode | manual
+  final String scannedBarcode;
+  final String auditLogId;
+  final bool offlineQueued;
+  final DateTime? sortedAt;
   final String status; // assigned | sorted | consolidated | ready_notify | missing_reported
   final String missingPhotoUrl;
   final String missingReason;
@@ -990,7 +1008,14 @@ class SortingRecord {
     this.color = '',
     this.description = '',
     this.itemNotes = '',
+    this.imageUrl = '',
     this.sorterName = '',
+    this.sorterUid = '',
+    this.scanMethod = 'manual',
+    this.scannedBarcode = '',
+    this.auditLogId = '',
+    this.offlineQueued = false,
+    this.sortedAt,
     this.status = 'sorted',
     this.missingPhotoUrl = '',
     this.missingReason = '',
@@ -1036,7 +1061,14 @@ class SortingRecord {
         color: (m['color'] ?? '').toString(),
         description: (m['description'] ?? '').toString(),
         itemNotes: (m['itemNotes'] ?? '').toString(),
+        imageUrl: (m['imageUrl'] ?? '').toString(),
         sorterName: (m['sorterName'] ?? '').toString(),
+        sorterUid: (m['sorterUid'] ?? '').toString(),
+        scanMethod: (m['scanMethod'] ?? 'manual').toString(),
+        scannedBarcode: (m['scannedBarcode'] ?? '').toString(),
+        auditLogId: (m['auditLogId'] ?? '').toString(),
+        offlineQueued: (m['offlineQueued'] as bool?) ?? false,
+        sortedAt: _parseTs(m['sortedAt']),
         status: (m['status'] ?? 'sorted').toString(),
         missingPhotoUrl: (m['missingPhotoUrl'] ?? '').toString(),
         missingReason: (m['missingReason'] ?? '').toString(),
@@ -1069,13 +1101,30 @@ class SortingRecord {
         'color': color,
         'description': description,
         'itemNotes': itemNotes,
+        'imageUrl': imageUrl,
         'sorterName': sorterName,
+        'sorterUid': sorterUid,
+        'scanMethod': scanMethod,
+        'scannedBarcode': scannedBarcode,
+        'auditLogId': auditLogId,
+        if (sortedAt != null) 'sortedAt': sortedAt!.toIso8601String(),
         'status': status,
         'missingPhotoUrl': missingPhotoUrl,
         'missingReason': missingReason,
         'missingRefundedSar': missingRefundedSar,
         'customerNotified': customerNotified,
       };
+
+  Map<String, dynamic> toCacheJson() => {
+        'id': id,
+        ...toMap(),
+        'offlineQueued': offlineQueued,
+        'createdAt': createdAt.toIso8601String(),
+        'updatedAt': updatedAt.toIso8601String(),
+      };
+
+  factory SortingRecord.fromCacheJson(Map<String, dynamic> m) =>
+      SortingRecord.fromDoc((m['id'] ?? '').toString(), m);
 }
 
 /// كشف تسليم وتحصيل المندوب (المرحلة 9 — تم التوصيل).
@@ -1086,6 +1135,12 @@ class DeliveryCollectionRecord {
   final String customerName;
   final String customerPhone;
   final String courierName;
+  final String courierPhone;
+  final String custodyStatus; // in_custody | delivered | settled
+  final String custodyPhotoUrl;
+  final DateTime? custodyAt;
+  final String dropOffType; // home_door | grocery_baqala | amana_trust | office
+  final String dropOffPhotoUrl;
   final String method; // cash | transfer
   final double collectedAmount;
   final String currencyKey;
@@ -1093,9 +1148,13 @@ class DeliveryCollectionRecord {
   final String receiptImageUrl;
   final String signatureUrl;
   final bool accountingApproved;
+  final bool courierSettled;
+  final String settlementVoucherUrl;
+  final String settlementRefNo;
+  final DateTime? settledAt;
+  final String settledByName;
   final String note;
   final DateTime deliveredAt;
-
   const DeliveryCollectionRecord({
     required this.id,
     this.orderId = '',
@@ -1103,6 +1162,12 @@ class DeliveryCollectionRecord {
     this.customerName = '',
     this.customerPhone = '',
     this.courierName = '',
+    this.courierPhone = '',
+    this.custodyStatus = 'delivered',
+    this.custodyPhotoUrl = '',
+    this.custodyAt,
+    this.dropOffType = 'home_door',
+    this.dropOffPhotoUrl = '',
     this.method = 'cash',
     this.collectedAmount = 0,
     this.currencyKey = 'north',
@@ -1110,9 +1175,27 @@ class DeliveryCollectionRecord {
     this.receiptImageUrl = '',
     this.signatureUrl = '',
     this.accountingApproved = false,
+    this.courierSettled = false,
+    this.settlementVoucherUrl = '',
+    this.settlementRefNo = '',
+    this.settledAt,
+    this.settledByName = '',
     this.note = '',
     required this.deliveredAt,
   });
+
+  String get dropOffTypeAr => switch (dropOffType) {
+        'grocery_baqala' => 'بقالة',
+        'amana_trust' => 'أمانة / مستودع ثقة',
+        'office' => 'مكتب تسليم',
+        _ => 'باب المنزل',
+      };
+
+  String get custodyStatusAr => switch (custodyStatus) {
+        'in_custody' => 'عهدة مع المندوب',
+        'settled' => 'تمت التسوية للخزينة ✓',
+        _ => 'تم التسليم بالميدان',
+      };
 
   factory DeliveryCollectionRecord.fromDoc(
           String id, Map<String, dynamic> m) =>
@@ -1123,6 +1206,12 @@ class DeliveryCollectionRecord {
         customerName: (m['customerName'] ?? '').toString(),
         customerPhone: (m['customerPhone'] ?? '').toString(),
         courierName: (m['courierName'] ?? '').toString(),
+        courierPhone: (m['courierPhone'] ?? '').toString(),
+        custodyStatus: (m['custodyStatus'] ?? 'delivered').toString(),
+        custodyPhotoUrl: (m['custodyPhotoUrl'] ?? '').toString(),
+        custodyAt: _parseTs(m['custodyAt']),
+        dropOffType: (m['dropOffType'] ?? 'home_door').toString(),
+        dropOffPhotoUrl: (m['dropOffPhotoUrl'] ?? '').toString(),
         method: (m['method'] ?? 'cash').toString(),
         collectedAmount: (m['collectedAmount'] as num?)?.toDouble() ?? 0,
         currencyKey: (m['currencyKey'] ?? 'north').toString(),
@@ -1130,16 +1219,26 @@ class DeliveryCollectionRecord {
         receiptImageUrl: (m['receiptImageUrl'] ?? '').toString(),
         signatureUrl: (m['signatureUrl'] ?? '').toString(),
         accountingApproved: (m['accountingApproved'] as bool?) ?? false,
+        courierSettled: (m['courierSettled'] as bool?) ?? false,
+        settlementVoucherUrl: (m['settlementVoucherUrl'] ?? '').toString(),
+        settlementRefNo: (m['settlementRefNo'] ?? '').toString(),
+        settledAt: _parseTs(m['settledAt']),
+        settledByName: (m['settledByName'] ?? '').toString(),
         note: (m['note'] ?? '').toString(),
         deliveredAt: _parseTs(m['deliveredAt']) ?? DateTime.now(),
       );
-
   Map<String, dynamic> toMap() => {
         'orderId': orderId,
         'orderNo': orderNo,
         'customerName': customerName,
         'customerPhone': customerPhone,
         'courierName': courierName,
+        'courierPhone': courierPhone,
+        'custodyStatus': custodyStatus,
+        'custodyPhotoUrl': custodyPhotoUrl,
+        if (custodyAt != null) 'custodyAt': custodyAt!.toIso8601String(),
+        'dropOffType': dropOffType,
+        'dropOffPhotoUrl': dropOffPhotoUrl,
         'method': method,
         'collectedAmount': collectedAmount,
         'currencyKey': currencyKey,
@@ -1147,10 +1246,14 @@ class DeliveryCollectionRecord {
         'receiptImageUrl': receiptImageUrl,
         'signatureUrl': signatureUrl,
         'accountingApproved': accountingApproved,
+        'courierSettled': courierSettled,
+        'settlementVoucherUrl': settlementVoucherUrl,
+        'settlementRefNo': settlementRefNo,
+        if (settledAt != null) 'settledAt': settledAt!.toIso8601String(),
+        'settledByName': settledByName,
         'note': note,
       };
 }
-
 
 /// ملاحظات التوصيل وتأكيدات مندوبة المناديب وعاجل اليمن (المرحلة 3).
 class DeliveryNoteRecord {
@@ -1296,6 +1399,7 @@ class StaffAlertRecord {
 DateTime? _parseTs(dynamic v) {
   if (v == null) return null;
   if (v is DateTime) return v;
+  if (v is String) return DateTime.tryParse(v);
   try {
     return (v as dynamic).toDate() as DateTime;
   } catch (_) {

@@ -10,7 +10,10 @@ import '../../core/models/currency.dart';
 import '../../core/models/manager_ops.dart';
 import '../../core/models/order.dart';
 import '../../core/services/auth_service.dart';
+import '../../core/services/connectivity_service.dart';
 import '../../core/services/manager_ops_service.dart';
+import '../../core/services/offline_sorting_cache.dart';
+import '../../core/services/pricing_service.dart';
 import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_barcode_scanner.dart';
@@ -148,23 +151,20 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
       child: StreamBuilder<List<SheinShipment>>(
         stream: _ops.watchShipments(),
         builder: (context, shipSnap) {
-          if (shipSnap.hasError) {
-            return Center(
-              child: Text('تعذر تحميل الشحنات: ${shipSnap.error}',
-                  style: TextStyle(color: T.danger, fontSize: 12)),
-            );
-          }
-          final shipments = shipSnap.data ?? const <SheinShipment>[];
+          final shipments = (shipSnap.data != null && shipSnap.data!.isNotEmpty)
+              ? shipSnap.data!
+              : OfflineSortingCache.loadShipmentsSnapshot();
           return StreamBuilder<List<SortingRecord>>(
             stream: _ops.watchSortingRecords(),
             builder: (context, sortSnap) {
-              if (sortSnap.hasError) {
-                return Center(
-                  child: Text('تعذر تحميل سجلات الفرز: ${sortSnap.error}',
-                      style: TextStyle(color: T.danger, fontSize: 12)),
-                );
-              }
-              final records = sortSnap.data ?? const <SortingRecord>[];
+              final liveRecords = (sortSnap.data != null && sortSnap.data!.isNotEmpty)
+                  ? sortSnap.data!
+                  : OfflineSortingCache.loadRecordsSnapshot();
+              final queuedOffline = OfflineSortingCache.loadSortQueue();
+              final records = <SortingRecord>[
+                ...queuedOffline,
+                ...liveRecords,
+              ];
               return StreamBuilder<List<Order>>(
                 stream: allOrdersStream(limit: 200),
                 builder: (context, ordSnap) {
@@ -315,6 +315,192 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
   }
 
   String _last4(String raw) => ManagerOpsParser.extractSkuLast4(raw);
+
+  Future<void> _scanShipmentForDispatch() async {
+    final raw = await SelooBarcodeScannerSheet.scanSingle(
+      context,
+      title: '📷 مسح باركود الشحنة للإسناد السريع',
+      subtitle: 'امسح باركود التتبع أو GSH أو آخر 4 أرقام لفتح قائمة العملاء والأقسام بالداخل',
+    );
+    if (raw == null || raw.trim().isEmpty || !mounted) return;
+    final norm = ManagerOpsParser.normalizeDigits(raw.trim()).toLowerCase();
+    _shipSearchCtrl.text = norm;
+    setState(() => _shipQuery = norm);
+
+    final matchedShip = widget.shipments.cast<SheinShipment?>().firstWhere(
+      (s) =>
+          s != null &&
+          (s.trackingNo.toLowerCase() == norm ||
+              _last4(s.trackingNo).toLowerCase() == norm ||
+              s.sheinOrderNo.toLowerCase() == norm ||
+              s.trackingNo.toLowerCase().contains(norm)),
+      orElse: () => null,
+    );
+    if (matchedShip != null && mounted) {
+      await _openShipmentDispatchSheet(matchedShip);
+      return;
+    }
+    final matches = ProductScanResolver.resolve(norm, widget.shipments);
+    if (matches.isNotEmpty && mounted) {
+      await _openShipmentDispatchSheet(matches.first.shipment);
+      return;
+    }
+    Get.snackbar('لم يتم العثور على شحنة مطابقة', 'الكود: $norm');
+  }
+
+  Future<void> _openShipmentDispatchSheet(SheinShipment s) async {
+    final ctrl = TextEditingController(text: s.assignedSorterName);
+    const presets = ['Apolich', 'ريان', 'مفرز 3', 'مكتب تعز'];
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: T.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (bctx) => StatefulBuilder(
+        builder: (bctx, setSt) => Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 14,
+            bottom: MediaQuery.of(bctx).viewInsets.bottom + 18,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.qr_code_2, color: AppColors.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'الشحنة ${s.sheinOrderNo.isEmpty ? s.customerLabel : s.sheinOrderNo} (تتبع: ${_last4(s.trackingNo)})',
+                        style: const TextStyle(
+                            fontSize: 14, fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '${s.divisionType.emoji} ${s.divisionType.labelAr} · ${s.sectionPieces} قطع'
+                  '${s.couponCode.isNotEmpty ? " · كوبون: ${s.couponCode}" : ""}',
+                  style: TextStyle(fontSize: 11.5, color: T.muted),
+                ),
+                const SizedBox(height: 10),
+                if (s.linkedItems.isNotEmpty) ...[
+                  const Text('👥 العملاء والأقسام داخل الشحنة:',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900)),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: T.card,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: T.border),
+                    ),
+                    child: Column(
+                      children: s.linkedItems
+                          .map((it) => Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 3),
+                                child: Row(
+                                  children: [
+                                    ItemThumb(
+                                      url: it.imageUrl,
+                                      goodsId: it.goodsId,
+                                      size: 36,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '${it.customerName} (${it.orderNo})',
+                                            style: const TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w800),
+                                          ),
+                                          Text(
+                                            '${it.title} ×${it.qty}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                                fontSize: 10.5, color: T.muted),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ))
+                          .toList(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                const Text('⚡ إسناد بنقرة واحدة لمفرز:',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: presets
+                      .map((name) => ActionChip(
+                            avatar: const Icon(Icons.person_add_alt_1, size: 14),
+                            label: Text(name,
+                                style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700)),
+                            onPressed: () => setSt(() => ctrl.text = name),
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: ctrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اسم المفرز المعيَّن',
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        icon: const Icon(Icons.assignment_turned_in_outlined,
+                            size: 17),
+                        label: const Text('إسناد الشحنة للمفرز ✓'),
+                        onPressed: () async {
+                          final sorter = ctrl.text.trim();
+                          if (sorter.isEmpty) {
+                            Get.snackbar('تنبيه', 'اختر أو أدخل اسم المفرز أولاً');
+                            return;
+                          }
+                          await widget.ops.assignShipmentToSorter(
+                            shipment: s,
+                            sorterName: sorter,
+                          );
+                          if (bctx.mounted) Navigator.of(bctx).pop();
+                          Get.snackbar('تم الإسناد ✓',
+                              'أُسندت الشحنة إلى $sorter وأُرسل التنبيه');
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   String _saudiDispatchText(SheinShipment s) {
     final t4 = _last4(s.trackingNo);
@@ -578,6 +764,25 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
           ),
         ),
         const SizedBox(height: 8),
+        Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          child: SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 11),
+              ),
+              icon: const Icon(Icons.qr_code_scanner, size: 19),
+              label: const Text(
+                '📷 مسح باركود الشحنة للإسناد السريع (المرسل)',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900),
+              ),
+              onPressed: _scanShipmentForDispatch,
+            ),
+          ),
+        ),
         Row(
           children: [
             Expanded(
@@ -900,6 +1105,7 @@ class _SearchCandidate {
   final String size;
   final String color;
   final String description;
+  final String imageUrl;
 
   const _SearchCandidate({
     this.shipmentId = '',
@@ -921,6 +1127,7 @@ class _SearchCandidate {
     this.size = '',
     this.color = '',
     this.description = '',
+    this.imageUrl = '',
   });
 }
 
@@ -1021,6 +1228,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
           size: ordItem?.size ?? '',
           color: ordItem?.color ?? '',
           description: link.title,
+          imageUrl: link.imageUrl.isNotEmpty ? link.imageUrl : (ordItem?.imageUrl ?? ''),
         );
         final key = '${cand.orderId}:${cand.itemIndex}:$sku';
         if (_matchesQuery(cand, q) && seen.add(key)) {
@@ -1088,6 +1296,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
             size: it.size,
             color: it.color,
             description: it.title,
+            imageUrl: it.imageUrl,
           );
           final key = '${cand.orderId}:${cand.itemIndex}:${cand.productCode}';
           if (_matchesQuery(cand, q) && seen.add(key)) {
@@ -1260,6 +1469,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
     );
     if (ok != true || !mounted) return;
 
+    final now = DateTime.now();
     final SortingRecord rec = SortingRecord(
       id: '',
       shipmentId: m.shipment.id,
@@ -1271,21 +1481,31 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
       orderId: m.item.orderId,
       orderNo: m.item.orderNo,
       customerName: m.item.customerName,
-      divisionLabel: m.shipment.divisionType.key,
+      divisionLabel: m.shipment.divisionType.labelAr,
       itemIndex: m.item.itemIndex,
       qty: remaining,
       unitPriceSar: m.item.unitPriceSar,
       productCode: m.item.sku,
       skuLast4: _last4(m.item.sku),
       description: m.item.title,
+      imageUrl: m.item.imageUrl,
       sorterName: widget.staffName,
+      scanMethod: 'camera_barcode',
+      scannedBarcode: m.item.goodsId.isNotEmpty ? m.item.goodsId : m.item.sku,
+      sortedAt: now,
       status: 'sorted',
-      createdAt: DateTime.now(),
-      updatedAt: DateTime.now(),
+      createdAt: now,
+      updatedAt: now,
     );
-    await widget.ops.saveSortingRecord(rec);
+    final res = await widget.ops.saveSortingRecordOfflineAware(rec);
     if (!mounted) return;
-    widget.onCopy(_sortingCardText(rec), 'تم فرز «${m.item.title}» ✓');
+    setState(() {});
+    widget.onCopy(
+      _sortingCardText(rec),
+      res.queuedOffline
+          ? 'تم تأكيد الفرز أوفلاين «${m.item.title}» (سيُزامن تلقائياً) ✓'
+          : 'تم تأكيد فرز «${m.item.title}» وتسجيله بسجل المفرز ✓',
+    );
   }
 
   Future<void> _quickSortCandidate(_SearchCandidate cand) async {
@@ -1313,7 +1533,11 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
       color: cand.color,
       description: cand.description,
       itemNotes: '',
+      imageUrl: cand.imageUrl,
       sorterName: cand.sorterName.isNotEmpty ? cand.sorterName : widget.staffName,
+      scanMethod: 'camera_barcode',
+      scannedBarcode: cand.productCode,
+      sortedAt: DateTime.now(),
       status: 'sorted',
       missingPhotoUrl: '',
       missingReason: '',
@@ -1322,10 +1546,13 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
       createdAt: DateTime.now(),
       updatedAt: DateTime.now(),
     );
-    await widget.ops.saveSortingRecord(rec);
+    final res = await widget.ops.saveSortingRecordOfflineAware(rec);
+    if (mounted) setState(() {});
     widget.onCopy(
       _sortingCardText(rec),
-      'تم الفرز الفوري ونسخ كرت ${cand.customerName} ✓',
+      res.queuedOffline
+          ? 'تم تأكيد الفرز أوفلاين لـ ${cand.customerName} ⏳'
+          : 'تم تأكيد الفرز الفوري ونسخ كرت ${cand.customerName} ✓',
     );
   }
 
@@ -1726,7 +1953,11 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
         color: colorCtrl.text.trim(),
         description: descCtrl.text.trim(),
         itemNotes: noteCtrl.text.trim(),
+        imageUrl: existing?.imageUrl ?? cand?.imageUrl ?? '',
         sorterName: sorterCtrl.text.trim(),
+        scanMethod: existing?.scanMethod ?? 'manual',
+        scannedBarcode: existing?.scannedBarcode ?? code,
+        sortedAt: existing?.sortedAt ?? DateTime.now(),
         status: existing?.status ?? 'sorted',
         missingPhotoUrl: existing?.missingPhotoUrl ?? '',
         missingReason: existing?.missingReason ?? '',
@@ -1735,12 +1966,23 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
         createdAt: existing?.createdAt ?? DateTime.now(),
         updatedAt: DateTime.now(),
       );
-      await widget.ops.saveSortingRecord(rec);
+      final res = await widget.ops.saveSortingRecordOfflineAware(rec);
+      if (mounted) setState(() {});
       if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
       if (alsoCopyCard) {
-        widget.onCopy(_sortingCardText(rec), 'تم حفظ الفرز ونسخ كرت الفرز للمُجمّع');
+        widget.onCopy(
+          _sortingCardText(rec),
+          res.queuedOffline
+              ? 'تم تأكيد الفرز أوفلاين (بانتظار الإنترنت للمزامنة) ⏳'
+              : 'تم تأكيد الفرز ونسخ كرت الفرز للمُجمّع ✓',
+        );
       } else {
-        Get.snackbar('تم الحفظ ✓', 'أُضيف البند إلى كشف الفرز');
+        Get.snackbar(
+          res.queuedOffline ? 'تم الحفظ أوفلاين ⏳' : 'تم تأكيد الفرز ✓',
+          res.queuedOffline
+              ? 'تم حفظ القطعة محلياً وستُرفع تلقائياً عند عودة الشبكة'
+              : 'سُجّل في كشف وسجل تدقيق المفرز',
+        );
       }
     }
 
@@ -1895,7 +2137,7 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                   Expanded(
                     child: OutlinedButton.icon(
                       icon: const Icon(Icons.save_outlined, size: 17),
-                      label: const Text('حفظ بالكشف'),
+                      label: const Text('تأكيد الفرز ✓'),
                       onPressed: () => save(false, sctx),
                     ),
                   ),
@@ -1972,9 +2214,73 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
       return true;
     }).toList();
 
+    final isOnline = ConnectivityService.online;
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
+        // ── شريط العمل بدون إنترنت (Offline-First Sorter & Queue Sync)
+        Obx(() {
+          final qCount = widget.ops.offlineSortQueueCount.value;
+          final netOk = Get.isRegistered<ConnectivityService>()
+              ? Get.find<ConnectivityService>().isOnline.value
+              : isOnline;
+          if (netOk && qCount == 0) return const SizedBox.shrink();
+          return Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            decoration: BoxDecoration(
+              color: (!netOk ? T.warning : AppColors.primary).withOpacity(.12),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: (!netOk ? T.warning : AppColors.primary).withOpacity(.45),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  netOk ? Icons.cloud_upload_outlined : Icons.wifi_off_rounded,
+                  size: 18,
+                  color: netOk ? AppColors.primary : T.warning,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        netOk
+                            ? 'يوجد $qCount عمليات فرز بانتظار المزامنة'
+                            : 'وضع العمل بدون إنترنت (Offline-First)',
+                        style: const TextStyle(
+                            fontSize: 11.5, fontWeight: FontWeight.w900),
+                      ),
+                      Text(
+                        netOk
+                            ? 'اضغط مزامنة الآن لرفع سجل المفرز للخادم'
+                            : 'امسح وفرز القطع بشكل طبيعي — ستحفظ محلياً وتُرفع فور عودة الشبكة${qCount > 0 ? " ($qCount محفوظة)" : ""}',
+                        style: TextStyle(fontSize: 10.5, color: T.muted),
+                      ),
+                    ],
+                  ),
+                ),
+                if (qCount > 0 && netOk)
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    ),
+                    icon: const Icon(Icons.sync, size: 15),
+                    label: Text('مزامنة ($qCount)',
+                        style: const TextStyle(fontSize: 11)),
+                    onPressed: () async {
+                      final n = await widget.ops.flushOfflineSortQueue();
+                      if (mounted) setState(() {});
+                      Get.snackbar('تمت المزامنة ✓', 'تم رفع $n سجل فرز بنجاح');
+                    },
+                  ),
+              ],
+            ),
+          );
+        }),
         // ── صواني فرز الكوبونات المستقلة (فرز قطع كل كوبون على حده)
         if (couponTrays.length > 1) ...[
           Container(
@@ -2203,31 +2509,44 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                 ),
                 child: Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 9, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: AppColors.primary.withOpacity(.12),
-                        borderRadius: BorderRadius.circular(9),
-                      ),
-                      child: Text(
-                        s4.isEmpty ? 'بدون SKU' : s4,
-                        style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w900,
-                            color: AppColors.primary),
-                      ),
+                    ItemThumb(
+                      url: c.imageUrl,
+                      goodsId: c.productCode,
+                      size: 46,
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            '${c.customerName} · ${c.orderNo} · ${c.divisionLabel}',
-                            style: const TextStyle(
-                                fontSize: 12, fontWeight: FontWeight.w800),
-                            overflow: TextOverflow.ellipsis,
+                          Row(
+                            children: [
+                              if (s4.isNotEmpty)
+                                Container(
+                                  margin: const EdgeInsets.only(left: 6),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.primary.withOpacity(.12),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    s4,
+                                    style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w900,
+                                        color: AppColors.primary),
+                                  ),
+                                ),
+                              Expanded(
+                                child: Text(
+                                  '${c.customerName} · ${c.orderNo} · ${c.divisionLabel}',
+                                  style: const TextStyle(
+                                      fontSize: 12, fontWeight: FontWeight.w800),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
                           ),
                           Text(
                             '${c.description} · ×${c.qty} ${c.size.isNotEmpty ? "· ${c.size}" : ""} ${c.color.isNotEmpty ? "· ${c.color}" : ""}',
@@ -2246,8 +2565,17 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                         ],
                       ),
                     ),
-                    const Icon(Icons.playlist_add_check,
-                        color: AppColors.primary),
+                    const SizedBox(width: 6),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.success,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: () => _quickSortCandidate(c),
+                      child: const Text('تأكيد الفرز',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                    ),
                   ],
                 ),
               ),
@@ -2357,6 +2685,46 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
                     ].join(' · '),
                     style: TextStyle(fontSize: 11, color: T.muted),
                   ),
+                  if (r.imageUrl.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        ItemThumb(url: r.imageUrl, goodsId: r.productCode, size: 42),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (r.sortedAt != null)
+                                Text(
+                                  '🕒 ${r.sortedAt!.hour.toString().padLeft(2, "0")}:${r.sortedAt!.minute.toString().padLeft(2, "0")} · ${r.scanMethod == "camera_barcode" ? "📷 مسح باركود" : "✍️ فرز يدوي"} · ${r.sorterName}',
+                                  style: TextStyle(fontSize: 10.5, color: T.muted),
+                                ),
+                              if (r.offlineQueued)
+                                Container(
+                                  margin: const EdgeInsets.only(top: 3),
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: T.warning.withOpacity(.14),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    '⏳ محفوظ أوفلاين — بانتظار المزامنة',
+                                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: T.warning),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else if (r.sortedAt != null || r.offlineQueued) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      '${r.sortedAt != null ? "🕒 ${r.sortedAt!.hour.toString().padLeft(2, "0")}:${r.sortedAt!.minute.toString().padLeft(2, "0")} · " : ""}${r.scanMethod == "camera_barcode" ? "📷 باركود" : "✍️ يدوي"} · ${r.sorterName}${r.offlineQueued ? " · ⏳ أوفلاين" : ""}',
+                      style: TextStyle(fontSize: 10.5, color: r.offlineQueued ? T.warning : T.muted),
+                    ),
+                  ],
                   if (r.itemNotes.isNotEmpty)
                     Text('ملاحظة: ${r.itemNotes}',
                         style: const TextStyle(
@@ -2419,8 +2787,9 @@ class _Stage7SorterViewState extends State<_Stage7SorterView> {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 3. المرحلة 7ج: المُجمّع + بلاغ القطعة الناقصة + خصم المحاسب للعميل
+// 3. المرحلة 7ج: المُجمّع + بلاغ القطعة الناقصة + خصم الصافي (Pro-Rata)
 // ═══════════════════════════════════════════════════════════════════════════
+
 class _Stage7ConsolidatorView extends StatefulWidget {
   final ManagerOpsService ops;
   final List<SortingRecord> records;
@@ -2455,111 +2824,218 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
     required String customerPhone,
     required String userId,
   }) async {
-    final descCtrl = TextEditingController();
-    final priceCtrl = TextEditingController();
+    Order? matchedOrder;
+    for (final o in widget.orders) {
+      if ((orderId.isNotEmpty && o.id == orderId) ||
+          (orderNo.isNotEmpty && o.orderNo == orderNo)) {
+        matchedOrder = o;
+        break;
+      }
+    }
+
+    int? selectedIdx = matchedOrder != null && matchedOrder.items.isNotEmpty ? 0 : null;
+    final firstItem = selectedIdx != null ? matchedOrder!.items[selectedIdx] : null;
+    final descCtrl = TextEditingController(text: firstItem?.title ?? '');
+    final priceCtrl = TextEditingController(
+      text: firstItem != null ? firstItem.unitPriceSar.toStringAsFixed(2) : '',
+    );
+    final codeCtrl = TextEditingController(
+      text: firstItem != null
+          ? (firstItem.sku.isNotEmpty ? firstItem.sku : firstItem.goodsId)
+          : '',
+    );
     final qtyCtrl = TextEditingController(text: '1');
-    final reasonCtrl = TextEditingController(text: 'نقص من المورد / غير موجود بالشحنة');
+    final reasonCtrl =
+        TextEditingController(text: 'نقص من المورد / غير موجود بالشحنة');
     String photoUrl = '';
 
     await showDialog<void>(
       context: context,
       builder: (dctx) => StatefulBuilder(
-        builder: (dctx, setSt) => AlertDialog(
-          title: const Text('إبلاغ عن قطعة ناقصة 🔍🧩',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('العميل: $customerName · طلب: $orderNo',
-                    style: TextStyle(fontSize: 11.5, color: T.muted)),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: descCtrl,
-                  decoration: const InputDecoration(labelText: 'وصف / كود القطعة الناقصة'),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: priceCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true),
-                        decoration:
-                            const InputDecoration(labelText: 'قيمة القطعة (ر.س)'),
+        builder: (dctx, setSt) {
+          final qty = int.tryParse(qtyCtrl.text.trim()) ?? 1;
+          final unitP = double.tryParse(priceCtrl.text.trim()) ?? 0;
+          final netCalc = PricingService.computeNetMissingRefund(
+            order: matchedOrder,
+            unitPriceSar: unitP,
+            missingQty: qty,
+            productCode: codeCtrl.text.trim(),
+            description: descCtrl.text.trim(),
+            itemIndex: selectedIdx,
+          );
+          return AlertDialog(
+            title: const Text('إبلاغ عن قطعة ناقصة 🔍🧩',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('العميل: $customerName · طلب: $orderNo',
+                      style: TextStyle(fontSize: 11.5, color: T.muted)),
+                  const SizedBox(height: 8),
+                  if (matchedOrder != null && matchedOrder.items.isNotEmpty) ...[
+                    DropdownButtonFormField<int>(
+                      value: selectedIdx,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'اختر القطعة الناقصة من الطلب',
+                        isDense: true,
                       ),
+                      items: List.generate(
+                        matchedOrder.items.length,
+                        (i) {
+                          final it = matchedOrder!.items[i];
+                          return DropdownMenuItem<int>(
+                            value: i,
+                            child: Text(
+                              '${it.title} (×${it.qty} · ${it.unitPriceSar.toStringAsFixed(1)} ر.س)',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          );
+                        },
+                      ),
+                      onChanged: (idx) {
+                        if (idx == null) return;
+                        final it = matchedOrder!.items[idx];
+                        setSt(() {
+                          selectedIdx = idx;
+                          descCtrl.text = it.title;
+                          priceCtrl.text = it.unitPriceSar.toStringAsFixed(2);
+                          codeCtrl.text =
+                              it.sku.isNotEmpty ? it.sku : it.goodsId;
+                        });
+                      },
                     ),
-                    const SizedBox(width: 8),
-                    SizedBox(
-                      width: 80,
-                      child: TextField(
-                        controller: qtyCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'الكمية'),
+                    const SizedBox(height: 8),
+                  ],
+                  TextField(
+                    controller: descCtrl,
+                    onChanged: (_) => setSt(() {}),
+                    decoration: const InputDecoration(
+                        labelText: 'وصف / كود القطعة الناقصة'),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: priceCtrl,
+                          onChanged: (_) => setSt(() {}),
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          decoration: const InputDecoration(
+                              labelText: 'سعر القطعة الأساسي (ر.س)'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 80,
+                        child: TextField(
+                          controller: qtyCtrl,
+                          onChanged: (_) => setSt(() {}),
+                          keyboardType: TextInputType.number,
+                          decoration:
+                              const InputDecoration(labelText: 'الكمية'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (netCalc.netRefundSar > 0) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withOpacity(.08),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                            color: AppColors.primary.withOpacity(.25)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'صافي التعويض بعد الكوبون: ${netCalc.netRefundSar.toStringAsFixed(2)} ر.س',
+                            style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w900,
+                                color: AppColors.primary),
+                          ),
+                          if (netCalc.discountShareSar > 0)
+                            Text(
+                              'السعر قبل الكوبون ${netCalc.grossSar.toStringAsFixed(2)} − نصيب الكوبون ${netCalc.discountShareSar.toStringAsFixed(2)} ر.س',
+                              style: TextStyle(fontSize: 10, color: T.muted),
+                            ),
+                        ],
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: reasonCtrl,
-                  decoration: const InputDecoration(labelText: 'سبب / ملاحظة النقص'),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  icon: Icon(
-                    photoUrl.isEmpty
-                        ? Icons.add_photo_alternate_outlined
-                        : Icons.check_circle_outline,
-                    size: 18,
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: reasonCtrl,
+                    decoration:
+                        const InputDecoration(labelText: 'سبب / ملاحظة النقص'),
                   ),
-                  label: Text(photoUrl.isEmpty
-                      ? 'إرفاق صورة القطعة الناقصة'
-                      : 'تم إرفاق الصورة ✓'),
-                  onPressed: () async {
-                    final img = await widget.pickImage();
-                    if (img.isNotEmpty) setSt(() => photoUrl = img);
-                  },
-                ),
-              ],
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    icon: Icon(
+                      photoUrl.isEmpty
+                          ? Icons.add_photo_alternate_outlined
+                          : Icons.check_circle_outline,
+                      size: 18,
+                    ),
+                    label: Text(photoUrl.isEmpty
+                        ? 'إرفاق صورة القطعة الناقصة'
+                        : 'تم إرفاق الصورة ✓'),
+                    onPressed: () async {
+                      final img = await widget.pickImage();
+                      if (img.isNotEmpty) setSt(() => photoUrl = img);
+                    },
+                  ),
+                ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dctx).pop(),
-              child: const Text('إلغاء'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
-              onPressed: () async {
-                Navigator.of(dctx).pop();
-                await widget.ops.reportMissingSortingItem(SortingRecord(
-                  id: '',
-                  orderId: orderId,
-                  orderNo: orderNo,
-                  customerName: customerName,
-                  customerPhone: customerPhone,
-                  userId: userId,
-                  qty: int.tryParse(qtyCtrl.text.trim()) ?? 1,
-                  unitPriceSar: double.tryParse(priceCtrl.text.trim()) ?? 0,
-                  description: descCtrl.text.trim().isEmpty
-                      ? 'قطعة ناقصة'
-                      : descCtrl.text.trim(),
-                  missingPhotoUrl: photoUrl,
-                  missingReason: reasonCtrl.text.trim(),
-                  status: 'missing_reported',
-                  createdAt: DateTime.now(),
-                  updatedAt: DateTime.now(),
-                ));
-                Get.snackbar('تم الإبلاغ 🧩',
-                    'تم إرسال تنبيه النقص لخدمة العملاء والمحاسب');
-              },
-              child: const Text('إرسال البلاغ'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dctx).pop(),
+                child: const Text('إلغاء'),
+              ),
+              ElevatedButton(
+                style:
+                    ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
+                onPressed: () async {
+                  Navigator.of(dctx).pop();
+                  await widget.ops.reportMissingSortingItem(SortingRecord(
+                    id: '',
+                    orderId: orderId,
+                    orderNo: orderNo,
+                    customerName: customerName,
+                    customerPhone: customerPhone,
+                    userId: userId,
+                    itemIndex: selectedIdx ?? 0,
+                    productCode: codeCtrl.text.trim(),
+                    skuLast4:
+                        ManagerOpsParser.extractSkuLast4(codeCtrl.text.trim()),
+                    qty: int.tryParse(qtyCtrl.text.trim()) ?? 1,
+                    unitPriceSar: double.tryParse(priceCtrl.text.trim()) ?? 0,
+                    description: descCtrl.text.trim().isEmpty
+                        ? 'قطعة ناقصة'
+                        : descCtrl.text.trim(),
+                    missingPhotoUrl: photoUrl,
+                    missingReason: reasonCtrl.text.trim(),
+                    status: 'missing_reported',
+                    createdAt: DateTime.now(),
+                    updatedAt: DateTime.now(),
+                  ));
+                  Get.snackbar('تم الإبلاغ 🧩',
+                      'تم إرسال تنبيه النقص لخدمة العملاء والمحاسب بالصافي');
+                },
+                child: const Text('إرسال البلاغ'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -2570,7 +3046,6 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
     final toConsolidate = widget.records
         .where((r) => r.status == 'sorted' || r.status == 'assigned')
         .toList();
-
     final grouped = <String, List<SortingRecord>>{};
     for (final r in toConsolidate) {
       final key = r.orderId.isNotEmpty
@@ -2578,7 +3053,6 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
           : (r.orderNo.isNotEmpty ? r.orderNo : r.customerName);
       grouped.putIfAbsent(key, () => []).add(r);
     }
-
     final missingList = widget.records
         .where((r) => r.status == 'missing_reported')
         .toList();
@@ -2603,11 +3077,13 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
           final expectedPieces = ord == null
               ? sortedPieces
               : ord.items.fold<int>(0, (s, it) => s + it.qty);
-          final divisions = recs
+          final divList = recs
               .map((r) => r.divisionLabel)
               .where((d) => d.isNotEmpty)
               .toSet()
-              .join(' + ');
+              .toList();
+          final divisions = divList.join(' + ');
+          final isComplete = sortedPieces >= expectedPieces;
 
           return Container(
             margin: const EdgeInsets.only(bottom: 10),
@@ -2616,9 +3092,9 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
               color: T.card,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: sortedPieces >= expectedPieces
-                    ? AppColors.success.withOpacity(.5)
-                    : const Color(0xFFB26A00).withOpacity(.5),
+                color: isComplete
+                    ? AppColors.success.withOpacity(.55)
+                    : T.warning.withOpacity(.5),
               ),
             ),
             child: Column(
@@ -2637,34 +3113,54 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: (sortedPieces >= expectedPieces
-                                ? AppColors.success
-                                : const Color(0xFFB26A00))
+                        color: (isComplete ? AppColors.success : T.warning)
                             .withOpacity(.13),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        'المجمّع: $sortedPieces / $expectedPieces قطعة',
+                        isComplete
+                            ? 'مكتمل ✓ $sortedPieces / $expectedPieces قطعة'
+                            : 'المجمّع: $sortedPieces / $expectedPieces قطعة',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w800,
-                          color: sortedPieces >= expectedPieces
-                              ? AppColors.success
-                              : const Color(0xFFB26A00),
+                          color: isComplete ? AppColors.success : T.warning,
                         ),
                       ),
                     ),
                   ],
                 ),
-                if (divisions.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text('الأقسام: $divisions',
-                      style: TextStyle(fontSize: 11.5, color: T.muted)),
+                if (divList.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: divList
+                        .map((d) => _chip('✓ $d مفروز'))
+                        .toList(),
+                  ),
                 ],
                 const SizedBox(height: 6),
-                ...recs.map((r) => Text(
-                      '• [${r.skuLast4.isEmpty ? "—" : r.skuLast4}] ${r.description} ×${r.qty} (${r.sorterName})',
-                      style: TextStyle(fontSize: 11, color: T.text),
+                ...recs.map((r) => Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Row(
+                        children: [
+                          if (r.imageUrl.isNotEmpty) ...[
+                            ItemThumb(
+                                url: r.imageUrl,
+                                goodsId: r.productCode,
+                                size: 30),
+                            const SizedBox(width: 6),
+                          ],
+                          Expanded(
+                            child: Text(
+                              '• [${r.skuLast4.isEmpty ? "—" : r.skuLast4}] ${r.description} ×${r.qty} (${r.sorterName})',
+                              style: TextStyle(fontSize: 11, color: T.text),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
                     )),
                 const SizedBox(height: 10),
                 Wrap(
@@ -2672,8 +3168,14 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                   runSpacing: 8,
                   children: [
                     ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor:
+                            isComplete ? AppColors.success : AppColors.primary,
+                      ),
                       icon: const Icon(Icons.inventory_outlined, size: 16),
-                      label: const Text('تجميع في الكيس ← تم التجهيز 🟩'),
+                      label: Text(isComplete
+                          ? 'إغلاق الطلب وتجميع الكيس ✓'
+                          : 'تجميع المتاح ← تم التجهيز 🟩'),
                       onPressed: () async {
                         await widget.ops.consolidateCustomerOrder(
                           orderId: first.orderId,
@@ -2686,7 +3188,7 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                     OutlinedButton.icon(
                       icon: const Icon(Icons.report_problem_outlined,
                           size: 16, color: AppColors.danger),
-                      label: const Text('إبلاغ قطعة ناقصة 🔍🧩',
+                      label: const Text('نقص قطعة 🧩',
                           style: TextStyle(color: AppColors.danger)),
                       onPressed: () => _reportMissingDialog(
                         orderId: first.orderId,
@@ -2700,7 +3202,9 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                       icon: const Icon(Icons.copy, size: 15),
                       label: const Text('نسخ ملخص الكيس'),
                       onPressed: () => widget.onCopy(
-                        '🟩 تم التجميع — ${first.customerName} (${first.orderNo})\nالأقسام: $divisions\nعدد القطع: $sortedPieces / $expectedPieces',
+                        '🟩 تم التجميع — ${first.customerName} (${first.orderNo})
+الأقسام: $divisions
+عدد القطع: $sortedPieces / $expectedPieces',
                         'تم نسخ ملخص التجميع',
                       ),
                     ),
@@ -2710,9 +3214,13 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                 _LivePreviewCard(
                   title: 'معاينة ملخص الكيس (واتساب)',
                   text:
-                      '🟩 تم التجميع — ${first.customerName} (${first.orderNo})\nالأقسام: $divisions\nعدد القطع: $sortedPieces / $expectedPieces',
+                      '🟩 تم التجميع — ${first.customerName} (${first.orderNo})
+الأقسام: $divisions
+عدد القطع: $sortedPieces / $expectedPieces',
                   onCopy: () => widget.onCopy(
-                    '🟩 تم التجميع — ${first.customerName} (${first.orderNo})\nالأقسام: $divisions\nعدد القطع: $sortedPieces / $expectedPieces',
+                    '🟩 تم التجميع — ${first.customerName} (${first.orderNo})
+الأقسام: $divisions
+عدد القطع: $sortedPieces / $expectedPieces',
                     'تم نسخ ملخص التجميع',
                   ),
                 ),
@@ -2720,11 +3228,10 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
             ),
           );
         }),
-
         const Divider(height: 24),
         Row(
           children: [
-            const Text('🔍🧩 القطع الناقصة المبلَّغ عنها',
+            const Text('🔍🧩 القطع الناقصة المبلَّغ عنها (صافي Pro-Rata)',
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900)),
             const Spacer(),
             TextButton.icon(
@@ -2745,7 +3252,15 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
           Text('لا توجد قطع ناقصة مسجلة.',
               style: TextStyle(fontSize: 11.5, color: T.muted)),
         ...missingList.map((m) {
-          final totalSar = m.unitPriceSar * (m.qty > 0 ? m.qty : 1);
+          final ord = ordersById[m.orderId];
+          final netCalc = PricingService.computeNetMissingRefund(
+            order: ord,
+            unitPriceSar: m.unitPriceSar,
+            missingQty: m.qty,
+            productCode: m.productCode,
+            description: m.description,
+            itemIndex: m.itemIndex,
+          );
           final refunded = m.missingRefundedSar > 0;
           return Container(
             margin: const EdgeInsets.only(bottom: 8),
@@ -2789,17 +3304,30 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                           ),
                           Text('${m.description} ×${m.qty}',
                               style: const TextStyle(fontSize: 11.5)),
+                          if (netCalc.discountShareSar > 0)
+                            Text(
+                              'قبل الكوبون ${netCalc.grossSar.toStringAsFixed(2)} − خصم الكوبون ${netCalc.discountShareSar.toStringAsFixed(2)} ر.س',
+                              style: TextStyle(fontSize: 10, color: T.muted),
+                            ),
                           if (m.missingReason.isNotEmpty)
                             Text(m.missingReason,
                                 style: TextStyle(fontSize: 11, color: T.muted)),
                         ],
                       ),
                     ),
-                    Text('${totalSar.toStringAsFixed(2)} ر.س',
-                        style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w900,
-                            color: AppColors.danger)),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text('${netCalc.netRefundSar.toStringAsFixed(2)} ر.س',
+                            style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w900,
+                                color: AppColors.danger)),
+                        if (netCalc.discountShareSar > 0)
+                          Text('صافي',
+                              style: TextStyle(fontSize: 9.5, color: T.muted)),
+                      ],
+                    ),
                     if (widget.isManager)
                       IconButton(
                         tooltip: 'حذف البلاغ بأمان',
@@ -2831,22 +3359,24 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      '✓ تم خصم ${m.missingRefundedSar.toStringAsFixed(2)} ر.س وإضافتها لمحفظة العميل',
+                      '✓ تم خصم الصافي ${m.missingRefundedSar.toStringAsFixed(2)} ر.س وإضافته لمحفظة العميل',
                       style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w800,
                           color: AppColors.success),
                     ),
                   )
-                else if (widget.canAccounting && totalSar > 0)
+                else if (widget.canAccounting && netCalc.netRefundSar > 0)
                   ElevatedButton.icon(
                     icon: const Icon(Icons.account_balance_wallet_outlined,
                         size: 16),
-                    label: const Text('خصم القيمة وإضافتها لمحفظة العميل'),
+                    label: Text(
+                        'خصم الصافي (${netCalc.netRefundSar.toStringAsFixed(2)} ر.س) لمحفظة العميل'),
                     onPressed: () async {
-                      await widget.ops.deductMissingItemForCustomer(m);
+                      final credited =
+                          await widget.ops.deductMissingItemForCustomer(m);
                       Get.snackbar('تم الخصم ✓',
-                          'أُضيفت ${totalSar.toStringAsFixed(2)} ر.س لصالح العميل');
+                          'أُضيف صافي ${credited.toStringAsFixed(2)} ر.س لصالح العميل');
                     },
                   ),
               ],
@@ -2859,9 +3389,10 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 4. المرحلة 8: تم التجهيز والتبليغ (فريق خدمة عملاء يمن سيلو)
+// 4. المرحلة 8: تم التجهيز والتبليغ (واتساب العميل + بيانات المندوب ورقمه)
 // ═══════════════════════════════════════════════════════════════════════════
-class _Stage8NotifyView extends StatelessWidget {
+
+class _Stage8NotifyView extends StatefulWidget {
   final ManagerOpsService ops;
   final List<SortingRecord> records;
   final List<Order> orders;
@@ -2874,6 +3405,33 @@ class _Stage8NotifyView extends StatelessWidget {
     required this.onCopy,
   });
 
+  @override
+  State<_Stage8NotifyView> createState() => _Stage8NotifyViewState();
+}
+
+class _Stage8NotifyViewState extends State<_Stage8NotifyView> {
+  final Map<String, TextEditingController> _courierNameCtrls = {};
+  final Map<String, TextEditingController> _courierPhoneCtrls = {};
+
+  @override
+  void dispose() {
+    for (final c in _courierNameCtrls.values) {
+      c.dispose();
+    }
+    for (final c in _courierPhoneCtrls.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  TextEditingController _nameCtrlFor(String key, String fallback) =>
+      _courierNameCtrls.putIfAbsent(
+          key, () => TextEditingController(text: fallback));
+
+  TextEditingController _phoneCtrlFor(String key, String fallback) =>
+      _courierPhoneCtrls.putIfAbsent(
+          key, () => TextEditingController(text: fallback));
+
   String _waPhone(String raw) {
     var d = raw.replaceAll(RegExp(r'[^\d]'), '');
     if (d.startsWith('00')) d = d.substring(2);
@@ -2884,10 +3442,9 @@ class _Stage8NotifyView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ordersById = {for (final o in orders) o.id: o};
+    final ordersById = {for (final o in widget.orders) o.id: o};
     final readyList =
-        records.where((r) => r.status == 'ready_notify').toList();
-
+        widget.records.where((r) => r.status == 'ready_notify').toList();
     final grouped = <String, List<SortingRecord>>{};
     for (final r in readyList) {
       final k = r.orderId.isNotEmpty
@@ -2899,16 +3456,17 @@ class _Stage8NotifyView extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        const Text('📣 تم التجهيز والتبليغ (فريق خدمة العملاء)',
+        const Text('📣 تم التجهيز والتبليغ (واتساب العميل + بيانات المندوب)',
             style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900)),
         const SizedBox(height: 8),
         if (grouped.isEmpty)
           _emptyBox(
             Icons.campaign_outlined,
             'لا توجد طلبات جاهزة بانتظار التبليغ',
-            'عند اعتماد المُجمّع لتجهيز أي طلب في الكيس، يظهر هنا لخدمة العملاء لتبليغ العميل مع ملاحظة أي قطعة ناقصة.',
+            'عند اعتماد المُجمّع لتجهيز أي طلب في الكيس، يظهر هنا لخدمة العملاء لتبليغ العميل مع اسم المندوب ورقمه.',
           ),
         ...grouped.entries.map((e) {
+          final key = e.key;
           final recs = e.value;
           final first = recs.first;
           final ord = ordersById[first.orderId];
@@ -2922,7 +3480,7 @@ class _Stage8NotifyView extends StatelessWidget {
           final userId =
               first.userId.isNotEmpty ? first.userId : (ord?.userId ?? '');
           final notified = recs.every((r) => r.customerNotified);
-          final missingForOrder = records
+          final missingForOrder = widget.records
               .where((m) =>
                   m.status == 'missing_reported' &&
                   ((first.orderId.isNotEmpty && m.orderId == first.orderId) ||
@@ -2931,17 +3489,35 @@ class _Stage8NotifyView extends StatelessWidget {
               .toList();
           final totalPieces = recs.fold<int>(0, (s, r) => s + r.qty);
 
+          final courierNameCtrl = _nameCtrlFor(
+            key,
+            ord?.courierName.isNotEmpty == true ? ord!.courierName : '',
+          );
+          final courierPhoneCtrl = _phoneCtrlFor(
+            key,
+            (ord?.deliveryWaybill['courierPhone'] ?? ord?.driverPhone ?? '')
+                .toString(),
+          );
+
+          final cName = courierNameCtrl.text.trim();
+          final cPhone = courierPhoneCtrl.text.trim();
+          final remText = (ord != null && ord.remainingLocal > 0.5)
+              ? formatMoney(ord.remainingLocal, ord.currency)
+              : 'مدفوع بالكامل (0)';
+
           final msg = StringBuffer()
             ..writeln('مرحباً ${first.customerName} 👑')
             ..writeln(
-                'طلبك رقم ${first.orderNo} أصبح جاهزاً للتسليم في يمن سيلو ($totalPieces قطعة).');
+                'طلبك رقم ${first.orderNo} جاهز للتسليم في يمن سيلو ($totalPieces قطعة).')
+            ..writeln('المبلغ المتبقي عند الاستلام: $remText');
+          if (cName.isNotEmpty || cPhone.isNotEmpty) {
+            msg.writeln(
+                'المندوب: ${cName.isNotEmpty ? cName : "سيتم تحديده"}'
+                '${cPhone.isNotEmpty ? " · رقمه: $cPhone" : ""}');
+          }
           if (missingForOrder.isNotEmpty) {
             msg.writeln(
-                'ملاحظة: توجد ${missingForOrder.length} قطعة ناقصة وتم التعامل مع قيمتها لصالحك في المحفظة/الفاتورة.');
-          }
-          if (ord != null && ord.remainingLocal > 0.5) {
-            msg.writeln(
-                'المتبقي عند الاستلام: ${formatMoney(ord.remainingLocal, ord.currency)}');
+                'ملاحظة: توجد ${missingForOrder.length} قطعة ناقصة وتم تعويض صافي قيمتها في محفظتك/فاتورتك.');
           }
           final readyText = msg.toString().trim();
 
@@ -2993,6 +3569,33 @@ class _Stage8NotifyView extends StatelessWidget {
                   'القطع المجهزة: $totalPieces · الهاتف: ${phone.isEmpty ? "غير مسجل" : phone}',
                   style: TextStyle(fontSize: 11.5, color: T.muted),
                 ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: courierNameCtrl,
+                        onChanged: (_) => setState(() {}),
+                        decoration: const InputDecoration(
+                          labelText: 'اسم المندوب',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: courierPhoneCtrl,
+                        onChanged: (_) => setState(() {}),
+                        keyboardType: TextInputType.phone,
+                        decoration: const InputDecoration(
+                          labelText: 'رقم المندوب',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
                 if (missingForOrder.isNotEmpty) ...[
                   const SizedBox(height: 5),
                   Text(
@@ -3014,7 +3617,7 @@ class _Stage8NotifyView extends StatelessWidget {
                       label: Text(
                           notified ? 'إعادة التبليغ' : 'تبليغ داخل التطبيق'),
                       onPressed: () async {
-                        await ops.markOrderReadyAndNotified(
+                        await widget.ops.markOrderReadyAndNotified(
                           orderId: first.orderId,
                           orderNo: first.orderNo,
                           userId: userId,
@@ -3032,7 +3635,8 @@ class _Stage8NotifyView extends StatelessWidget {
                       onPressed: () async {
                         final clean = _waPhone(phone);
                         if (clean.isEmpty) {
-                          onCopy(readyText, 'لا يوجد رقم هاتف — تم نسخ الرسالة');
+                          widget.onCopy(
+                              readyText, 'لا يوجد رقم هاتف — تم نسخ الرسالة');
                           return;
                         }
                         final uri = Uri.parse(
@@ -3045,7 +3649,7 @@ class _Stage8NotifyView extends StatelessWidget {
                       icon: const Icon(Icons.copy, size: 15),
                       label: const Text('نسخ النص'),
                       onPressed: () =>
-                          onCopy(readyText, 'تم نسخ رسالة الجاهزية'),
+                          widget.onCopy(readyText, 'تم نسخ رسالة الجاهزية'),
                     ),
                   ],
                 ),
@@ -3053,7 +3657,8 @@ class _Stage8NotifyView extends StatelessWidget {
                 _LivePreviewCard(
                   title: 'معاينة رسالة التبليغ للعميل',
                   text: readyText,
-                  onCopy: () => onCopy(readyText, 'تم نسخ رسالة الجاهزية'),
+                  onCopy: () =>
+                      widget.onCopy(readyText, 'تم نسخ رسالة الجاهزية'),
                 ),
               ],
             ),
@@ -3065,8 +3670,9 @@ class _Stage8NotifyView extends StatelessWidget {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 5. المرحلة 9: تم التوصيل وكشف التحصيل (المندوب + السند + التوقيع الإلكتروني)
+// 5. المرحلة 9: التوصيل اليمني (العهدة -> مكان التسليم -> تسوية الخزينة)
 // ═══════════════════════════════════════════════════════════════════════════
+
 class _Stage9DeliveryView extends StatefulWidget {
   final ManagerOpsService ops;
   final List<DeliveryCollectionRecord> collections;
@@ -3097,6 +3703,7 @@ class _Stage9DeliveryView extends StatefulWidget {
 class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
   final TextEditingController _deliverySearchCtrl = TextEditingController();
   String _deliveryQuery = '';
+  int _sectionMode = 0; // 0: الكل/التسليم | 1: العهدة | 2: الخزينة والتسوية
 
   @override
   void dispose() {
@@ -3104,22 +3711,274 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
     super.dispose();
   }
 
-  Future<void> _newCollectionDialog() async {
+  /// استلام العهدة من المستودع (صورة الأكياس قبل خروج المندوب — PR #9).
+  Future<void> _newCustodyDialog() async {
     final activeOrders = widget.orders
-        .where((o) => o.status != OrderStatus.cancelled)
+        .where((o) =>
+            o.status != OrderStatus.cancelled &&
+            o.status != OrderStatus.delivered)
         .toList();
     Order? selectedOrder;
     final ordNoCtrl = TextEditingController();
     final custCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
     final courierCtrl = TextEditingController(text: widget.staffName);
+    final courierPhoneCtrl = TextEditingController();
     final amtCtrl = TextEditingController();
-    final refCtrl = TextEditingController();
-    final noteCtrl = TextEditingController();
-    String method = 'cash';
     String currencyKey = 'north';
-    String receiptUrl = '';
-    String signatureUrl = '';
+    String custodyPhotoUrl = '';
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: T.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sctx) => StatefulBuilder(
+        builder: (sctx, setSt) => Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 14,
+            bottom: MediaQuery.of(sctx).viewInsets.bottom + 16,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('📦 إثبات عهدة المندوب قبل الخروج من المستودع',
+                    style:
+                        TextStyle(fontSize: 14.5, fontWeight: FontWeight.w900)),
+                const SizedBox(height: 6),
+                Text(
+                  'ملاحظة يمن سيلو: يُلزم تصوير الأكياس فقط عند الاستلام كإثبات عهدة دون تصوير العميل.',
+                  style: TextStyle(fontSize: 11, color: T.muted),
+                ),
+                const SizedBox(height: 10),
+                if (activeOrders.isNotEmpty) ...[
+                  DropdownButtonFormField<Order>(
+                    value: selectedOrder,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                        labelText: 'اختر الطلب الجاهز لاستلام العهدة'),
+                    items: activeOrders
+                        .take(80)
+                        .map((o) => DropdownMenuItem<Order>(
+                              value: o,
+                              child: Text(
+                                '${o.orderNo} — ${o.receiverName.isNotEmpty ? o.receiverName : o.address.receiverName}',
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ))
+                        .toList(),
+                    onChanged: (o) {
+                      if (o == null) return;
+                      setSt(() {
+                        selectedOrder = o;
+                        ordNoCtrl.text = o.orderNo;
+                        custCtrl.text = o.receiverName.isNotEmpty
+                            ? o.receiverName
+                            : o.address.receiverName;
+                        phoneCtrl.text = o.receiverPhone.isNotEmpty
+                            ? o.receiverPhone
+                            : o.address.phone;
+                        currencyKey = o.currency.key;
+                        if (o.remainingLocal > 0) {
+                          amtCtrl.text = o.remainingLocal.toStringAsFixed(0);
+                        }
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.qr_code_scanner, size: 17),
+                    label: const Text('📷 مسح باركود الكيس لاستلام العهدة'),
+                    onPressed: () async {
+                      final raw = await SelooBarcodeScannerSheet.scanSingle(
+                        sctx,
+                        title: '📷 مسح باركود العهدة',
+                        subtitle: 'امسح باركود الكيس أو الفاتورة',
+                      );
+                      if (raw == null || raw.trim().isEmpty) return;
+                      final norm = ManagerOpsParser.normalizeDigits(raw.trim());
+                      final matched = ManagerOpsParser.matchOrderByCodeOrSuffix(
+                          activeOrders, norm);
+                      setSt(() {
+                        if (matched != null) {
+                          selectedOrder = matched;
+                          ordNoCtrl.text = matched.orderNo;
+                          custCtrl.text = matched.receiverName.isNotEmpty
+                              ? matched.receiverName
+                              : matched.address.receiverName;
+                          phoneCtrl.text = matched.receiverPhone.isNotEmpty
+                              ? matched.receiverPhone
+                              : matched.address.phone;
+                          currencyKey = matched.currency.key;
+                          if (matched.remainingLocal > 0) {
+                            amtCtrl.text =
+                                matched.remainingLocal.toStringAsFixed(0);
+                          }
+                        } else {
+                          ordNoCtrl.text = norm;
+                        }
+                      });
+                    },
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: ordNoCtrl,
+                        decoration:
+                            const InputDecoration(labelText: 'رقم الطلب'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: custCtrl,
+                        decoration:
+                            const InputDecoration(labelText: 'اسم العميل'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: courierCtrl,
+                        decoration:
+                            const InputDecoration(labelText: 'اسم المندوب'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: courierPhoneCtrl,
+                        keyboardType: TextInputType.phone,
+                        decoration:
+                            const InputDecoration(labelText: 'رقم المندوب'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: amtCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                      labelText: 'المبلغ المطلوب تحصيله عند التسليم'),
+                ),
+                const SizedBox(height: 10),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: custodyPhotoUrl.isEmpty
+                        ? AppColors.primary
+                        : AppColors.success,
+                  ),
+                  icon: Icon(
+                    custodyPhotoUrl.isEmpty
+                        ? Icons.camera_alt_outlined
+                        : Icons.check_circle_outline,
+                    size: 18,
+                  ),
+                  label: Text(custodyPhotoUrl.isEmpty
+                      ? '📷 تصوير الأكياس قبل الخروج (إجباري للعهدة) *'
+                      : 'تم تصوير الأكياس وإثبات العهدة ✓'),
+                  onPressed: () async {
+                    final img = await widget.pickImage();
+                    if (img.isNotEmpty) setSt(() => custodyPhotoUrl = img);
+                  },
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.local_shipping_outlined, size: 18),
+                  label: const Text('اعتماد استلام العهدة ← خروج للتسليم'),
+                  onPressed: () async {
+                    if (custodyPhotoUrl.isEmpty) {
+                      Get.snackbar(
+                        'صورة الأكياس مطلوبة',
+                        'يرجى تصوير الأكياس قبل الخروج لإثبات العهدة',
+                        backgroundColor: AppColors.danger,
+                        colorText: Colors.white,
+                      );
+                      return;
+                    }
+                    final rec = DeliveryCollectionRecord(
+                      id: '',
+                      orderId: selectedOrder?.id ?? '',
+                      orderNo: ordNoCtrl.text.trim(),
+                      customerName: custCtrl.text.trim(),
+                      customerPhone: phoneCtrl.text.trim(),
+                      courierName: courierCtrl.text.trim(),
+                      courierPhone: courierPhoneCtrl.text.trim(),
+                      custodyStatus: 'in_custody',
+                      custodyPhotoUrl: custodyPhotoUrl,
+                      custodyAt: DateTime.now(),
+                      collectedAmount:
+                          double.tryParse(amtCtrl.text.trim()) ?? 0,
+                      currencyKey: currencyKey,
+                      deliveredAt: DateTime.now(),
+                    );
+                    await widget.ops.saveCourierCustody(rec);
+                    if (sctx.mounted) Navigator.of(sctx).pop();
+                    Get.snackbar('تم استلام العهدة 📦',
+                        'الطلب ${rec.orderNo} أصبح في عهدة ${rec.courierName}');
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// توثيق التسليم اليمني (باب المنزل / بقالة / أمانة) + صورة الكيس في مكانه النهائي (PR #9).
+  Future<void> _newCollectionDialog({DeliveryCollectionRecord? fromCustody}) async {
+    final activeOrders = widget.orders
+        .where((o) => o.status != OrderStatus.cancelled)
+        .toList();
+    Order? selectedOrder;
+    if (fromCustody != null && fromCustody.orderId.isNotEmpty) {
+      for (final o in activeOrders) {
+        if (o.id == fromCustody.orderId) {
+          selectedOrder = o;
+          break;
+        }
+      }
+    }
+    final ordNoCtrl = TextEditingController(text: fromCustody?.orderNo ?? '');
+    final custCtrl = TextEditingController(text: fromCustody?.customerName ?? '');
+    final phoneCtrl = TextEditingController(text: fromCustody?.customerPhone ?? '');
+    final courierCtrl = TextEditingController(
+      text: fromCustody?.courierName.isNotEmpty == true
+          ? fromCustody!.courierName
+          : widget.staffName,
+    );
+    final courierPhoneCtrl =
+        TextEditingController(text: fromCustody?.courierPhone ?? '');
+    final amtCtrl = TextEditingController(
+      text: (fromCustody?.collectedAmount ?? 0) > 0
+          ? fromCustody!.collectedAmount.toStringAsFixed(0)
+          : '',
+    );
+    final refCtrl = TextEditingController(text: fromCustody?.refNo ?? '');
+    final noteCtrl = TextEditingController(text: fromCustody?.note ?? '');
+    String method = fromCustody?.method ?? 'cash';
+    String currencyKey = fromCustody?.currencyKey ?? 'north';
+    String dropOffType = fromCustody?.dropOffType ?? 'home_door';
+    String dropOffPhotoUrl = fromCustody?.dropOffPhotoUrl ?? '';
+    String receiptUrl = fromCustody?.receiptImageUrl ?? '';
+    String signatureUrl = fromCustody?.signatureUrl ?? '';
     bool showSigPad = false;
 
     await showModalBottomSheet<void>(
@@ -3142,11 +4001,16 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text('🛵 تسجيل تسليم طلب وكشف تحصيل',
+                const Text('🛵 تأكيد التسليم باليمن وتحصيل المبلغ',
                     style:
                         TextStyle(fontSize: 15, fontWeight: FontWeight.w900)),
+                const SizedBox(height: 4),
+                Text(
+                  'ممنوع تصوير العميل — اختر مكان التسليم وصوّر الكيس في مكانه النهائي فقط.',
+                  style: TextStyle(fontSize: 11, color: T.muted),
+                ),
                 const SizedBox(height: 10),
-                if (activeOrders.isNotEmpty) ...[
+                if (fromCustody == null && activeOrders.isNotEmpty) ...[
                   DropdownButtonFormField<Order>(
                     value: selectedOrder,
                     isExpanded: true,
@@ -3186,13 +4050,15 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                     icon: const Icon(Icons.qr_code_scanner, size: 17),
                     label: const Text(
                       '📷 مسح باركود الكيس / الطلب للتعبئة الفورية',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                      style: TextStyle(
+                          fontSize: 11.5, fontWeight: FontWeight.w800),
                     ),
                     onPressed: () async {
                       final raw = await SelooBarcodeScannerSheet.scanSingle(
                         sctx,
                         title: '📷 مسح باركود الطلب للتسليم',
-                        subtitle: 'امسح باركود الطلب أو الفاتورة لتعبئة بيانات العميل والمبلغ تلقائياً',
+                        subtitle:
+                            'امسح باركود الطلب أو الفاتورة لتعبئة بيانات العميل والمبلغ تلقائياً',
                       );
                       if (raw == null || raw.trim().isEmpty) return;
                       final norm = ManagerOpsParser.normalizeDigits(raw.trim());
@@ -3201,10 +4067,13 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                           activeOrders.cast<Order?>().firstWhere(
                                 (o) =>
                                     o != null &&
-                                    (o.trackingNo.toLowerCase() == norm.toLowerCase() ||
-                                        o.orderNo.toLowerCase() == norm.toLowerCase() ||
+                                    (o.trackingNo.toLowerCase() ==
+                                            norm.toLowerCase() ||
+                                        o.orderNo.toLowerCase() ==
+                                            norm.toLowerCase() ||
                                         o.items.any((it) =>
-                                            it.sku.toLowerCase() == norm.toLowerCase())),
+                                            it.sku.toLowerCase() ==
+                                            norm.toLowerCase())),
                                 orElse: () => null,
                               );
                       setSt(() {
@@ -3219,7 +4088,8 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                               : matched.address.phone;
                           currencyKey = matched.currency.key;
                           if (matched.remainingLocal > 0) {
-                            amtCtrl.text = matched.remainingLocal.toStringAsFixed(0);
+                            amtCtrl.text =
+                                matched.remainingLocal.toStringAsFixed(0);
                           }
                         } else {
                           ordNoCtrl.text = norm;
@@ -3234,7 +4104,8 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                     Expanded(
                       child: TextField(
                         controller: ordNoCtrl,
-                        decoration: const InputDecoration(labelText: 'رقم الطلب'),
+                        decoration:
+                            const InputDecoration(labelText: 'رقم الطلب'),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -3270,6 +4141,27 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                   ],
                 ),
                 const SizedBox(height: 8),
+                const Text('📍 مكان التسليم (طبيعة المجتمع اليمني):',
+                    style:
+                        TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: const [
+                    ('home_door', '🚪 باب المنزل'),
+                    ('grocery_baqala', '🏪 بقالة'),
+                    ('amana_trust', '🤝 أمانة / مستودع'),
+                    ('office', '🏢 مكتب تسليم'),
+                  ].map((opt) {
+                    return ChoiceChip(
+                      label: Text(opt.$2, style: const TextStyle(fontSize: 11)),
+                      selected: dropOffType == opt.$1,
+                      onSelected: (_) => setSt(() => dropOffType = opt.$1),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
@@ -3282,8 +4174,7 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                           DropdownMenuItem(
                               value: 'transfer', child: Text('حوالة / سند')),
                         ],
-                        onChanged: (v) =>
-                            setSt(() => method = v ?? 'cash'),
+                        onChanged: (v) => setSt(() => method = v ?? 'cash'),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -3326,6 +4217,27 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                   ],
                 ),
                 const SizedBox(height: 10),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: dropOffPhotoUrl.isEmpty
+                        ? AppColors.primary
+                        : AppColors.success,
+                  ),
+                  icon: Icon(
+                    dropOffPhotoUrl.isEmpty
+                        ? Icons.camera_alt_outlined
+                        : Icons.check_circle_outline,
+                    size: 18,
+                  ),
+                  label: Text(dropOffPhotoUrl.isEmpty
+                      ? '📷 صورة الكيس بمكان التسليم (بدون العميل) *'
+                      : 'تم تصوير الكيس في مكان التسليم ✓'),
+                  onPressed: () async {
+                    final img = await widget.pickImage();
+                    if (img.isNotEmpty) setSt(() => dropOffPhotoUrl = img);
+                  },
+                ),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
@@ -3355,7 +4267,7 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                           size: 17,
                         ),
                         label: Text(signatureUrl.isEmpty
-                            ? 'توقيع العميل'
+                            ? 'توقيع (اختياري)'
                             : 'تم التوقيع ✓'),
                         onPressed: () =>
                             setSt(() => showSigPad = !showSigPad),
@@ -3378,16 +4290,33 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                 ],
                 const SizedBox(height: 14),
                 ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.success),
                   icon: const Icon(Icons.check_circle_outline, size: 18),
-                  label: const Text('اعتماد التسليم والتحصيل'),
+                  label: const Text('تم التسليم والتحصيل ✓'),
                   onPressed: () async {
+                    if (dropOffPhotoUrl.isEmpty && receiptUrl.isEmpty) {
+                      Get.snackbar(
+                        'صورة إثبات التسليم مطلوبة',
+                        'يرجى تصوير الكيس في مكانه النهائي (بدون تصوير العميل)',
+                        backgroundColor: AppColors.danger,
+                        colorText: Colors.white,
+                      );
+                      return;
+                    }
                     final rec = DeliveryCollectionRecord(
-                      id: '',
-                      orderId: selectedOrder?.id ?? '',
+                      id: fromCustody?.id ?? '',
+                      orderId: selectedOrder?.id ?? fromCustody?.orderId ?? '',
                       orderNo: ordNoCtrl.text.trim(),
                       customerName: custCtrl.text.trim(),
                       customerPhone: phoneCtrl.text.trim(),
                       courierName: courierCtrl.text.trim(),
+                      courierPhone: courierPhoneCtrl.text.trim(),
+                      custodyStatus: 'delivered',
+                      custodyPhotoUrl: fromCustody?.custodyPhotoUrl ?? '',
+                      custodyAt: fromCustody?.custodyAt,
+                      dropOffType: dropOffType,
+                      dropOffPhotoUrl: dropOffPhotoUrl,
                       method: method,
                       collectedAmount:
                           double.tryParse(amtCtrl.text.trim()) ?? 0,
@@ -3399,14 +4328,108 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                       deliveredAt: DateTime.now(),
                     );
                     await widget.ops.saveDeliveryCollection(rec);
-                    if (mounted) Navigator.of(sctx).pop();
-                    Get.snackbar('تم التوصيل ✓',
-                        'سُجّل تسليم ${rec.orderNo} في كشف التحصيل');
+                    if (sctx.mounted) Navigator.of(sctx).pop();
+                    Get.snackbar('تم التسليم ✓',
+                        'سُجّل تسليم ${rec.orderNo} (${rec.dropOffTypeAr}) بنجاح');
                   },
                 ),
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  /// تسوية ذمة المندوب وتوريد الكاش/السند للخزينة (PR #10).
+  Future<void> _settleCourierDialog({
+    required String courierName,
+    required List<DeliveryCollectionRecord> records,
+  }) async {
+    final refCtrl = TextEditingController();
+    String voucherUrl = '';
+    final cashSum = records
+        .where((r) => r.method == 'cash')
+        .fold<double>(0, (s, r) => s + r.collectedAmount);
+    final transferSum = records
+        .where((r) => r.method != 'cash')
+        .fold<double>(0, (s, r) => s + r.collectedAmount);
+
+    await showDialog<void>(
+      context: context,
+      builder: (dctx) => StatefulBuilder(
+        builder: (dctx, setSt) => AlertDialog(
+          title: Text('🏦 تسوية ذمة المندوب: $courierName',
+              style:
+                  const TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('عدد الطلبات المسلمة غير المسوّاة: ${records.length}',
+                    style: const TextStyle(
+                        fontSize: 12, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                Text('💵 إجمالي الكاش المطلوب توريده: ${cashSum.toStringAsFixed(0)}',
+                    style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w900,
+                        color: AppColors.success)),
+                Text('🏦 إجمالي الحوالات/السندات: ${transferSum.toStringAsFixed(0)}',
+                    style: const TextStyle(
+                        fontSize: 11.5, color: AppColors.primary)),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: refCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'رقم سند قبض الخزينة / الإيصال',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ElevatedButton.icon(
+                  icon: Icon(
+                    voucherUrl.isEmpty
+                        ? Icons.receipt_long_outlined
+                        : Icons.check_circle_outline,
+                    size: 18,
+                  ),
+                  label: Text(voucherUrl.isEmpty
+                      ? '📷 تصوير سند إيصال التوريد *'
+                      : 'تم إرفاق صورة سند الخزينة ✓'),
+                  onPressed: () async {
+                    final img = await widget.pickImage();
+                    if (img.isNotEmpty) setSt(() => voucherUrl = img);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dctx).pop(),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.success),
+              onPressed: () async {
+                if (voucherUrl.isEmpty && refCtrl.text.trim().isEmpty) {
+                  Get.snackbar('تنبيه', 'أرفق صورة السند أو رقم الإيصال أولاً');
+                  return;
+                }
+                await widget.ops.settleCourierCollectionsBatch(
+                  records: records,
+                  voucherUrl: voucherUrl,
+                  voucherRefNo: refCtrl.text.trim(),
+                  settledByName: widget.staffName,
+                );
+                if (dctx.mounted) Navigator.of(dctx).pop();
+                Get.snackbar('تمت التسوية ✓',
+                    'أُغلقت ذمة المندوب $courierName ووردت المبالغ للخزينة');
+              },
+              child: const Text('إغلاق ذمة المندوب وتوريد الخزينة ✓'),
+            ),
+          ],
         ),
       ),
     );
@@ -3424,7 +4447,7 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
         transfer += c.collectedAmount;
       }
       b.writeln(
-          '• ${c.orderNo} | ${c.customerName} | ${c.method == "cash" ? "نقدي" : "حوالة"} ${c.collectedAmount.toStringAsFixed(0)} ${AppCurrencyX.fromKey(c.currencyKey).shortAr}${c.refNo.isNotEmpty ? " (سند: ${c.refNo})" : ""}');
+          '• ${c.orderNo} | ${c.customerName} | ${c.dropOffTypeAr} | ${c.method == "cash" ? "نقدي" : "حوالة"} ${c.collectedAmount.toStringAsFixed(0)} ${AppCurrencyX.fromKey(c.currencyKey).shortAr}${c.refNo.isNotEmpty ? " (سند: ${c.refNo})" : ""}');
     }
     b.writeln('💵 إجمالي النقدي: ${cash.toStringAsFixed(0)}');
     b.writeln('🏦 إجمالي الحوالات: ${transfer.toStringAsFixed(0)}');
@@ -3434,11 +4457,37 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
   @override
   Widget build(BuildContext context) {
     final cashTotal = widget.collections
-        .where((c) => c.method == 'cash')
+        .where((c) => c.custodyStatus != 'in_custody' && c.method == 'cash')
         .fold<double>(0, (s, c) => s + c.collectedAmount);
     final transferTotal = widget.collections
-        .where((c) => c.method != 'cash')
+        .where((c) => c.custodyStatus != 'in_custody' && c.method != 'cash')
         .fold<double>(0, (s, c) => s + c.collectedAmount);
+    final custodyCount =
+        widget.collections.where((c) => c.custodyStatus == 'in_custody').length;
+    final unsettledDelivered = widget.collections
+        .where((c) =>
+            c.custodyStatus == 'delivered' && !c.courierSettled)
+        .toList();
+
+    // تجميع العهد غير المسواة حسب المندوب للوحة الخزينة (PR #10)
+    final unsettledByCourier = <String, List<DeliveryCollectionRecord>>{};
+    for (final c in unsettledDelivered) {
+      final cname =
+          c.courierName.trim().isNotEmpty ? c.courierName.trim() : 'مندوب غير محدد';
+      unsettledByCourier.putIfAbsent(cname, () => []).add(c);
+    }
+
+    final filtered = widget.collections.where((c) {
+      if (_sectionMode == 1 && c.custodyStatus != 'in_custody') return false;
+      final dq =
+          ManagerOpsParser.normalizeDigits(_deliveryQuery).trim().toLowerCase();
+      if (dq.isEmpty) return true;
+      return c.orderNo.toLowerCase().contains(dq) ||
+          c.customerName.toLowerCase().contains(dq) ||
+          c.customerPhone.toLowerCase().contains(dq) ||
+          c.courierName.toLowerCase().contains(dq) ||
+          c.refNo.toLowerCase().contains(dq);
+    }).toList();
 
     return ListView(
       padding: const EdgeInsets.all(12),
@@ -3483,10 +4532,39 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                       ],
                     ),
                   ),
-                  ElevatedButton.icon(
-                    icon: const Icon(Icons.add_task, size: 17),
-                    label: const Text('تسجيل تسليم'),
-                    onPressed: _newCollectionDialog,
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text('عُهَد جارية',
+                          style: TextStyle(fontSize: 10.5, color: T.muted)),
+                      Text('$custodyCount',
+                          style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w900,
+                              color: T.warning)),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.inventory_2_outlined, size: 16),
+                      label: const Text('📦 استلام عهدة',
+                          style: TextStyle(fontSize: 11.5)),
+                      onPressed: _newCustodyDialog,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      icon: const Icon(Icons.add_task, size: 16),
+                      label: const Text('🛵 تسجيل تسليم',
+                          style: TextStyle(fontSize: 11.5)),
+                      onPressed: () => _newCollectionDialog(),
+                    ),
                   ),
                 ],
               ),
@@ -3503,339 +4581,379 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
           ),
         ),
         const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _deliverySearchCtrl,
-                decoration: InputDecoration(
-                  hintText: '🔍 بحث أو مسح باركود التسليم (رقم الطلب / العميل / السند)',
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                  suffixIcon: _deliveryQuery.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.close, size: 17),
-                          onPressed: () {
-                            _deliverySearchCtrl.clear();
-                            setState(() => _deliveryQuery = '');
-                          },
-                        )
-                      : null,
-                ),
-                onChanged: (v) => setState(() => _deliveryQuery = v),
-              ),
-            ),
-            const SizedBox(width: 8),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-              ),
-              icon: const Icon(Icons.qr_code_scanner, size: 18),
-              label: const Text('كاميرا',
-                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
-              onPressed: () async {
-                final raw = await SelooBarcodeScannerSheet.scanSingle(
-                  context,
-                  title: '📷 مسح باركود الطلب المسلم',
-                  subtitle: 'ابحث عن سند التسليم بالكاميرا مباشرة',
-                );
-                if (raw != null && raw.trim().isNotEmpty && mounted) {
-                  final norm = ManagerOpsParser.normalizeDigits(raw.trim());
-                  _deliverySearchCtrl.text = norm;
-                  setState(() => _deliveryQuery = norm);
-                }
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        if (widget.collections.isEmpty)
-          _emptyBox(
-            Icons.local_shipping_outlined,
-            'لا توجد تسليمات مسجلة بعد',
-            'يسجل المندوب كل طلب مسلم مع صورة الحوالة/السند والتوقيع الإلكتروني ليظهر للمحاسب والمدير.',
-          ),
-        ...widget.collections.where((c) {
-          final dq = ManagerOpsParser.normalizeDigits(_deliveryQuery).trim().toLowerCase();
-          if (dq.isEmpty) return true;
-          return c.orderNo.toLowerCase().contains(dq) ||
-              c.customerName.toLowerCase().contains(dq) ||
-              c.customerPhone.toLowerCase().contains(dq) ||
-              c.refNo.toLowerCase().contains(dq);
-        }).map((c) {
-          final cur = AppCurrencyX.fromKey(c.currencyKey);
-          return Container(
-            margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: T.card,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: c.accountingApproved
-                    ? AppColors.success.withOpacity(.5)
-                    : T.border,
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${c.customerName} · ${c.orderNo}',
-                        style: const TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w900),
-                      ),
-                    ),
-                    Text(
-                      formatMoney(c.collectedAmount, cur),
-                      style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w900,
-                          color: AppColors.success),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 5),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    _chip(c.method == 'cash' ? '💵 نقدي' : '🏦 حوالة/سند'),
-                    if (c.courierName.isNotEmpty)
-                      _chip('🛵 ${c.courierName}'),
-                    if (c.refNo.isNotEmpty) _chip('سند: ${c.refNo}'),
-                    _chip(c.accountingApproved
-                        ? '✓ معتمد محاسبياً'
-                        : '⏳ بانتظار اعتماد المحاسب'),
-                  ],
-                ),
-                if (c.receiptImageUrl.isNotEmpty ||
-                    c.signatureUrl.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      if (c.receiptImageUrl.isNotEmpty)
-                        GestureDetector(
-                          onTap: () => widget.onZoom(
-                              context, c.receiptImageUrl, 'سند ${c.orderNo}'),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: SizedBox(
-                              width: 56,
-                              height: 56,
-                              child: SelooCachedImage(url: c.receiptImageUrl),
-                            ),
-                          ),
-                        ),
-                      if (c.receiptImageUrl.isNotEmpty &&
-                          c.signatureUrl.isNotEmpty)
-                        const SizedBox(width: 8),
-                      if (c.signatureUrl.isNotEmpty)
-                        GestureDetector(
-                          onTap: () => widget.onZoom(
-                              context, c.signatureUrl, 'توقيع ${c.customerName}'),
-                          child: Container(
-                            width: 88,
-                            height: 56,
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: T.border),
-                            ),
-                            child: SelooCachedImage(
-                                url: c.signatureUrl, fit: BoxFit.contain),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-                if (widget.canAccounting) ...[
-                  const SizedBox(height: 8),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: const Text('اعتماد المحاسبة',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w700)),
-                    value: c.accountingApproved,
-                    onChanged: (v) =>
-                        widget.ops.approveDeliveryCollection(c.id, v),
-                  ),
-                ],
-                if (widget.isManager)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      icon: const Icon(Icons.delete_outline,
-                          size: 16, color: AppColors.danger),
-                      label: const Text('حذف السجل بأمان',
-                          style: TextStyle(
-                              fontSize: 11, color: AppColors.danger)),
-                      onPressed: () async {
-                        final reason = await _askReasonAndConfirm(
-                          context,
-                          title: 'حذف سجل التحصيل بأمان',
-                          message: 'سيتم توثيق الحذف في سجل الرقابة المحاسبية.',
-                          confirmLabel: 'حذف السجل',
-                        );
-                        if (reason == null) return;
-                        await widget.ops.safeDeleteDeliveryCollection(
-                          rec: c,
-                          reason: reason,
-                        );
-                      },
-                    ),
-                  ),
-              ],
-            ),
-          );
-        }),
-      ],
-    );
-  }
-}
-
-Widget _chip(String t) => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: T.soft,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(t,
-          style: TextStyle(
-              fontSize: 10.5, fontWeight: FontWeight.w700, color: T.text)),
-    );
-
-Widget _emptyBox(IconData icon, String title, String desc) => Container(
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: T.card,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: T.border),
-      ),
-      child: Column(
-        children: [
-          Icon(icon, size: 38, color: T.muted),
-          const SizedBox(height: 8),
-          Text(title,
-              style: TextStyle(
-                  fontSize: 13, fontWeight: FontWeight.w800, color: T.text)),
-          const SizedBox(height: 4),
-          Text(desc,
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 11, color: T.muted)),
-        ],
-      ),
-    );
-
-Future<String?> _askReasonAndConfirm(
-  BuildContext ctx, {
-  required String title,
-  required String message,
-  required String confirmLabel,
-}) async {
-  final reasonCtrl = TextEditingController();
-  return showDialog<String>(
-    context: ctx,
-    builder: (dctx) => AlertDialog(
-      title: Text(title,
-          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(message, style: TextStyle(fontSize: 11.5, color: T.muted)),
-          const SizedBox(height: 10),
-          TextField(
-            controller: reasonCtrl,
-            decoration: const InputDecoration(
-              labelText: 'السبب (لتوثيق الرقابة)',
-              hintText: 'مثال: إدخال مكرر أو تعديل مرحلة',
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(dctx).pop(null),
-          child: const Text('إلغاء'),
-        ),
-        ElevatedButton(
-          onPressed: () => Navigator.of(dctx).pop(reasonCtrl.text.trim()),
-          child: Text(confirmLabel),
-        ),
-      ],
-    ),
-  );
-}
-
-class _LivePreviewCard extends StatelessWidget {
-  final String title;
-  final String text;
-  final VoidCallback onCopy;
-
-  const _LivePreviewCard({
-    required this.title,
-    required this.text,
-    required this.onCopy,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: T.soft.withOpacity(.7),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: T.border),
-      ),
-      child: Theme(
-        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-        child: ExpansionTile(
-          tilePadding: const EdgeInsets.symmetric(horizontal: 10),
-          childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-          dense: true,
-          title: Row(
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
             children: [
-              const Icon(Icons.visibility_outlined,
-                  size: 15, color: AppColors.primary),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(title,
-                    style: const TextStyle(
-                        fontSize: 11, fontWeight: FontWeight.w800)),
+              Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: ChoiceChip(
+                  label: Text('الكل (${widget.collections.length})',
+                      style: const TextStyle(fontSize: 11)),
+                  selected: _sectionMode == 0,
+                  onSelected: (_) => setState(() => _sectionMode = 0),
+                ),
               ),
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 6)),
-                icon: const Icon(Icons.copy, size: 13),
-                label: const Text('نسخ', style: TextStyle(fontSize: 10.5)),
-                onPressed: onCopy,
+              Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: ChoiceChip(
+                  label: Text('📦 العُهد الجارية ($custodyCount)',
+                      style: const TextStyle(fontSize: 11)),
+                  selected: _sectionMode == 1,
+                  onSelected: (_) => setState(() => _sectionMode = 1),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: ChoiceChip(
+                  label: Text(
+                      '🏦 الخزينة وتسوية المناديب (${unsettledByCourier.length})',
+                      style: const TextStyle(fontSize: 11)),
+                  selected: _sectionMode == 2,
+                  onSelected: (_) => setState(() => _sectionMode = 2),
+                ),
               ),
             ],
           ),
-          children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(8),
+        ),
+        const SizedBox(height: 10),
+
+        // ── قسم تسوية الخزينة للمحاسب (PR #10)
+        if (_sectionMode == 2) ...[
+          const Text('🏦 لوحة الخزينة وإغلاق عُهَد المناديب',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900)),
+          const SizedBox(height: 8),
+          if (unsettledByCourier.isEmpty)
+            _emptyBox(
+              Icons.account_balance_outlined,
+              'تمت تسوية جميع ذمم المناديب ✓',
+              'لا توجد مبالغ كاش أو سندات معلّقة بانتظار التوريد للخزينة.',
+            ),
+          ...unsettledByCourier.entries.map((entry) {
+            final cName = entry.key;
+            final recs = entry.value;
+            final cash = recs
+                .where((r) => r.method == 'cash')
+                .fold<double>(0, (s, r) => s + r.collectedAmount);
+            final transfer = recs
+                .where((r) => r.method != 'cash')
+                .fold<double>(0, (s, r) => s + r.collectedAmount);
+            return Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: T.card,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: T.border),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: T.warning.withOpacity(.55)),
               ),
-              child: SelectableText(
-                text,
-                style: const TextStyle(
-                    fontSize: 10.5, height: 1.4, fontFamily: 'monospace'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.delivery_dining,
+                          color: AppColors.primary, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '🛵 $cName (${recs.length} تسليمات)',
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                      Text(
+                        'كاش: ${cash.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w900,
+                            color: AppColors.success),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'حوالات: ${transfer.toStringAsFixed(0)} · الطلبات: ${recs.map((r) => r.orderNo).join("، ")}',
+                    style: TextStyle(fontSize: 11, color: T.muted),
+                  ),
+                  if (widget.canAccounting) ...[
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.success),
+                        icon: const Icon(Icons.verified_outlined, size: 17),
+                        label: const Text(
+                            'توريد الكاش + تصوير السند ← إغلاق ذمة المندوب'),
+                        onPressed: () => _settleCourierDialog(
+                          courierName: cName,
+                          records: recs,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
+            );
+          }),
+        ] else ...[
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _deliverySearchCtrl,
+                  decoration: InputDecoration(
+                    hintText:
+                        '🔍 بحث أو مسح باركود التسليم (رقم الطلب / المندوب / العميل)',
+                    isDense: true,
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                    suffixIcon: _deliveryQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.close, size: 17),
+                            onPressed: () {
+                              _deliverySearchCtrl.clear();
+                              setState(() => _deliveryQuery = '');
+                            },
+                          )
+                        : null,
+                  ),
+                  onChanged: (v) => setState(() => _deliveryQuery = v),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                ),
+                icon: const Icon(Icons.qr_code_scanner, size: 18),
+                label: const Text('كاميرا',
+                    style:
+                        TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                onPressed: () async {
+                  final raw = await SelooBarcodeScannerSheet.scanSingle(
+                    context,
+                    title: '📷 مسح باركود الطلب المسلم',
+                    subtitle: 'ابحث عن سند التسليم بالكاميرا مباشرة',
+                  );
+                  if (raw != null && raw.trim().isNotEmpty && mounted) {
+                    final norm = ManagerOpsParser.normalizeDigits(raw.trim());
+                    _deliverySearchCtrl.text = norm;
+                    setState(() => _deliveryQuery = norm);
+                  }
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (filtered.isEmpty)
+            _emptyBox(
+              Icons.local_shipping_outlined,
+              'لا توجد سجلات توصيل مطابقة',
+              'يبدأ المندوب بتصوير الأكياس لاستلام العهدة، ثم عند التسليم يختار (باب المنزل / بقالة / أمانة) ويصور الكيس دون تصوير العميل.',
             ),
-          ],
-        ),
-      ),
+          ...filtered.map((c) {
+            final cur = AppCurrencyX.fromKey(c.currencyKey);
+            final isCustody = c.custodyStatus == 'in_custody';
+            return Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: T.card,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: c.courierSettled
+                      ? AppColors.success.withOpacity(.6)
+                      : isCustody
+                          ? T.warning.withOpacity(.55)
+                          : T.border,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${c.customerName} · ${c.orderNo}',
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                      Text(
+                        formatMoney(c.collectedAmount, cur),
+                        style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w900,
+                            color: AppColors.success),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      _chip(c.custodyStatusAr),
+                      if (!isCustody) _chip('📍 ${c.dropOffTypeAr}'),
+                      if (!isCustody)
+                        _chip(c.method == 'cash' ? '💵 نقدي' : '🏦 حوالة/سند'),
+                      if (c.courierName.isNotEmpty)
+                        _chip('🛵 ${c.courierName}'),
+                      if (c.refNo.isNotEmpty) _chip('سند: ${c.refNo}'),
+                      if (c.settlementRefNo.isNotEmpty)
+                        _chip('خزينة: ${c.settlementRefNo}'),
+                      _chip(c.courierSettled
+                          ? '🏦 تم التوريد للخزينة ✓'
+                          : c.accountingApproved
+                              ? '✓ معتمد محاسبياً'
+                              : '⏳ بانتظار التسوية'),
+                    ],
+                  ),
+                  if (c.custodyPhotoUrl.isNotEmpty ||
+                      c.dropOffPhotoUrl.isNotEmpty ||
+                      c.receiptImageUrl.isNotEmpty ||
+                      c.settlementVoucherUrl.isNotEmpty ||
+                      c.signatureUrl.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (c.custodyPhotoUrl.isNotEmpty)
+                          GestureDetector(
+                            onTap: () => widget.onZoom(context,
+                                c.custodyPhotoUrl, 'صورة العهدة ${c.orderNo}'),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: SizedBox(
+                                width: 56,
+                                height: 56,
+                                child: SelooCachedImage(url: c.custodyPhotoUrl),
+                              ),
+                            ),
+                          ),
+                        if (c.dropOffPhotoUrl.isNotEmpty)
+                          GestureDetector(
+                            onTap: () => widget.onZoom(
+                                context,
+                                c.dropOffPhotoUrl,
+                                'إثبات التسليم (${c.dropOffTypeAr})'),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: SizedBox(
+                                width: 56,
+                                height: 56,
+                                child: SelooCachedImage(url: c.dropOffPhotoUrl),
+                              ),
+                            ),
+                          ),
+                        if (c.receiptImageUrl.isNotEmpty)
+                          GestureDetector(
+                            onTap: () => widget.onZoom(context,
+                                c.receiptImageUrl, 'سند ${c.orderNo}'),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: SizedBox(
+                                width: 56,
+                                height: 56,
+                                child: SelooCachedImage(url: c.receiptImageUrl),
+                              ),
+                            ),
+                          ),
+                        if (c.settlementVoucherUrl.isNotEmpty)
+                          GestureDetector(
+                            onTap: () => widget.onZoom(
+                                context,
+                                c.settlementVoucherUrl,
+                                'سند خزينة ${c.settlementRefNo}'),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: SizedBox(
+                                width: 56,
+                                height: 56,
+                                child: SelooCachedImage(
+                                    url: c.settlementVoucherUrl),
+                              ),
+                            ),
+                          ),
+                        if (c.signatureUrl.isNotEmpty)
+                          GestureDetector(
+                            onTap: () => widget.onZoom(context, c.signatureUrl,
+                                'توقيع ${c.customerName}'),
+                            child: Container(
+                              width: 88,
+                              height: 56,
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: T.border),
+                              ),
+                              child: SelooCachedImage(
+                                  url: c.signatureUrl, fit: BoxFit.contain),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (isCustody) ...[
+                    const SizedBox(height: 8),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.success),
+                      icon: const Icon(Icons.check_circle_outline, size: 16),
+                      label: const Text('تأكيد تسليم العهدة بالميدان ← تم التسليم'),
+                      onPressed: () =>
+                          _newCollectionDialog(fromCustody: c),
+                    ),
+                  ],
+                  if (widget.canAccounting && !isCustody) ...[
+                    const SizedBox(height: 6),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('اعتماد المحاسبة',
+                          style: TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.w700)),
+                      value: c.accountingApproved,
+                      onChanged: (v) =>
+                          widget.ops.approveDeliveryCollection(c.id, v),
+                    ),
+                  ],
+                  if (widget.isManager)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        icon: const Icon(Icons.delete_outline,
+                            size: 16, color: AppColors.danger),
+                        label: const Text('حذف السجل بأمان',
+                            style: TextStyle(
+                                fontSize: 11, color: AppColors.danger)),
+                        onPressed: () async {
+                          final reason = await _askReasonAndConfirm(
+                            context,
+                            title: 'حذف سجل التحصيل بأمان',
+                            message: 'سيتم توثيق الحذف في سجل الرقابة المحاسبية.',
+                            confirmLabel: 'حذف السجل',
+                          );
+                          if (reason == null) return;
+                          await widget.ops.safeDeleteDeliveryCollection(
+                            rec: c,
+                            reason: reason,
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            );
+          }),
+        ],
+      ],
     );
   }
 }
