@@ -212,16 +212,6 @@ class CardTransaction {
         'createdBy': createdBy,
       };
 
-  Map<String, dynamic> toCacheJson() => {
-        'id': id,
-        ...toMap(),
-        'createdAt': createdAt.toIso8601String(),
-        'updatedAt': updatedAt.toIso8601String(),
-      };
-
-  factory SheinShipment.fromCacheJson(Map<String, dynamic> m) =>
-      SheinShipment.fromDoc((m['id'] ?? '').toString(), m);
-
 }
 
 /// رموز تقسيم الطلب المعتمدة لدى الإدارة.
@@ -941,6 +931,16 @@ class SheinShipment {
         'note': note,
         'createdBy': createdBy,
       };
+
+  Map<String, dynamic> toCacheJson() => {
+        'id': id,
+        ...toMap(),
+        'createdAt': createdAt.toIso8601String(),
+        'updatedAt': updatedAt.toIso8601String(),
+      };
+
+  factory SheinShipment.fromCacheJson(Map<String, dynamic> m) =>
+      SheinShipment.fromDoc((m['id'] ?? '').toString(), m);
 }
 
 /// كشف الفرز + البيان + كرت الفرز + بلاغ القطعة الناقصة (المرحلة 7 و 8).
