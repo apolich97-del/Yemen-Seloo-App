@@ -1770,10 +1770,34 @@
     });
   }
 
+  function isCartPageUrl() {
+    var h = (window.location.href || '').toLowerCase();
+    return /\/cart|shopping[-_]?bag|check[-_]?out/.test(h);
+  }
+
+  function hideSheinCheckoutButtons() {
+    if (!isCartPageUrl()) return;
+    try {
+      var sels = qa('button, a, [role="button"], [class*="checkout"], [class*="CheckOut"], [class*="buy-btn"], [class*="pay-btn"]');
+      for (var i = 0; i < sels.length; i++) {
+        var el = sels[i];
+        if (!el || el.id === 'seloo-bulk-btn' || el.id === 'seloo-fab' || (el.hasAttribute && el.hasAttribute(CARD_FLAG))) continue;
+        if (el.closest && (el.closest('#seloo-bulk-btn') || el.closest('#seloo-fab'))) continue;
+        var label = ((el.innerText || el.textContent || el.getAttribute('aria-label') || '') + ' ' + (el.className || '')).toLowerCase();
+        var isCheckoutBtn = /(^|\s)(checkout|proceed to checkout|place order|الدفع|إتمام الطلب|اتمام الطلب|ادفع الآن|تأكيد والانتقال للدفع)/i.test(label)
+          || (/checkout-btn|cart-checkout|btn-checkout|sui-button-common__primary/.test(el.className || '') && /دفع|إتمام|check\s*out|buy\s*now/i.test(label));
+        if (isCheckoutBtn) {
+          el.setAttribute('data-seloo-hidden-checkout', '1');
+          el.style.setProperty('display', 'none', 'important');
+        }
+      }
+    } catch (e) {}
+  }
+
   function updateBulkLabel(text) {
     var b = document.getElementById('seloo-bulk-btn');
     if (!b) return;
-    b.textContent = text ? '⏳ ' + text : '📥 استيراد السلة كاملة إلى سيلو';
+    b.textContent = text ? '⏳ ' + text : '📥 حفظ الطلب في يمن سيلو';
   }
 
   function buildBulkButton() {
@@ -1781,7 +1805,7 @@
     var b = document.createElement('button');
     b.id = 'seloo-bulk-btn';
     b.type = 'button';
-    b.textContent = '📥 استيراد السلة كاملة إلى سيلو';
+    b.textContent = '📥 حفظ الطلب في يمن سيلو';
     b.style.cssText = 'position:fixed;bottom:16px;left:12px;right:12px;z-index:2147483000;background:#10b981;color:#fff;border:0;border-radius:12px;min-height:50px;font-size:15px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.25);cursor:pointer';
     b.addEventListener('click', function (e) {
       e.preventDefault();
@@ -1809,12 +1833,68 @@
     }
     removeFab();
     if (isShareOrCartPage()) {
+      hideSheinCheckoutButtons();
       buildBulkButton();
       ensureProductList().then(function (list) { injectCardButtons(list); });
     } else {
       removeBulkButton();
     }
   }
+
+  /// حقن الكوبون تلقائياً داخل حقل شي إن مع محاولة الضغط على زر تطبيق
+  window.__selooApplyCoupon = function (rawCode) {
+    try {
+      var code = String(rawCode || '').trim();
+      if (!code) return 'EMPTY';
+      var inputs = qa('input[type="text"], input:not([type])');
+      var target = null;
+      for (var i = 0; i < inputs.length; i++) {
+        var el = inputs[i];
+        var s = ((el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.id || '') + ' ' + (el.className || '')).toLowerCase();
+        if (s.indexOf('coupon') !== -1 || s.indexOf('promo') !== -1 || s.indexOf('voucher') !== -1 ||
+            s.indexOf('كوبون') !== -1 || s.indexOf('خصم') !== -1 || s.indexOf('قسيم') !== -1 || s.indexOf('رمز') !== -1) {
+          target = el;
+          break;
+        }
+      }
+      if (!target) return 'COPIED_ONLY';
+      var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+      if (desc && desc.set) {
+        desc.set.call(target, code);
+      } else {
+        target.value = code;
+      }
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.focus();
+
+      var scope = target.parentNode;
+      var applyBtn = null;
+      for (var d = 0; d < 4 && scope && !applyBtn; d++) {
+        var btns = scope.querySelectorAll ? scope.querySelectorAll('button, a, [role="button"], span[class*="btn"]') : [];
+        for (var j = 0; j < btns.length; j++) {
+          var b = btns[j];
+          if (b === target || b.id === 'seloo-bulk-btn') continue;
+          var bt = ((b.innerText || b.textContent || '') + ' ' + (b.className || '')).toLowerCase();
+          if (/apply|submit|تطبيق|استخدام|تفعيل|تأكيد|موافق/.test(bt)) {
+            applyBtn = b;
+            break;
+          }
+        }
+        scope = scope.parentNode;
+      }
+      if (applyBtn) {
+        setTimeout(function () {
+          try { applyBtn.click(); } catch (e) {}
+        }, 120);
+        return 'APPLIED_AND_CLICKED';
+      }
+      return 'FILLED';
+    } catch (e) {
+      return 'COPIED_ONLY';
+    }
+  };
 
   /// فاحص استبعاد الكوبونات الحي داخل سلة / صفحة الدفع في شي إن
   window.__selooInspectCouponCart = function () {

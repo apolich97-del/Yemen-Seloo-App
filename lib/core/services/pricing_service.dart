@@ -3,6 +3,34 @@ import '../models/cart.dart';
 import '../models/currency.dart';
 import '../models/order.dart';
 
+class KsaShipmentWeight {
+  final String id;
+  final int pieces;
+  const KsaShipmentWeight({required this.id, required this.pieces});
+}
+
+class KsaTripAllocation {
+  final Map<String, double> costByShipmentIdSar;
+  final double costPerPieceSar;
+  final int totalPieces;
+  const KsaTripAllocation({
+    required this.costByShipmentIdSar,
+    required this.costPerPieceSar,
+    required this.totalPieces,
+  });
+}
+
+class CourierCashNetSummary {
+  final double grossCollected;
+  final double commissionAmount;
+  final double netHandoverAmount;
+  const CourierCashNetSummary({
+    required this.grossCollected,
+    required this.commissionAmount,
+    required this.netHandoverAmount,
+  });
+}
+
 /// نتيجة تقدير السعر — تُعرض في شاشة الملخص، وتوحّد أسعار الصرف (سعودي / دولار / شمال / جنوب).
 class PriceEstimate {
   final double subtotalSar;
@@ -374,6 +402,90 @@ class PricingService {
       eligibleSubtotalSar: eligibleSubtotal,
       excludedItemsCount: excludedCount,
       itemDiscounts: itemDiscounts,
+    );
+  }
+
+  /// توزيع تكلفة رحلة الشحن الخارجي (السعودية ← اليمن) آلياً بدقة الهللة
+  /// حسب عدد القطع (`by_pieces`) أو بالتساوي (`equal`) مع حفظ المجموع بالهللة.
+  static KsaTripAllocation allocateKsaTripCosts({
+    required double totalCostSar,
+    required List<KsaShipmentWeight> shipments,
+    String mode = 'by_pieces',
+  }) {
+    if (shipments.isEmpty) {
+      return const KsaTripAllocation(
+        costByShipmentIdSar: {},
+        costPerPieceSar: 0,
+        totalPieces: 0,
+      );
+    }
+    final totalPieces =
+        shipments.fold<int>(0, (s, e) => s + (e.pieces > 0 ? e.pieces : 0));
+    final cleanCost = totalCostSar > 0 ? totalCostSar : 0.0;
+    final totalHalala = (cleanCost * 100).round();
+    if (totalHalala <= 0) {
+      return KsaTripAllocation(
+        costByShipmentIdSar: {for (final s in shipments) s.id: 0.0},
+        costPerPieceSar: 0.0,
+        totalPieces: totalPieces,
+      );
+    }
+
+    final weights = <int>[];
+    for (final s in shipments) {
+      weights.add(mode == 'equal' ? 1 : (s.pieces > 0 ? s.pieces : 1));
+    }
+    final weightSum = weights.fold<int>(0, (a, b) => a + b);
+    final safeDenom = weightSum > 0 ? weightSum : shipments.length;
+
+    final rawShares = List<double>.generate(
+      shipments.length,
+      (i) => (totalHalala * weights[i]) / safeDenom,
+    );
+    final floorShares = rawShares.map((v) => v.floor()).toList();
+    var remainder = totalHalala - floorShares.fold<int>(0, (a, b) => a + b);
+
+    final idxByRem = List<int>.generate(shipments.length, (i) => i)
+      ..sort((a, b) =>
+          (rawShares[b] - floorShares[b]).compareTo(rawShares[a] - floorShares[a]));
+    for (var i = 0; i < idxByRem.length && remainder > 0; i++) {
+      floorShares[idxByRem[i]] += 1;
+      remainder -= 1;
+    }
+
+    final map = <String, double>{};
+    for (var i = 0; i < shipments.length; i++) {
+      map[shipments[i].id] = floorShares[i] / 100.0;
+    }
+    final perPiece = totalPieces > 0
+        ? ((cleanCost / totalPieces) * 100).round() / 100.0
+        : 0.0;
+    return KsaTripAllocation(
+      costByShipmentIdSar: map,
+      costPerPieceSar: perPiece,
+      totalPieces: totalPieces,
+    );
+  }
+
+  /// حاسبة الكاش وخصم عمولة المندوب تلقائياً: الصافي المستحق توريده للخزينة.
+  static CourierCashNetSummary computeCourierCashNet({
+    required double collectedAmount,
+    double commissionAmount = 0,
+    double commissionRate = 0,
+  }) {
+    final gross = collectedAmount > 0 ? collectedAmount : 0.0;
+    var comm = commissionAmount > 0
+        ? commissionAmount
+        : (commissionRate > 0 ? gross * (commissionRate / 100.0) : 0.0);
+    if (comm < 0) comm = 0.0;
+    if (comm > gross) comm = gross;
+    final roundedGross = (gross * 100).round() / 100.0;
+    final roundedComm = (comm * 100).round() / 100.0;
+    final roundedNet = ((roundedGross - roundedComm).clamp(0.0, roundedGross) * 100).round() / 100.0;
+    return CourierCashNetSummary(
+      grossCollected: roundedGross,
+      commissionAmount: roundedComm,
+      netHandoverAmount: roundedNet,
     );
   }
 }

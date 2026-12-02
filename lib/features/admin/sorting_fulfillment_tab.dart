@@ -40,7 +40,7 @@ class SortingFulfillmentTab extends StatefulWidget {
 
 class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
     with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 5, vsync: this);
+  late final TabController _tabs = TabController(length: 6, vsync: this);
   late final ManagerOpsService _ops = Get.isRegistered<ManagerOpsService>()
       ? Get.find<ManagerOpsService>()
       : Get.put(ManagerOpsService(), permanent: true);
@@ -207,6 +207,10 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
                                   text:
                                       '🛵 التوصيل والتحصيل (${collections.length})',
                                 ),
+                                Tab(
+                                  text:
+                                      '🚛 رحلات KSA (${shipments.where((s) => s.ksaShippingStatus == "in_transit_to_yemen").length})',
+                                ),
                               ],
                             ),
                           ),
@@ -222,6 +226,7 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
                                   canGovShipping: canGovShipping,
                                   onCopy: _copy,
                                   onZoom: _zoomImage,
+                                  onOpenKsaTrips: () => _tabs.animateTo(5),
                                 ),
                                 _Stage7SorterView(
                                   ops: _ops,
@@ -259,6 +264,14 @@ class _SortingFulfillmentTabState extends State<SortingFulfillmentTab>
                                   onCopy: _copy,
                                   onZoom: _zoomImage,
                                 ),
+                                _KsaToHqTripsView(
+                                  ops: _ops,
+                                  shipments: shipments,
+                                  staffName: staffName,
+                                  canAccounting: canAccounting,
+                                  pickImage: _pickCompressedImage,
+                                  onZoom: _zoomImage,
+                                ),
                               ],
                             ),
                           ),
@@ -287,6 +300,7 @@ class _Stage6PrepView extends StatefulWidget {
   final bool canGovShipping;
   final void Function(String text, String label) onCopy;
   final void Function(BuildContext ctx, String url, String title) onZoom;
+  final VoidCallback? onOpenKsaTrips;
 
   const _Stage6PrepView({
     required this.ops,
@@ -296,6 +310,7 @@ class _Stage6PrepView extends StatefulWidget {
     required this.canGovShipping,
     required this.onCopy,
     required this.onZoom,
+    this.onOpenKsaTrips,
   });
 
   @override
@@ -766,21 +781,42 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
         const SizedBox(height: 8),
         Container(
           margin: const EdgeInsets.only(bottom: 8),
-          child: SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 11),
+          child: Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                  ),
+                  icon: const Icon(Icons.qr_code_scanner, size: 18),
+                  label: const Text(
+                    '📷 مسح باركود للإسناد السريع',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900),
+                  ),
+                  onPressed: _scanShipmentForDispatch,
+                ),
               ),
-              icon: const Icon(Icons.qr_code_scanner, size: 19),
-              label: const Text(
-                '📷 مسح باركود الشحنة للإسناد السريع (المرسل)',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900),
-              ),
-              onPressed: _scanShipmentForDispatch,
-            ),
+              if (widget.onOpenKsaTrips != null) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
+                    ),
+                    icon: const Icon(Icons.local_shipping_outlined, size: 17),
+                    label: const Text(
+                      '🚛 رحلات KSA',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
+                    ),
+                    onPressed: widget.onOpenKsaTrips,
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
         Row(
@@ -974,6 +1010,44 @@ class _Stage6PrepViewState extends State<_Stage6PrepView> {
                     if (s.govWaybillNo.isNotEmpty)
                       _chip('📄 بوليصة ${s.govWaybillNo}'),
                     _chip(s.milestone.labelAr),
+                    if (s.ksaStatusBadgeAr.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: (s.ksaShippingStatus == 'hq_received'
+                                  ? AppColors.success
+                                  : T.warning)
+                              .withOpacity(.14),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          s.ksaStatusBadgeAr,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w900,
+                            color: s.ksaShippingStatus == 'hq_received'
+                                ? AppColors.success
+                                : T.warning,
+                          ),
+                        ),
+                      ),
+                    if (s.ksaShippingCostSar > 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary.withOpacity(.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '💸 نقل KSA: ${s.ksaShippingCostSar.toStringAsFixed(2)} ر.س'
+                          '${s.ksaCostPerPieceSar > 0 ? " (${s.ksaCostPerPieceSar.toStringAsFixed(2)}/قطعة)" : ""}',
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w900,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
                 if (s.linkedItems.isNotEmpty) ...[
@@ -3965,6 +4039,16 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
           ? fromCustody!.collectedAmount.toStringAsFixed(0)
           : '',
     );
+    final commAmtCtrl = TextEditingController(
+      text: (fromCustody?.courierCommissionAmount ?? 0) > 0
+          ? fromCustody!.courierCommissionAmount.toStringAsFixed(0)
+          : '',
+    );
+    final commRateCtrl = TextEditingController(
+      text: (fromCustody?.courierCommissionRate ?? 0) > 0
+          ? fromCustody!.courierCommissionRate.toStringAsFixed(1)
+          : '',
+    );
     final refCtrl = TextEditingController(text: fromCustody?.refNo ?? '');
     final noteCtrl = TextEditingController(text: fromCustody?.note ?? '');
     String method = fromCustody?.method ?? 'cash';
@@ -4130,10 +4214,79 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                             decimal: true),
                         decoration:
                             const InputDecoration(labelText: 'المبلغ المحصل'),
+                        onChanged: (_) => setSt(() {}),
                       ),
                     ),
                   ],
                 ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: commAmtCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'عمولة المندوب (مبلغ ثابت)',
+                          hintText: '0',
+                        ),
+                        onChanged: (_) => setSt(() {}),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: commRateCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'أو نسبة العمولة %',
+                          hintText: 'مثال: 5',
+                        ),
+                        onChanged: (_) => setSt(() {}),
+                      ),
+                    ),
+                  ],
+                ),
+                Builder(builder: (_) {
+                  final calc = PricingService.computeCourierCashNet(
+                    collectedAmount: double.tryParse(amtCtrl.text.trim()) ?? 0,
+                    commissionAmount:
+                        double.tryParse(commAmtCtrl.text.trim()) ?? 0,
+                    commissionRate:
+                        double.tryParse(commRateCtrl.text.trim()) ?? 0,
+                  );
+                  return Container(
+                    margin: const EdgeInsets.only(top: 6),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: AppColors.success.withOpacity(.09),
+                      borderRadius: BorderRadius.circular(10),
+                      border:
+                          Border.all(color: AppColors.success.withOpacity(.3)),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '🧮 حاسبة الكاش: خصم عمولة ${calc.commissionAmount.toStringAsFixed(0)}',
+                            style: TextStyle(fontSize: 11, color: T.muted),
+                          ),
+                        ),
+                        Text(
+                          'الصافي للخزينة: ${calc.netHandoverAmount.toStringAsFixed(0)}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w900,
+                            color: AppColors.success,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
                 const SizedBox(height: 8),
                 const Text('📍 مكان التسليم (طبيعة المجتمع اليمني):',
                     style:
@@ -4314,6 +4467,24 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                       method: method,
                       collectedAmount:
                           double.tryParse(amtCtrl.text.trim()) ?? 0,
+                      courierCommissionAmount: PricingService.computeCourierCashNet(
+                        collectedAmount:
+                            double.tryParse(amtCtrl.text.trim()) ?? 0,
+                        commissionAmount:
+                            double.tryParse(commAmtCtrl.text.trim()) ?? 0,
+                        commissionRate:
+                            double.tryParse(commRateCtrl.text.trim()) ?? 0,
+                      ).commissionAmount,
+                      courierCommissionRate:
+                          double.tryParse(commRateCtrl.text.trim()) ?? 0,
+                      netHandoverAmount: PricingService.computeCourierCashNet(
+                        collectedAmount:
+                            double.tryParse(amtCtrl.text.trim()) ?? 0,
+                        commissionAmount:
+                            double.tryParse(commAmtCtrl.text.trim()) ?? 0,
+                        commissionRate:
+                            double.tryParse(commRateCtrl.text.trim()) ?? 0,
+                      ).netHandoverAmount,
                       currencyKey: currencyKey,
                       refNo: refCtrl.text.trim(),
                       receiptImageUrl: receiptUrl,
@@ -4348,6 +4519,11 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
     final transferSum = records
         .where((r) => r.method != 'cash')
         .fold<double>(0, (s, r) => s + r.collectedAmount);
+    final commSum = records.fold<double>(
+        0, (s, r) => s + r.effectiveCommission);
+    final netCashSum = records
+        .where((r) => r.method == 'cash')
+        .fold<double>(0, (s, r) => s + r.effectiveNetHandover);
 
     await showDialog<void>(
       context: context,
@@ -4365,9 +4541,17 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                     style: const TextStyle(
                         fontSize: 12, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 6),
-                Text('💵 إجمالي الكاش المطلوب توريده: ${cashSum.toStringAsFixed(0)}',
+                Text('💵 إجمالي الكاش المحصل: ${cashSum.toStringAsFixed(0)}',
                     style: const TextStyle(
-                        fontSize: 12,
+                        fontSize: 11.5, fontWeight: FontWeight.w800)),
+                Text('🧮 عمولة المندوب المخصومة: -${commSum.toStringAsFixed(0)}',
+                    style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: T.warning)),
+                Text('✅ صافي الكاش المطلوب توريده للخزينة: ${netCashSum.toStringAsFixed(0)}',
+                    style: const TextStyle(
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w900,
                         color: AppColors.success)),
                 Text('🏦 إجمالي الحوالات/السندات: ${transferSum.toStringAsFixed(0)}',
@@ -4456,6 +4640,12 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
     final transferTotal = widget.collections
         .where((c) => c.custodyStatus != 'in_custody' && c.method != 'cash')
         .fold<double>(0, (s, c) => s + c.collectedAmount);
+    final totalCommission = widget.collections
+        .where((c) => c.custodyStatus != 'in_custody')
+        .fold<double>(0, (s, c) => s + c.effectiveCommission);
+    final netCashAfterCommission = widget.collections
+        .where((c) => c.custodyStatus != 'in_custody' && c.method == 'cash')
+        .fold<double>(0, (s, c) => s + c.effectiveNetHandover);
     final custodyCount =
         widget.collections.where((c) => c.custodyStatus == 'in_custody').length;
     final unsettledDelivered = widget.collections
@@ -4539,6 +4729,33 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                     ],
                   ),
                 ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withOpacity(.08),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '🧮 حاسبة الكاش: خصم عمولة المناديب (-${totalCommission.toStringAsFixed(0)})',
+                        style: TextStyle(fontSize: 11, color: T.muted),
+                      ),
+                    ),
+                    Text(
+                      'صافي الخزينة: ${netCashAfterCommission.toStringAsFixed(0)}',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w900,
+                        color: AppColors.success,
+                      ),
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 10),
               Row(
@@ -4656,7 +4873,7 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                         ),
                       ),
                       Text(
-                        'كاش: ${cash.toStringAsFixed(0)}',
+                        'صافي كاش: ${recs.where((r) => r.method == 'cash').fold<double>(0, (s, r) => s + r.effectiveNetHandover).toStringAsFixed(0)}',
                         style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w900,
@@ -4666,7 +4883,7 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'حوالات: ${transfer.toStringAsFixed(0)} · الطلبات: ${recs.map((r) => r.orderNo).join("، ")}',
+                    'إجمالي كاش: ${cash.toStringAsFixed(0)} · عمولة مخصومة: -${recs.fold<double>(0, (s, r) => s + r.effectiveCommission).toStringAsFixed(0)} · حوالات: ${transfer.toStringAsFixed(0)} · الطلبات: ${recs.map((r) => r.orderNo).join("، ")}',
                     style: TextStyle(fontSize: 11, color: T.muted),
                   ),
                   if (widget.canAccounting) ...[
@@ -5089,6 +5306,892 @@ class _LivePreviewCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 6. رحلات الشحن الخارجي (السعودية ← مقر الشركة باليمن)
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _KsaToHqTripsView extends StatefulWidget {
+  final ManagerOpsService ops;
+  final List<SheinShipment> shipments;
+  final String staffName;
+  final bool canAccounting;
+  final Future<String> Function() pickImage;
+  final void Function(BuildContext ctx, String url, String title) onZoom;
+
+  const _KsaToHqTripsView({
+    required this.ops,
+    required this.shipments,
+    required this.staffName,
+    required this.canAccounting,
+    required this.pickImage,
+    required this.onZoom,
+  });
+
+  @override
+  State<_KsaToHqTripsView> createState() => _KsaToHqTripsViewState();
+}
+
+class _KsaToHqTripsViewState extends State<_KsaToHqTripsView> {
+  Future<void> _openCarrierDialog([KsaCarrier? existing]) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final phoneCtrl = TextEditingController(text: existing?.phone ?? '');
+    final costCtrl = TextEditingController(
+      text: (existing?.unitCostSar ?? 0) > 0
+          ? existing!.unitCostSar.toStringAsFixed(2)
+          : '',
+    );
+    final noteCtrl = TextEditingController(text: existing?.notes ?? '');
+    String costUnit = existing?.costUnit ?? 'carton';
+
+    await showDialog<void>(
+      context: context,
+      builder: (dctx) => StatefulBuilder(
+        builder: (dctx, setSt) => AlertDialog(
+          title: Text(
+            existing == null
+                ? '🚛 إضافة مكتب شحن / سائق (السعودية)'
+                : '✏️ تعديل بيانات ${existing.name}',
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اسم مكتب الشحن أو السائق *',
+                    hintText: 'مثال: مكتب الصقر / السائق أبو محمد',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(
+                    labelText: 'رقم الجوال (السعودية / اليمن)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: costUnit,
+                  decoration: const InputDecoration(labelText: 'وحدة التسعير'),
+                  items: const [
+                    DropdownMenuItem(value: 'carton', child: Text('لكل كرتونة')),
+                    DropdownMenuItem(value: 'kg', child: Text('لكل كيلو (KG)')),
+                  ],
+                  onChanged: (v) => setSt(() => costUnit = v ?? 'carton'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: costCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'سعر الوحدة الافتراضي (ر.س)',
+                    hintText: 'مثال: 50',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: noteCtrl,
+                  decoration: const InputDecoration(labelText: 'ملاحظات (اختياري)'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dctx).pop(),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton.icon(
+              icon: const Icon(Icons.save_outlined, size: 17),
+              label: const Text('حفظ المكتب/السائق ✓'),
+              onPressed: () async {
+                final name = nameCtrl.text.trim();
+                if (name.isEmpty) {
+                  Get.snackbar('تنبيه', 'أدخل اسم مكتب الشحن أو السائق أولاً');
+                  return;
+                }
+                final now = DateTime.now();
+                await widget.ops.saveKsaCarrier(
+                  KsaCarrier(
+                    id: existing?.id ?? '',
+                    name: name,
+                    phone: phoneCtrl.text.trim(),
+                    costUnit: costUnit,
+                    unitCostSar: double.tryParse(costCtrl.text.trim()) ?? 0,
+                    notes: noteCtrl.text.trim(),
+                    active: true,
+                    createdAt: existing?.createdAt ?? now,
+                    updatedAt: now,
+                  ),
+                );
+                if (dctx.mounted) Navigator.of(dctx).pop();
+                Get.snackbar('تم الحفظ ✓', 'حُفظت بيانات $name بنجاح');
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openCreateTripSheet(List<KsaCarrier> carriers) async {
+    KsaCarrier? selectedCarrier = carriers.isNotEmpty ? carriers.first : null;
+    final carrierNameCtrl =
+        TextEditingController(text: selectedCarrier?.name ?? '');
+    final carrierPhoneCtrl =
+        TextEditingController(text: selectedCarrier?.phone ?? '');
+    String costUnit = selectedCarrier?.costUnit ?? 'carton';
+    final unitCountCtrl = TextEditingController(text: '1');
+    final unitCostCtrl = TextEditingController(
+      text: (selectedCarrier?.unitCostSar ?? 0) > 0
+          ? selectedCarrier!.unitCostSar.toStringAsFixed(2)
+          : '0',
+    );
+    final totalCostCtrl = TextEditingController(
+      text: (selectedCarrier?.unitCostSar ?? 0) > 0
+          ? selectedCarrier!.unitCostSar.toStringAsFixed(2)
+          : '',
+    );
+    final rateCtrl = TextEditingController(text: '140');
+    final noteCtrl = TextEditingController();
+    String allocationMode = 'by_pieces';
+    String receiptUrl = '';
+    bool showAllShipments = false;
+
+    final eligiblePool = widget.shipments
+        .where((s) => s.ksaShippingStatus != 'hq_received')
+        .toList();
+    final initialPool =
+        eligiblePool.isNotEmpty ? eligiblePool : widget.shipments;
+    final selectedIds = <String>{};
+
+    void recalcFromUnits() {
+      final units = double.tryParse(unitCountCtrl.text.trim()) ?? 0;
+      final rate = double.tryParse(unitCostCtrl.text.trim()) ?? 0;
+      if (units > 0 && rate > 0) {
+        totalCostCtrl.text = (units * rate).toStringAsFixed(2);
+      }
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: T.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sctx) => StatefulBuilder(
+        builder: (sctx, setSt) {
+          final visibleShips = showAllShipments ? widget.shipments : initialPool;
+          final pickedShips = widget.shipments
+              .where((s) => selectedIds.contains(s.id))
+              .toList();
+          final totalCostSar = double.tryParse(totalCostCtrl.text.trim()) ?? 0;
+          final previewAlloc = PricingService.allocateKsaTripCosts(
+            totalCostSar: totalCostSar,
+            shipments: pickedShips
+                .map((s) => KsaShipmentWeight(
+                      id: s.id,
+                      pieces: s.sectionPieces > 0 ? s.sectionPieces : 1,
+                    ))
+                .toList(),
+            mode: allocationMode,
+          );
+
+          return Padding(
+            padding: EdgeInsets.only(
+              left: 16,
+              right: 16,
+              top: 14,
+              bottom: MediaQuery.of(sctx).viewInsets.bottom + 18,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    '🚛 تسيير رحلة شحن من السعودية إلى مقر الشركة',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'اختر المكتب/السائق، حدد الشحنات الجاهزة في السعودية، وأدخل التكلفة الإجمالية ليتم توزيعها آلياً على كل طلب.',
+                    style: TextStyle(fontSize: 11, color: T.muted),
+                  ),
+                  const SizedBox(height: 10),
+                  if (carriers.isNotEmpty) ...[
+                    DropdownButtonFormField<KsaCarrier>(
+                      value: selectedCarrier,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                          labelText: 'اختر مكتب الشحن / السائق المحفوظ'),
+                      items: carriers
+                          .map((c) => DropdownMenuItem<KsaCarrier>(
+                                value: c,
+                                child: Text(
+                                  '${c.name} (${c.unitCostSar.toStringAsFixed(0)} ر.س/${c.costUnitAr})',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ))
+                          .toList(),
+                      onChanged: (c) {
+                        if (c == null) return;
+                        setSt(() {
+                          selectedCarrier = c;
+                          carrierNameCtrl.text = c.name;
+                          carrierPhoneCtrl.text = c.phone;
+                          costUnit = c.costUnit;
+                          unitCostCtrl.text = c.unitCostSar.toStringAsFixed(2);
+                          recalcFromUnits();
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: carrierNameCtrl,
+                          decoration: const InputDecoration(
+                              labelText: 'اسم المكتب / السائق *'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: carrierPhoneCtrl,
+                          keyboardType: TextInputType.phone,
+                          decoration:
+                              const InputDecoration(labelText: 'رقم الجوال'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: unitCountCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          decoration: InputDecoration(
+                            labelText: costUnit == 'kg'
+                                ? 'الوزن (كيلو)'
+                                : 'عدد الكراتين',
+                          ),
+                          onChanged: (_) => setSt(recalcFromUnits),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: unitCostCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          decoration:
+                              const InputDecoration(labelText: 'سعر الوحدة ر.س'),
+                          onChanged: (_) => setSt(recalcFromUnits),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: totalCostCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          decoration: const InputDecoration(
+                              labelText: 'التكلفة الإجمالية ر.س *'),
+                          onChanged: (_) => setSt(() {}),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Wrap(
+                          spacing: 6,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('حسب القطع',
+                                  style: TextStyle(fontSize: 11)),
+                              selected: allocationMode == 'by_pieces',
+                              onSelected: (_) =>
+                                  setSt(() => allocationMode = 'by_pieces'),
+                            ),
+                            ChoiceChip(
+                              label: const Text('بالتساوي',
+                                  style: TextStyle(fontSize: 11)),
+                              selected: allocationMode == 'equal',
+                              onSelected: (_) =>
+                                  setSt(() => allocationMode = 'equal'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 105,
+                        child: TextField(
+                          controller: rateCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          decoration: const InputDecoration(
+                            labelText: 'صرف SAR←YER',
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Text(
+                        '📦 الشحنات المرتبطة بالرحلة (${selectedIds.length}/${visibleShips.length}):',
+                        style: const TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w900),
+                      ),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () =>
+                            setSt(() => showAllShipments = !showAllShipments),
+                        child: Text(
+                          showAllShipments ? 'الجاهزة فقط' : 'عرض الكل',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 190),
+                    decoration: BoxDecoration(
+                      color: T.card,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: T.border),
+                    ),
+                    child: visibleShips.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Text(
+                              'لا توجد شحنات متاحة للربط حالياً.',
+                              style: TextStyle(fontSize: 11.5, color: T.muted),
+                            ),
+                          )
+                        : ListView.builder(
+                            shrinkWrap: true,
+                            itemCount: visibleShips.length,
+                            itemBuilder: (_, idx) {
+                              final sh = visibleShips[idx];
+                              final checked = selectedIds.contains(sh.id);
+                              final allocVal =
+                                  previewAlloc.costByShipmentIdSar[sh.id] ?? 0;
+                              return CheckboxListTile(
+                                dense: true,
+                                value: checked,
+                                onChanged: (v) => setSt(() {
+                                  if (v == true) {
+                                    selectedIds.add(sh.id);
+                                  } else {
+                                    selectedIds.remove(sh.id);
+                                  }
+                                }),
+                                title: Text(
+                                  '${sh.sheinOrderNo.isNotEmpty ? sh.sheinOrderNo : sh.customerLabel} · ${sh.sectionPieces} قطعة',
+                                  style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800),
+                                ),
+                                subtitle: Text(
+                                  '${sh.trackingNo.isNotEmpty ? "تتبع: ${sh.trackingNo}" : sh.statusStageAr}'
+                                  '${checked && allocVal > 0 ? " · حصة التكلفة: ${allocVal.toStringAsFixed(2)} ر.س" : ""}',
+                                  style:
+                                      TextStyle(fontSize: 10.5, color: T.muted),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                  if (pickedShips.isNotEmpty && totalCostSar > 0) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withOpacity(.09),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '📊 توزيع التكلفة: ${pickedShips.length} شحنات (${previewAlloc.totalPieces} قطعة) · تكلفة القطعة: ${previewAlloc.costPerPieceSar.toStringAsFixed(2)} ر.س',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: noteCtrl,
+                    decoration:
+                        const InputDecoration(labelText: 'ملاحظات الرحلة / رقم الكراتين'),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: Icon(
+                      receiptUrl.isEmpty
+                          ? Icons.receipt_long_outlined
+                          : Icons.check_circle_outline,
+                      size: 18,
+                    ),
+                    label: Text(receiptUrl.isEmpty
+                        ? '📷 رفع صورة سند الاستلام من المكتب / السائق'
+                        : 'تم إرفاق صورة سند الاستلام ✓'),
+                    onPressed: () async {
+                      final img = await widget.pickImage();
+                      if (img.isNotEmpty) setSt(() => receiptUrl = img);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    icon: const Icon(Icons.local_shipping_outlined, size: 18),
+                    label: const Text(
+                        'تسيير الرحلة (في الطريق إلى اليمن) 🚚'),
+                    onPressed: () async {
+                      if (carrierNameCtrl.text.trim().isEmpty) {
+                        Get.snackbar('تنبيه', 'أدخل اسم مكتب الشحن أو السائق');
+                        return;
+                      }
+                      if (pickedShips.isEmpty) {
+                        Get.snackbar('تنبيه', 'اختر شحنة واحدة على الأقل للرحلة');
+                        return;
+                      }
+                      if (totalCostSar <= 0) {
+                        Get.snackbar('تنبيه', 'أدخل التكلفة الإجمالية للرحلة');
+                        return;
+                      }
+                      final trip = await widget.ops.createOrDispatchKsaTrip(
+                        carrier: selectedCarrier,
+                        carrierName: carrierNameCtrl.text.trim(),
+                        carrierPhone: carrierPhoneCtrl.text.trim(),
+                        costUnit: costUnit,
+                        unitCount:
+                            double.tryParse(unitCountCtrl.text.trim()) ?? 1,
+                        unitCostSar:
+                            double.tryParse(unitCostCtrl.text.trim()) ?? 0,
+                        totalCostSar: totalCostSar,
+                        sarToYerRate:
+                            double.tryParse(rateCtrl.text.trim()) ?? 140,
+                        allocationMode: allocationMode,
+                        shipments: pickedShips,
+                        receiptVoucherUrl: receiptUrl,
+                        notes: noteCtrl.text.trim(),
+                      );
+                      if (sctx.mounted) Navigator.of(sctx).pop();
+                      Get.snackbar(
+                        'تم تسيير الرحلة ✓',
+                        'رحلة ${trip.tripNo} في الطريق إلى اليمن بتكلفة ${trip.totalCostSar.toStringAsFixed(2)} ر.س',
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<List<KsaCarrier>>(
+      stream: widget.ops.watchKsaCarriers(),
+      builder: (context, carrierSnap) {
+        final carriers = carrierSnap.data ?? const <KsaCarrier>[];
+        return StreamBuilder<List<KsaShippingTrip>>(
+          stream: widget.ops.watchKsaTrips(),
+          builder: (context, tripSnap) {
+            final trips = tripSnap.data ?? const <KsaShippingTrip>[];
+            return StreamBuilder<List<AccountingExpenseRecord>>(
+              stream: widget.ops.watchAccountingExpenses(),
+              builder: (context, expSnap) {
+                final expenses =
+                    expSnap.data ?? const <AccountingExpenseRecord>[];
+                final totalExpSar =
+                    expenses.fold<double>(0, (s, e) => s + e.amountSar);
+
+                return ListView(
+                  padding: const EdgeInsets.all(12),
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: T.card,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: T.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            '🚛 إدارة رحلات الشحن الخارجي (السعودية ← مقر الشركة)',
+                            style: TextStyle(
+                                fontSize: 13.5, fontWeight: FontWeight.w900),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'حفظ مكاتب الشحن والسائقين، ربط شحنات السعودية برحلة واحدة، توزيع التكلفة آلياً على الطلبات، وتوثيق سند الاستلام وإغلاقها محاسبياً.',
+                            style: TextStyle(fontSize: 11, color: T.muted),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  icon: const Icon(Icons.add_business_outlined,
+                                      size: 16),
+                                  label: const Text('مكتب / سائق',
+                                      style: TextStyle(fontSize: 11.5)),
+                                  onPressed: () => _openCarrierDialog(),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                flex: 2,
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: AppColors.primary,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  icon: const Icon(
+                                      Icons.local_shipping_outlined,
+                                      size: 17),
+                                  label: const Text('+ رحلة شحن جديدة',
+                                      style: TextStyle(fontSize: 12)),
+                                  onPressed: () =>
+                                      _openCreateTripSheet(carriers),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // قاعدة بيانات مكاتب الشحن / السائقين
+                    Row(
+                      children: [
+                        const Text(
+                          '🏢 مكاتب الشحن والسائقون (السعودية)',
+                          style: TextStyle(
+                              fontSize: 12.5, fontWeight: FontWeight.w900),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '${carriers.length} مسجل',
+                          style: TextStyle(fontSize: 11, color: T.muted),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    if (carriers.isEmpty)
+                      _emptyBox(
+                        Icons.store_mall_directory_outlined,
+                        'لا توجد مكاتب شحن أو سائقين محفوظين بعد',
+                        'أضف مكتب الشحن أو السائق في السعودية مع رقم جواله وسعر الكرتونة أو الكيلو.',
+                      )
+                    else
+                      ...carriers.map((c) => Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: T.card,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: T.border),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.local_shipping_outlined,
+                                    color: AppColors.primary, size: 20),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        c.name,
+                                        style: const TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w900),
+                                      ),
+                                      Text(
+                                        '📞 ${c.phone.isEmpty ? "بدون رقم" : c.phone} · ${c.unitCostSar.toStringAsFixed(2)} ر.س / ${c.costUnitAr}',
+                                        style: TextStyle(
+                                            fontSize: 11, color: T.muted),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.edit_outlined, size: 18),
+                                  onPressed: () => _openCarrierDialog(c),
+                                ),
+                                IconButton(
+                                  icon: Icon(Icons.delete_outline,
+                                      size: 18, color: T.danger),
+                                  onPressed: () async {
+                                    await widget.ops.deleteKsaCarrier(c.id);
+                                    Get.snackbar('تم الحذف',
+                                        'حُذف ${c.name} من القائمة');
+                                  },
+                                ),
+                              ],
+                            ),
+                          )),
+                    const SizedBox(height: 12),
+
+                    // سجل رحلات الشحن (Trip Log)
+                    Row(
+                      children: [
+                        const Text(
+                          '🧾 سجل رحلات الشحن الخارجي (Trip Log)',
+                          style: TextStyle(
+                              fontSize: 12.5, fontWeight: FontWeight.w900),
+                        ),
+                        const Spacer(),
+                        if (expenses.isNotEmpty)
+                          _chip(
+                              'المحاسبة: ${expenses.length} قيد (${totalExpSar.toStringAsFixed(0)} ر.س)'),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    if (trips.isEmpty)
+                      _emptyBox(
+                        Icons.route_outlined,
+                        'لا توجد رحلات شحن مسجلة بعد',
+                        'أنشئ أول رحلة شحن لربط الشحنات المجهزة بالسعودية وتوزيع تكلفة النقل تلقائياً.',
+                      ),
+                    ...trips.map((trip) {
+                      final isReceived = trip.status == 'hq_received';
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: T.card,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: isReceived
+                                ? AppColors.success.withOpacity(.5)
+                                : T.warning.withOpacity(.55),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${trip.tripNo} · ${trip.carrierName}',
+                                    style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w900),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: (isReceived
+                                            ? AppColors.success
+                                            : T.warning)
+                                        .withOpacity(.14),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    trip.statusAr,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w900,
+                                      color: isReceived
+                                          ? AppColors.success
+                                          : T.warning,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                _chip(
+                                    '💸 الإجمالي: ${trip.totalCostSar.toStringAsFixed(2)} ر.س (${trip.totalCostYer.toStringAsFixed(0)} ر.ي)'),
+                                _chip(
+                                    '📦 ${trip.shipmentIds.length} شحنات · ${trip.totalPieces} قطعة'),
+                                _chip(
+                                    '⚖️ لكل قطعة: ${trip.costPerPieceSar.toStringAsFixed(2)} ر.س'),
+                                if (trip.carrierPhone.isNotEmpty)
+                                  _chip('📞 ${trip.carrierPhone}'),
+                              ],
+                            ),
+                            if (trip.shipmentIds.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: T.soft,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'توزيع التكلفة على الشحنات:',
+                                      style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    ...List.generate(trip.shipmentIds.length,
+                                        (idx) {
+                                      final sid = trip.shipmentIds[idx];
+                                      final lbl = idx <
+                                              trip.shipmentLabels.length
+                                          ? trip.shipmentLabels[idx]
+                                          : sid;
+                                      final alloc =
+                                          trip.costByShipmentSar[sid] ?? 0;
+                                      return Text(
+                                        '• $lbl — حصة الشحن: ${alloc.toStringAsFixed(2)} ر.س',
+                                        style: TextStyle(
+                                            fontSize: 11, color: T.muted),
+                                      );
+                                    }),
+                                  ],
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                if (trip.receiptVoucherUrl.isNotEmpty)
+                                  OutlinedButton.icon(
+                                    icon: const Icon(Icons.image_outlined,
+                                        size: 16),
+                                    label: const Text('سند الاستلام'),
+                                    onPressed: () => widget.onZoom(
+                                      context,
+                                      trip.receiptVoucherUrl,
+                                      'سند رحلة ${trip.tripNo}',
+                                    ),
+                                  ),
+                                if (trip.receiptVoucherUrl.isNotEmpty)
+                                  const SizedBox(width: 8),
+                                if (!isReceived)
+                                  Expanded(
+                                    child: ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: AppColors.success,
+                                        foregroundColor: Colors.white,
+                                      ),
+                                      icon: const Icon(
+                                          Icons.verified_outlined,
+                                          size: 17),
+                                      label: const Text(
+                                          '✅ تم الاستلام في مقر الشركة'),
+                                      onPressed: () async {
+                                        final ok = await showDialog<bool>(
+                                          context: context,
+                                          builder: (dctx) => AlertDialog(
+                                            title: Text(
+                                              'اعتماد وصول الرحلة ${trip.tripNo} لمقر الشركة',
+                                              style: const TextStyle(
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w900),
+                                            ),
+                                            content: Text(
+                                              'سيتم تحديث حالة جميع الشحنات المرتبطة وتسجيل مصروف ${trip.totalCostSar.toStringAsFixed(2)} ر.س في سجلات المحاسبة.',
+                                              style: TextStyle(
+                                                  fontSize: 12, color: T.muted),
+                                            ),
+                                            actions: [
+                                              TextButton(
+                                                onPressed: () =>
+                                                    Navigator.of(dctx).pop(false),
+                                                child: const Text('إلغاء'),
+                                              ),
+                                              ElevatedButton(
+                                                style: ElevatedButton.styleFrom(
+                                                  backgroundColor:
+                                                      AppColors.success,
+                                                ),
+                                                onPressed: () =>
+                                                    Navigator.of(dctx).pop(true),
+                                                child: const Text(
+                                                    'اعتماد الاستلام ✓'),
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                        if (ok != true) return;
+                                        await widget.ops.markKsaTripHqReceived(
+                                          trip: trip,
+                                          receivedByName: widget.staffName,
+                                        );
+                                        Get.snackbar(
+                                          'تم الاستلام في المقر ✓',
+                                          'أُغلقت رحلة ${trip.tripNo} وسُجّلت في المحاسبة تلقائياً',
+                                        );
+                                      },
+                                    ),
+                                  )
+                                else
+                                  Expanded(
+                                    child: Text(
+                                      '✓ اعتُمدت في المقر والمحاسبة بواسطة ${trip.hqReceivedBy.isEmpty ? "الإدارة" : trip.hqReceivedBy}',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppColors.success,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
+                );
+              },
+            );
+          },
+        );
+      },
     );
   }
 }

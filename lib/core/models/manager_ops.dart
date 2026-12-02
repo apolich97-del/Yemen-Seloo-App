@@ -719,6 +719,12 @@ class SheinShipment {
   final String govShippingOffice;
   final String govWaybillNo;
   final List<String> mergedFromIds;
+  final String ksaTripId;
+  final String ksaCarrierName;
+  final String ksaCarrierPhone;
+  final double ksaShippingCostSar;
+  final double ksaCostPerPieceSar;
+  final String ksaShippingStatus; // '' | in_transit_to_yemen | hq_received
   final String note;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -771,6 +777,12 @@ class SheinShipment {
     this.govShippingOffice = '',
     this.govWaybillNo = '',
     this.mergedFromIds = const [],
+    this.ksaTripId = '',
+    this.ksaCarrierName = '',
+    this.ksaCarrierPhone = '',
+    this.ksaShippingCostSar = 0,
+    this.ksaCostPerPieceSar = 0,
+    this.ksaShippingStatus = '',
     this.note = '',
     required this.createdAt,
     required this.updatedAt,
@@ -805,8 +817,15 @@ class SheinShipment {
     return revYer - costYer - commYer - shippingCostYer;
   }
 
+  String get ksaStatusBadgeAr => switch (ksaShippingStatus) {
+        'in_transit_to_yemen' => '🚚 في الطريق إلى اليمن',
+        'hq_received' => '🏢 تم الاستلام في مقر الشركة',
+        _ => '',
+      };
+
   String get statusStageAr {
     if (isHeld) return 'معلّقة (${holdReason.isEmpty ? "تعليق شحنة" : holdReason})';
+    if (ksaShippingStatus == 'in_transit_to_yemen') return 'في الطريق إلى اليمن';
     return switch (statusStage) {
         'division_prep' => 'تم التجهيز والتقسيم',
         'ordered' => 'تم الطلب في شي إن',
@@ -873,6 +892,12 @@ class SheinShipment {
       mergedFromIds: ((m['mergedFromIds'] as List?) ?? const [])
           .map((e) => e.toString())
           .toList(),
+      ksaTripId: (m['ksaTripId'] ?? '').toString(),
+      ksaCarrierName: (m['ksaCarrierName'] ?? '').toString(),
+      ksaCarrierPhone: (m['ksaCarrierPhone'] ?? '').toString(),
+      ksaShippingCostSar: (m['ksaShippingCostSar'] as num?)?.toDouble() ?? 0,
+      ksaCostPerPieceSar: (m['ksaCostPerPieceSar'] as num?)?.toDouble() ?? 0,
+      ksaShippingStatus: (m['ksaShippingStatus'] ?? '').toString(),
       note: (m['note'] ?? '').toString(),
       createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
       updatedAt: _parseTs(m['updatedAt']) ?? DateTime.now(),
@@ -928,6 +953,12 @@ class SheinShipment {
         'govShippingOffice': govShippingOffice,
         'govWaybillNo': govWaybillNo,
         'mergedFromIds': mergedFromIds,
+        'ksaTripId': ksaTripId,
+        'ksaCarrierName': ksaCarrierName,
+        'ksaCarrierPhone': ksaCarrierPhone,
+        'ksaShippingCostSar': ksaShippingCostSar,
+        'ksaCostPerPieceSar': ksaCostPerPieceSar,
+        'ksaShippingStatus': ksaShippingStatus,
         'note': note,
         'createdBy': createdBy,
       };
@@ -1143,6 +1174,9 @@ class DeliveryCollectionRecord {
   final String dropOffPhotoUrl;
   final String method; // cash | transfer
   final double collectedAmount;
+  final double courierCommissionAmount;
+  final double courierCommissionRate;
+  final double netHandoverAmount;
   final String currencyKey;
   final String refNo;
   final String receiptImageUrl;
@@ -1170,6 +1204,9 @@ class DeliveryCollectionRecord {
     this.dropOffPhotoUrl = '',
     this.method = 'cash',
     this.collectedAmount = 0,
+    this.courierCommissionAmount = 0,
+    this.courierCommissionRate = 0,
+    this.netHandoverAmount = 0,
     this.currencyKey = 'north',
     this.refNo = '',
     this.receiptImageUrl = '',
@@ -1190,6 +1227,34 @@ class DeliveryCollectionRecord {
         'office' => 'مكتب تسليم',
         _ => 'باب المنزل',
       };
+
+  double get effectiveNetHandover {
+    if (netHandoverAmount > 0 || courierCommissionAmount > 0) {
+      final v = netHandoverAmount > 0
+          ? netHandoverAmount
+          : (collectedAmount - courierCommissionAmount);
+      return v < 0 ? 0.0 : v;
+    }
+    if (courierCommissionRate > 0) {
+      final comm = collectedAmount * (courierCommissionRate / 100.0);
+      final v = collectedAmount - comm;
+      return v < 0 ? 0.0 : v;
+    }
+    return collectedAmount;
+  }
+
+  double get effectiveCommission {
+    if (courierCommissionAmount > 0) {
+      return courierCommissionAmount > collectedAmount
+          ? collectedAmount
+          : courierCommissionAmount;
+    }
+    if (courierCommissionRate > 0) {
+      final comm = collectedAmount * (courierCommissionRate / 100.0);
+      return comm > collectedAmount ? collectedAmount : comm;
+    }
+    return 0.0;
+  }
 
   String get custodyStatusAr => switch (custodyStatus) {
         'in_custody' => 'عهدة مع المندوب',
@@ -1214,6 +1279,11 @@ class DeliveryCollectionRecord {
         dropOffPhotoUrl: (m['dropOffPhotoUrl'] ?? '').toString(),
         method: (m['method'] ?? 'cash').toString(),
         collectedAmount: (m['collectedAmount'] as num?)?.toDouble() ?? 0,
+        courierCommissionAmount:
+            (m['courierCommissionAmount'] as num?)?.toDouble() ?? 0,
+        courierCommissionRate:
+            (m['courierCommissionRate'] as num?)?.toDouble() ?? 0,
+        netHandoverAmount: (m['netHandoverAmount'] as num?)?.toDouble() ?? 0,
         currencyKey: (m['currencyKey'] ?? 'north').toString(),
         refNo: (m['refNo'] ?? '').toString(),
         receiptImageUrl: (m['receiptImageUrl'] ?? '').toString(),
@@ -1241,6 +1311,9 @@ class DeliveryCollectionRecord {
         'dropOffPhotoUrl': dropOffPhotoUrl,
         'method': method,
         'collectedAmount': collectedAmount,
+        'courierCommissionAmount': courierCommissionAmount,
+        'courierCommissionRate': courierCommissionRate,
+        'netHandoverAmount': effectiveNetHandover,
         'currencyKey': currencyKey,
         'refNo': refNo,
         'receiptImageUrl': receiptImageUrl,
@@ -1394,6 +1467,254 @@ class StaffAlertRecord {
       createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
     );
   }
+}
+
+
+/// مكتب الشحن أو السائق المعتمد في السعودية (KSA to HQ).
+class KsaCarrier {
+  final String id;
+  final String name;
+  final String phone;
+  final String costUnit; // carton | kg
+  final double unitCostSar;
+  final String notes;
+  final bool active;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  const KsaCarrier({
+    required this.id,
+    required this.name,
+    this.phone = '',
+    this.costUnit = 'carton',
+    this.unitCostSar = 0,
+    this.notes = '',
+    this.active = true,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  String get costUnitAr => costUnit == 'kg' ? 'كيلو' : 'كرتونة';
+
+  factory KsaCarrier.fromDoc(String id, Map<String, dynamic> m) => KsaCarrier(
+        id: id,
+        name: (m['name'] ?? '').toString(),
+        phone: (m['phone'] ?? '').toString(),
+        costUnit: (m['costUnit'] ?? 'carton').toString(),
+        unitCostSar: (m['unitCostSar'] as num?)?.toDouble() ?? 0,
+        notes: (m['notes'] ?? '').toString(),
+        active: (m['active'] as bool?) ?? true,
+        createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
+        updatedAt: _parseTs(m['updatedAt']) ?? DateTime.now(),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'name': name,
+        'phone': phone,
+        'costUnit': costUnit,
+        'unitCostSar': unitCostSar,
+        'notes': notes,
+        'active': active,
+      };
+}
+
+/// رحلة شحن خارجي من السعودية إلى مقر الشركة باليمن (Trip Log).
+class KsaShippingTrip {
+  final String id;
+  final String tripNo;
+  final String carrierId;
+  final String carrierName;
+  final String carrierPhone;
+  final String costUnit; // carton | kg
+  final double unitCount;
+  final double unitCostSar;
+  final double totalCostSar;
+  final double sarToYerRate;
+  final String allocationMode; // by_pieces | equal
+  final List<String> shipmentIds;
+  final List<String> shipmentLabels;
+  final int totalPieces;
+  final Map<String, double> costByShipmentSar;
+  final double costPerPieceSar;
+  final String receiptVoucherUrl;
+  final String status; // in_transit_to_yemen | hq_received
+  final DateTime dispatchedAt;
+  final DateTime? hqReceivedAt;
+  final String hqReceivedBy;
+  final String accountedExpenseId;
+  final String notes;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  const KsaShippingTrip({
+    required this.id,
+    this.tripNo = '',
+    this.carrierId = '',
+    this.carrierName = '',
+    this.carrierPhone = '',
+    this.costUnit = 'carton',
+    this.unitCount = 1,
+    this.unitCostSar = 0,
+    this.totalCostSar = 0,
+    this.sarToYerRate = 140,
+    this.allocationMode = 'by_pieces',
+    this.shipmentIds = const [],
+    this.shipmentLabels = const [],
+    this.totalPieces = 0,
+    this.costByShipmentSar = const {},
+    this.costPerPieceSar = 0,
+    this.receiptVoucherUrl = '',
+    this.status = 'in_transit_to_yemen',
+    required this.dispatchedAt,
+    this.hqReceivedAt,
+    this.hqReceivedBy = '',
+    this.accountedExpenseId = '',
+    this.notes = '',
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  String get statusAr => status == 'hq_received'
+      ? '🏢 تم الاستلام في مقر الشركة'
+      : '🚚 في الطريق إلى اليمن';
+
+  double get totalCostYer => totalCostSar * (sarToYerRate > 0 ? sarToYerRate : 140);
+
+  factory KsaShippingTrip.fromDoc(String id, Map<String, dynamic> m) {
+    final rawMap = (m['costByShipmentSar'] as Map?) ?? const {};
+    final costMap = <String, double>{};
+    rawMap.forEach((k, v) {
+      costMap[k.toString()] = (v as num?)?.toDouble() ?? 0.0;
+    });
+    return KsaShippingTrip(
+      id: id,
+      tripNo: (m['tripNo'] ?? '').toString(),
+      carrierId: (m['carrierId'] ?? '').toString(),
+      carrierName: (m['carrierName'] ?? '').toString(),
+      carrierPhone: (m['carrierPhone'] ?? '').toString(),
+      costUnit: (m['costUnit'] ?? 'carton').toString(),
+      unitCount: (m['unitCount'] as num?)?.toDouble() ?? 1,
+      unitCostSar: (m['unitCostSar'] as num?)?.toDouble() ?? 0,
+      totalCostSar: (m['totalCostSar'] as num?)?.toDouble() ?? 0,
+      sarToYerRate: (m['sarToYerRate'] as num?)?.toDouble() ?? 140,
+      allocationMode: (m['allocationMode'] ?? 'by_pieces').toString(),
+      shipmentIds: ((m['shipmentIds'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      shipmentLabels: ((m['shipmentLabels'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      totalPieces: (m['totalPieces'] as num?)?.toInt() ?? 0,
+      costByShipmentSar: costMap,
+      costPerPieceSar: (m['costPerPieceSar'] as num?)?.toDouble() ?? 0,
+      receiptVoucherUrl: (m['receiptVoucherUrl'] ?? '').toString(),
+      status: (m['status'] ?? 'in_transit_to_yemen').toString(),
+      dispatchedAt: _parseTs(m['dispatchedAt']) ?? DateTime.now(),
+      hqReceivedAt: _parseTs(m['hqReceivedAt']),
+      hqReceivedBy: (m['hqReceivedBy'] ?? '').toString(),
+      accountedExpenseId: (m['accountedExpenseId'] ?? '').toString(),
+      notes: (m['notes'] ?? '').toString(),
+      createdAt: _parseTs(m['createdAt']) ?? DateTime.now(),
+      updatedAt: _parseTs(m['updatedAt']) ?? DateTime.now(),
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'tripNo': tripNo,
+        'carrierId': carrierId,
+        'carrierName': carrierName,
+        'carrierPhone': carrierPhone,
+        'costUnit': costUnit,
+        'unitCount': unitCount,
+        'unitCostSar': unitCostSar,
+        'totalCostSar': totalCostSar,
+        'sarToYerRate': sarToYerRate,
+        'allocationMode': allocationMode,
+        'shipmentIds': shipmentIds,
+        'shipmentLabels': shipmentLabels,
+        'totalPieces': totalPieces,
+        'costByShipmentSar': costByShipmentSar,
+        'costPerPieceSar': costPerPieceSar,
+        'receiptVoucherUrl': receiptVoucherUrl,
+        'status': status,
+        'dispatchedAt': dispatchedAt.toIso8601String(),
+        if (hqReceivedAt != null) 'hqReceivedAt': hqReceivedAt!.toIso8601String(),
+        'hqReceivedBy': hqReceivedBy,
+        'accountedExpenseId': accountedExpenseId,
+        'notes': notes,
+      };
+}
+
+/// قيد مصروفات محاسبي معتمد (يُسجّل تلقائياً عند استلام رحلة الشحن في مقر الشركة).
+class AccountingExpenseRecord {
+  final String id;
+  final String category; // ksa_shipping
+  final String tripId;
+  final String tripNo;
+  final String title;
+  final String carrierName;
+  final double amountSar;
+  final double amountYer;
+  final double sarToYerRate;
+  final String receiptVoucherUrl;
+  final List<String> shipmentIds;
+  final String createdBy;
+  final DateTime occurredAt;
+  final String notes;
+
+  const AccountingExpenseRecord({
+    required this.id,
+    this.category = 'ksa_shipping',
+    this.tripId = '',
+    this.tripNo = '',
+    required this.title,
+    this.carrierName = '',
+    this.amountSar = 0,
+    this.amountYer = 0,
+    this.sarToYerRate = 140,
+    this.receiptVoucherUrl = '',
+    this.shipmentIds = const [],
+    this.createdBy = '',
+    required this.occurredAt,
+    this.notes = '',
+  });
+
+  factory AccountingExpenseRecord.fromDoc(
+          String id, Map<String, dynamic> m) =>
+      AccountingExpenseRecord(
+        id: id,
+        category: (m['category'] ?? 'ksa_shipping').toString(),
+        tripId: (m['tripId'] ?? '').toString(),
+        tripNo: (m['tripNo'] ?? '').toString(),
+        title: (m['title'] ?? '').toString(),
+        carrierName: (m['carrierName'] ?? '').toString(),
+        amountSar: (m['amountSar'] as num?)?.toDouble() ?? 0,
+        amountYer: (m['amountYer'] as num?)?.toDouble() ?? 0,
+        sarToYerRate: (m['sarToYerRate'] as num?)?.toDouble() ?? 140,
+        receiptVoucherUrl: (m['receiptVoucherUrl'] ?? '').toString(),
+        shipmentIds: ((m['shipmentIds'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        createdBy: (m['createdBy'] ?? '').toString(),
+        occurredAt: _parseTs(m['occurredAt']) ?? DateTime.now(),
+        notes: (m['notes'] ?? '').toString(),
+      );
+
+  Map<String, dynamic> toMap() => {
+        'category': category,
+        'tripId': tripId,
+        'tripNo': tripNo,
+        'title': title,
+        'carrierName': carrierName,
+        'amountSar': amountSar,
+        'amountYer': amountYer,
+        'sarToYerRate': sarToYerRate,
+        'receiptVoucherUrl': receiptVoucherUrl,
+        'shipmentIds': shipmentIds,
+        'createdBy': createdBy,
+        'occurredAt': occurredAt.toIso8601String(),
+        'notes': notes,
+      };
 }
 
 DateTime? _parseTs(dynamic v) {

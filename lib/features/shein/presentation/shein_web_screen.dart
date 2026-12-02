@@ -54,8 +54,8 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
   String _queueCouponLabel = '';
   String _queueCouponChannel = '';
 
-  Future<void> _tryApplyQueueCoupon() async {
-    final code = _queueCouponCode.trim();
+  Future<void> _tryApplyQueueCoupon([String? overrideCode]) async {
+    final code = (overrideCode ?? _queueCouponCode).trim();
     if (code.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: code));
     try {
@@ -63,11 +63,15 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
       final res = await _webViewController?.evaluateJavascript(source: '''
         (function(){
           var code = $safeCode;
+          if (typeof window.__selooApplyCoupon === 'function') {
+            var r = window.__selooApplyCoupon(code);
+            if (r && r !== 'COPIED_ONLY') return r;
+          }
           var inputs = Array.from(document.querySelectorAll('input[type="text"], input:not([type])'));
           var target = inputs.find(function(el){
             var s = ((el.placeholder||'') + ' ' + (el.name||'') + ' ' + (el.id||'') + ' ' + (el.className||'')).toLowerCase();
             return s.indexOf('coupon') !== -1 || s.indexOf('promo') !== -1 || s.indexOf('voucher') !== -1 ||
-                   s.indexOf('كوبون') !== -1 || s.indexOf('خصم') !== -1 || s.indexOf('رمز') !== -1;
+                   s.indexOf('كوبون') !== -1 || s.indexOf('خصم') !== -1 || s.indexOf('قسيم') !== -1 || s.indexOf('رمز') !== -1;
           });
           if (!target) return 'COPIED_ONLY';
           var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
@@ -79,7 +83,15 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
           return 'FILLED';
         })();
       ''');
-      if ('$res'.contains('FILLED')) {
+      final resStr = '$res';
+      if (resStr.contains('APPLIED_AND_CLICKED')) {
+        Get.snackbar(
+          'تم حقن وتطبيق الكوبون ✓',
+          'أُدخل الكود $code وتم الضغط على تطبيق في صفحة شي إن تلقائياً',
+        );
+        return;
+      }
+      if (resStr.contains('FILLED')) {
         Get.snackbar(
           'تم تعبئة الكوبون ✓',
           'وُضع الكود $code في خانة الكوبون بالصفحة (اضغط تطبيق في شي إن)',
@@ -92,6 +104,43 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
       _queueCouponChannel == 'app'
           ? 'ملاحظة: هذا كوبون تطبيق شي إن — الصقه في سلة التطبيق أو صفحة الدفع'
           : 'افتح السلة / صفحة الدفع والصق الكود مباشرة',
+    );
+  }
+
+  Future<void> _openQuickCouponInjectDialog() async {
+    final ctrl = TextEditingController(text: _queueCouponCode);
+    await showDialog<void>(
+      context: context,
+      builder: (dctx) => AlertDialog(
+        title: const Text(
+          '🎟️ حقن كوبون خصم في سلة شي إن',
+          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+        ),
+        content: TextField(
+          controller: ctrl,
+          textCapitalization: TextCapitalization.characters,
+          decoration: const InputDecoration(
+            labelText: 'كود الكوبون',
+            hintText: 'مثال: YEMEN25 أو VIP20',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dctx).pop(),
+            child: const Text('إلغاء'),
+          ),
+          ElevatedButton.icon(
+            icon: const Icon(Icons.bolt, size: 17),
+            label: const Text('حقن وتطبيق الآن'),
+            onPressed: () async {
+              final c = ctrl.text.trim();
+              if (c.isEmpty) return;
+              Navigator.of(dctx).pop();
+              await _tryApplyQueueCoupon(c);
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -695,6 +744,12 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
               icon: const Icon(Icons.publish_outlined, color: Colors.white, size: 20),
             ),
           ],
+          if (!_isCrawling)
+            IconButton(
+              tooltip: 'حقن كوبون خصم في السلة',
+              icon: const Icon(Icons.local_offer_outlined, color: Colors.white, size: 20),
+              onPressed: _openQuickCouponInjectDialog,
+            ),
           IconButton(
             tooltip: 'تحديث الصفحة',
             icon: const Icon(Icons.refresh),

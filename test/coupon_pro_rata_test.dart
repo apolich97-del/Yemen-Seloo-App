@@ -289,4 +289,104 @@ void main() {
       expect(decodedRecs.first.sortedAt?.hour, 14);
     });
   });
+
+  group('KSA-to-HQ Trip Cost Allocation & Courier Cash Net Calculator', () {
+    test('allocates trip cost by pieces conserving exact halalas', () {
+      final alloc = PricingService.allocateKsaTripCosts(
+        totalCostSar: 100.0,
+        shipments: const [
+          KsaShipmentWeight(id: 'sh_1', pieces: 1),
+          KsaShipmentWeight(id: 'sh_2', pieces: 2),
+          KsaShipmentWeight(id: 'sh_3', pieces: 3),
+        ],
+        mode: 'by_pieces',
+      );
+      expect(alloc.totalPieces, 6);
+      final sum = alloc.costByShipmentIdSar.values
+          .fold<double>(0, (a, b) => a + b);
+      expect((sum * 100).round(), 10000);
+      expect(alloc.costByShipmentIdSar['sh_1'], closeTo(16.67, 0.01));
+      expect(alloc.costByShipmentIdSar['sh_2'], closeTo(33.33, 0.01));
+      expect(alloc.costByShipmentIdSar['sh_3'], closeTo(50.00, 0.01));
+      expect(alloc.costPerPieceSar, closeTo(16.67, 0.01));
+    });
+
+    test('allocates trip cost equally across shipments conserving exact halalas', () {
+      final alloc = PricingService.allocateKsaTripCosts(
+        totalCostSar: 100.0,
+        shipments: const [
+          KsaShipmentWeight(id: 'a', pieces: 5),
+          KsaShipmentWeight(id: 'b', pieces: 1),
+          KsaShipmentWeight(id: 'c', pieces: 4),
+        ],
+        mode: 'equal',
+      );
+      final sum = alloc.costByShipmentIdSar.values
+          .fold<double>(0, (a, b) => a + b);
+      expect((sum * 100).round(), 10000);
+      expect(alloc.costByShipmentIdSar['a'], closeTo(33.34, 0.01));
+      expect(alloc.costByShipmentIdSar['b'], closeTo(33.33, 0.01));
+      expect(alloc.costByShipmentIdSar['c'], closeTo(33.33, 0.01));
+    });
+
+    test('computes courier cash net after fixed or percentage commission and clamps bounds', () {
+      final fixed = PricingService.computeCourierCashNet(
+        collectedAmount: 15000,
+        commissionAmount: 1500,
+      );
+      expect(fixed.grossCollected, 15000);
+      expect(fixed.commissionAmount, 1500);
+      expect(fixed.netHandoverAmount, 13500);
+
+      final pct = PricingService.computeCourierCashNet(
+        collectedAmount: 10000,
+        commissionRate: 5,
+      );
+      expect(pct.commissionAmount, 500);
+      expect(pct.netHandoverAmount, 9500);
+
+      final clamped = PricingService.computeCourierCashNet(
+        collectedAmount: 800,
+        commissionAmount: 1200,
+      );
+      expect(clamped.commissionAmount, 800);
+      expect(clamped.netHandoverAmount, 0);
+    });
+
+    test('serializes DeliveryCollectionRecord commission & SheinShipment KSA trip fields cleanly', () {
+      final rec = DeliveryCollectionRecord(
+        id: 'dc_1',
+        orderId: 'o_1',
+        orderNo: 'YS-901',
+        courierName: 'فراس',
+        method: 'cash',
+        collectedAmount: 25000,
+        courierCommissionAmount: 1200,
+        courierCommissionRate: 0,
+        netHandoverAmount: 23800,
+        deliveredAt: DateTime(2026, 6, 1),
+      );
+      final decoded = DeliveryCollectionRecord.fromDoc('dc_1', rec.toMap());
+      expect(decoded.courierCommissionAmount, 1200);
+      expect(decoded.effectiveNetHandover, 23800);
+
+      final ship = SheinShipment(
+        id: 'sh_ksa',
+        customerLabel: 'دفعة 1',
+        sectionPieces: 10,
+        ksaTripId: 'trip_1',
+        ksaCarrierName: 'مكتب الصقر',
+        ksaCarrierPhone: '0501234567',
+        ksaShippingCostSar: 45.0,
+        ksaCostPerPieceSar: 4.5,
+        ksaShippingStatus: 'in_transit_to_yemen',
+        createdAt: DateTime(2026, 6, 1),
+        updatedAt: DateTime(2026, 6, 1),
+      );
+      final decodedShip = SheinShipment.fromDoc('sh_ksa', ship.toMap());
+      expect(decodedShip.ksaTripId, 'trip_1');
+      expect(decodedShip.ksaShippingCostSar, 45.0);
+      expect(decodedShip.ksaStatusBadgeAr, '🚚 في الطريق إلى اليمن');
+    });
+  });
 }

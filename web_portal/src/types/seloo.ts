@@ -282,6 +282,9 @@ export interface DeliveryWaybill {
   settlementRefNo?: string;
   settledAt?: string;
   settledByName?: string;
+  courierCommissionAmount?: number;
+  courierCommissionRate?: number;
+  netHandoverAmount?: number;
 }
 
 export type RefundReason = 'out_of_stock' | 'shipping_unavailable' | 'damaged' | 'other';
@@ -434,6 +437,12 @@ export interface Order {
   source?: 'app' | 'external_whatsapp';
   externalNotes?: string;
   createdByStaffName?: string;
+  ksaTripId?: string;
+  ksaCarrierName?: string;
+  ksaCarrierPhone?: string;
+  ksaShippingCostSar?: number;
+  ksaCostPerPieceSar?: number;
+  ksaShippingStatus?: 'in_transit_to_yemen' | 'hq_received' | '';
 }
 
 export interface SheinBatchQueueItem {
@@ -804,4 +813,62 @@ export interface ConfirmedPurchasingBatch {
   trackingNo?: string;
   items?: PurchasingBatchItem[];
 }
+
+export interface KsaCarrier {
+  id: string;
+  name: string;
+  phone: string;
+  costUnit: 'carton' | 'kg';
+  unitCostSar: number;
+  notes?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KsaShippingTrip {
+  id: string;
+  tripNo: string;
+  carrierId?: string;
+  carrierName: string;
+  carrierPhone?: string;
+  costUnit: 'carton' | 'kg';
+  unitCount: number;
+  unitCostSar: number;
+  totalCostSar: number;
+  sarToYerRate: number;
+  allocationMode: 'by_pieces' | 'equal';
+  orderIds: string[];
+  orderLabels: string[];
+  totalPieces: number;
+  costByOrderSar: Record<string, number>;
+  costPerPieceSar: number;
+  receiptVoucherUrl?: string;
+  status: 'in_transit_to_yemen' | 'hq_received';
+  dispatchedAt: string;
+  hqReceivedAt?: string;
+  hqReceivedBy?: string;
+  accountedExpenseId?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccountingExpenseRecord {
+  id: string;
+  category: 'ksa_shipping';
+  tripId: string;
+  tripNo: string;
+  title: string;
+  carrierName: string;
+  amountSar: number;
+  amountYer: number;
+  sarToYerRate: number;
+  receiptVoucherUrl?: string;
+  orderIds: string[];
+  createdBy: string;
+  occurredAt: string;
+  notes?: string;
+}
+
 

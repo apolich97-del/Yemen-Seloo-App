@@ -51,9 +51,11 @@ import {
 import { CUSTOMER_GUIDE_FAQS } from '../data/supportGuide';
 import { INTERACTIVE_GUIDE_TIPS } from '../data/interactiveGuide';
 import {
+  allocateKsaTripCosts,
   buildFullCartShareUrl,
   calculateCartQuote,
   classifyImportedProduct,
+  computeCourierCashNet,
   estimateCheckoutPrice,
   fetchSheinProductsBatch,
   parseFullCartShareUrl,
@@ -73,6 +75,7 @@ import {
   normalizePhoneLast9,
 } from '../services/accountingStatementService';
 import type {
+  AccountingExpenseRecord,
   Address,
   AiSuggestedFaq,
   AppCurrency,
@@ -95,6 +98,8 @@ import type {
   FollowedProduct,
   GuideFaqItem,
   InteractiveGuideTip,
+  KsaCarrier,
+  KsaShippingTrip,
   MainTabKey,
   Order,
   OrderReceipt,
@@ -169,6 +174,9 @@ const STORAGE_KEYS = {
   abandonedCartNotifiedAt: 'seloo_abandoned_cart_notified_at_v1',
   abandonedCartDismissedUntil: 'seloo_abandoned_cart_dismissed_v1',
   marketerNotifiedDiscounts: 'seloo_marketer_notified_discounts_v1',
+  ksaCarriers: 'seloo_ksa_carriers_v1',
+  ksaTrips: 'seloo_ksa_trips_v1',
+  accountingExpenses: 'seloo_accounting_expenses_v1',
 };
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -545,6 +553,8 @@ interface SelooContextValue {
     courierName?: string;
     courierPhone?: string;
     dropOffType?: 'home_door' | 'grocery_baqala' | 'amana_trust' | 'office';
+    courierCommissionAmount?: number;
+    courierCommissionRate?: number;
   }) => void;
   settleCourierDeliveries: (params: {
     courierName: string;
@@ -552,6 +562,26 @@ interface SelooContextValue {
     voucherUrl: string;
     refNo?: string;
   }) => void;
+  ksaCarriers: KsaCarrier[];
+  ksaTrips: KsaShippingTrip[];
+  accountingExpenses: AccountingExpenseRecord[];
+  saveKsaCarrier: (carrier: Omit<KsaCarrier, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) => KsaCarrier;
+  deleteKsaCarrier: (id: string) => void;
+  createOrDispatchKsaTrip: (params: {
+    carrierId?: string;
+    carrierName: string;
+    carrierPhone?: string;
+    costUnit: 'carton' | 'kg';
+    unitCount: number;
+    unitCostSar: number;
+    totalCostSar: number;
+    sarToYerRate?: number;
+    allocationMode: 'by_pieces' | 'equal';
+    orderIds: string[];
+    receiptVoucherUrl?: string;
+    notes?: string;
+  }) => KsaShippingTrip | null;
+  markKsaTripHqReceived: (tripId: string) => void;
   requestExpedite: (orderId: string) => void;
   toggleOrderEditLock: (orderId: string) => void;
   approveOrderEdits: (orderId: string) => void;
@@ -886,6 +916,15 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [deletedRecords, setDeletedRecords] = useState<DeletedRecordArchive[]>(() =>
     readStorage<DeletedRecordArchive[]>(STORAGE_KEYS.deletedRecords, []),
   );
+  const [ksaCarriers, setKsaCarriers] = useState<KsaCarrier[]>(() =>
+    readStorage<KsaCarrier[]>(STORAGE_KEYS.ksaCarriers, []),
+  );
+  const [ksaTrips, setKsaTrips] = useState<KsaShippingTrip[]>(() =>
+    readStorage<KsaShippingTrip[]>(STORAGE_KEYS.ksaTrips, []),
+  );
+  const [accountingExpenses, setAccountingExpenses] = useState<AccountingExpenseRecord[]>(() =>
+    readStorage<AccountingExpenseRecord[]>(STORAGE_KEYS.accountingExpenses, []),
+  );
   const [supportThreads, setSupportThreads] = useState<SupportThread[]>(() =>
     readStorage<SupportThread[]>(STORAGE_KEYS.supportThreads, INITIAL_SUPPORT_THREADS),
   );
@@ -1204,6 +1243,12 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => writeStorage(STORAGE_KEYS.teamMembers, teamMembers), [teamMembers]);
   useEffect(() => writeStorage(STORAGE_KEYS.addresses, addresses), [addresses]);
   useEffect(() => writeStorage(STORAGE_KEYS.orders, orders), [orders]);
+  useEffect(() => writeStorage(STORAGE_KEYS.ksaCarriers, ksaCarriers), [ksaCarriers]);
+  useEffect(() => writeStorage(STORAGE_KEYS.ksaTrips, ksaTrips), [ksaTrips]);
+  useEffect(
+    () => writeStorage(STORAGE_KEYS.accountingExpenses, accountingExpenses),
+    [accountingExpenses],
+  );
   useEffect(() => writeStorage(STORAGE_KEYS.notifications, notifications), [notifications]);
   useEffect(() => writeStorage(STORAGE_KEYS.supportThreads, supportThreads), [supportThreads]);
   useEffect(
@@ -6253,6 +6298,8 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       courierName?: string;
       courierPhone?: string;
       dropOffType?: 'home_door' | 'grocery_baqala' | 'amana_trust' | 'office';
+      courierCommissionAmount?: number;
+      courierCommissionRate?: number;
     }) => {
       const safeProofUrl = sanitizeImageUrl(params.proofUrl);
       if (!safeProofUrl) {
@@ -6281,6 +6328,11 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             `${user.firstName} ${user.lastName}`;
           const resolvedPhone =
             params.courierPhone?.trim() || o.deliveryWaybill?.courierPhone || '';
+          const cashSummary = computeCourierCashNet({
+            collectedAmount: o.remainingLocal,
+            commissionAmount: params.courierCommissionAmount,
+            commissionRate: params.courierCommissionRate,
+          });
           const delivery: DeliveryWaybill = {
             ...o.deliveryWaybill,
             waybillNo:
@@ -6294,6 +6346,9 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             city: o.address.city,
             addressLine: `${o.address.district} — ${o.address.line}`,
             codCollectLocal: o.remainingLocal,
+            courierCommissionAmount: cashSummary.commissionAmount,
+            courierCommissionRate: params.courierCommissionRate ?? 0,
+            netHandoverAmount: cashSummary.netHandoverAmount,
             deliveredAt: now,
             deliveredProofUrl: safeProofUrl,
             dropOffType,
@@ -6406,6 +6461,212 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       showToast(`تمت تسوية وإغلاق ذمة المندوب ${params.courierName} (${params.orderIds.length} طلبات) ✓`, 'success');
     },
     [showToast, user.firstName, user.lastName],
+  );
+
+  const saveKsaCarrier = useCallback(
+    (carrierInput: Omit<KsaCarrier, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): KsaCarrier => {
+      const now = new Date().toISOString();
+      const id = carrierInput.id || `kc_${Date.now().toString(36)}`;
+      const existing = ksaCarriers.find((c) => c.id === id);
+      const record: KsaCarrier = {
+        id,
+        name: carrierInput.name.trim(),
+        phone: carrierInput.phone.trim(),
+        costUnit: carrierInput.costUnit,
+        unitCostSar: Math.max(0, Number(carrierInput.unitCostSar) || 0),
+        notes: carrierInput.notes?.trim() || '',
+        active: carrierInput.active ?? true,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+      };
+      setKsaCarriers((prev) =>
+        existing ? prev.map((c) => (c.id === id ? record : c)) : [record, ...prev],
+      );
+      showToast(`تم حفظ مكتب/سائق الشحن ${record.name} ✓`, 'success');
+      return record;
+    },
+    [ksaCarriers, showToast],
+  );
+
+  const deleteKsaCarrier = useCallback(
+    (id: string) => {
+      setKsaCarriers((prev) => prev.filter((c) => c.id !== id));
+      showToast('تم حذف المكتب/السائق من القائمة', 'info');
+    },
+    [showToast],
+  );
+
+  const createOrDispatchKsaTrip = useCallback(
+    (params: {
+      carrierId?: string;
+      carrierName: string;
+      carrierPhone?: string;
+      costUnit: 'carton' | 'kg';
+      unitCount: number;
+      unitCostSar: number;
+      totalCostSar: number;
+      sarToYerRate?: number;
+      allocationMode: 'by_pieces' | 'equal';
+      orderIds: string[];
+      receiptVoucherUrl?: string;
+      notes?: string;
+    }): KsaShippingTrip | null => {
+      const pickedOrders = orders.filter((o) => params.orderIds.includes(o.id));
+      if (pickedOrders.length === 0) {
+        showToast('اختر طلباً أو شحنة واحدة على الأقل للرحلة', 'error');
+        return null;
+      }
+      if (!params.carrierName.trim() || params.totalCostSar <= 0) {
+        showToast('أدخل اسم المكتب/السائق والتكلفة الإجمالية', 'error');
+        return null;
+      }
+      const alloc = allocateKsaTripCosts({
+        totalCostSar: params.totalCostSar,
+        shipments: pickedOrders.map((o) => ({
+          id: o.id,
+          pieces: Math.max(1, o.items.reduce((s, it) => s + (it.qty || 1), 0)),
+        })),
+        mode: params.allocationMode,
+      });
+      const now = new Date().toISOString();
+      const id = `kt_${Date.now().toString(36)}`;
+      const tripNo = `KSA-${now.slice(2, 10).replace(/-/g, '')}-${id.slice(-4).toUpperCase()}`;
+      const rate = params.sarToYerRate && params.sarToYerRate > 0 ? params.sarToYerRate : settings.rateNorth || 140;
+      const safeVoucher = params.receiptVoucherUrl ? sanitizeImageUrl(params.receiptVoucherUrl) : '';
+      const trip: KsaShippingTrip = {
+        id,
+        tripNo,
+        carrierId: params.carrierId,
+        carrierName: params.carrierName.trim(),
+        carrierPhone: params.carrierPhone?.trim() || '',
+        costUnit: params.costUnit,
+        unitCount: Math.max(0.1, params.unitCount || 1),
+        unitCostSar: Math.max(0, params.unitCostSar || 0),
+        totalCostSar: roundMoney(params.totalCostSar, 'sar'),
+        sarToYerRate: rate,
+        allocationMode: params.allocationMode,
+        orderIds: pickedOrders.map((o) => o.id),
+        orderLabels: pickedOrders.map((o) => `${o.orderNo} (${o.address.receiverName})`),
+        totalPieces: alloc.totalPieces,
+        costByOrderSar: alloc.costByIdSar,
+        costPerPieceSar: alloc.costPerPieceSar,
+        receiptVoucherUrl: safeVoucher,
+        status: 'in_transit_to_yemen',
+        dispatchedAt: now,
+        notes: params.notes?.trim() || '',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setKsaTrips((prev) => [trip, ...prev]);
+      const idSet = new Set(trip.orderIds);
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (!idSet.has(o.id)) return o;
+          const costSar = alloc.costByIdSar[o.id] ?? 0;
+          return {
+            ...o,
+            ksaTripId: trip.id,
+            ksaCarrierName: trip.carrierName,
+            ksaCarrierPhone: trip.carrierPhone,
+            ksaShippingCostSar: costSar,
+            ksaCostPerPieceSar: alloc.costPerPieceSar,
+            ksaShippingStatus: 'in_transit_to_yemen',
+            updatedAt: now,
+            timeline: [
+              ...o.timeline,
+              {
+                status: o.status,
+                at: now,
+                note: `🚛 في الطريق إلى اليمن (رحلة ${trip.tripNo} · ${trip.carrierName} · حصة النقل: ${costSar.toFixed(2)} ر.س)`,
+                byName: `${user.firstName} ${user.lastName}`.trim(),
+              },
+            ],
+          };
+        }),
+      );
+      appendAuditLog(
+        `تسيير رحلة شحن خارجي ${trip.tripNo}`,
+        'order',
+        trip.id,
+        `${trip.carrierName} · ${trip.orderIds.length} شحنات · ${trip.totalCostSar.toFixed(2)} ر.س`,
+        trip.tripNo,
+      );
+      showToast(`تم تسيير الرحلة ${trip.tripNo} (في الطريق إلى اليمن) ✓`, 'success');
+      return trip;
+    },
+    [appendAuditLog, orders, settings.rateNorth, showToast, user.firstName, user.lastName],
+  );
+
+  const markKsaTripHqReceived = useCallback(
+    (tripId: string) => {
+      const target = ksaTrips.find((t) => t.id === tripId);
+      if (!target || target.status === 'hq_received') return;
+      const now = new Date().toISOString();
+      const actor = `${user.firstName} ${user.lastName}`.trim() || 'الإدارة';
+      const expId = target.accountedExpenseId || `exp_${Date.now().toString(36)}`;
+      const expense: AccountingExpenseRecord = {
+        id: expId,
+        category: 'ksa_shipping',
+        tripId: target.id,
+        tripNo: target.tripNo,
+        title: `شحن خارجي (${target.tripNo}) · ${target.carrierName} (${target.orderIds.length} طلبات / ${target.totalPieces} قطعة)`,
+        carrierName: target.carrierName,
+        amountSar: target.totalCostSar,
+        amountYer: roundMoney(target.totalCostSar * target.sarToYerRate, 'north'),
+        sarToYerRate: target.sarToYerRate,
+        receiptVoucherUrl: target.receiptVoucherUrl,
+        orderIds: target.orderIds,
+        createdBy: actor,
+        occurredAt: now,
+        notes: target.notes,
+      };
+      setAccountingExpenses((prev) => [expense, ...prev.filter((e) => e.id !== expId)]);
+      setKsaTrips((prev) =>
+        prev.map((t) =>
+          t.id === tripId
+            ? {
+                ...t,
+                status: 'hq_received',
+                hqReceivedAt: now,
+                hqReceivedBy: actor,
+                accountedExpenseId: expId,
+                updatedAt: now,
+              }
+            : t,
+        ),
+      );
+      const idSet = new Set(target.orderIds);
+      setOrders((prev) =>
+        prev.map((o) =>
+          !idSet.has(o.id)
+            ? o
+            : {
+                ...o,
+                ksaShippingStatus: 'hq_received',
+                shippingStage: 'yemen_arrival',
+                updatedAt: now,
+                timeline: [
+                  ...o.timeline,
+                  {
+                    status: o.status,
+                    at: now,
+                    note: `🏢 تم الاستلام في مقر الشركة (رحلة ${target.tripNo}) وتسجيل التكلفة في المحاسبة`,
+                    byName: actor,
+                  },
+                ],
+              },
+        ),
+      );
+      appendAuditLog(
+        `اعتماد وصول رحلة ${target.tripNo} للمقر وتسجيلها بالمحاسبة`,
+        'order',
+        target.id,
+        `مصروف شحن ${target.totalCostSar.toFixed(2)} ر.س`,
+        target.tripNo,
+      );
+      showToast(`تم الاستلام في مقر الشركة وتسجيل مصروف ${target.tripNo} في المحاسبة ✓`, 'success');
+    },
+    [appendAuditLog, ksaTrips, showToast, user.firstName, user.lastName],
   );
 
   const requestExpedite = useCallback(
@@ -7436,6 +7697,13 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     startCourierCustody,
     completeDeliveryWithProof,
     settleCourierDeliveries,
+    ksaCarriers,
+    ksaTrips,
+    accountingExpenses,
+    saveKsaCarrier,
+    deleteKsaCarrier,
+    createOrDispatchKsaTrip,
+    markKsaTripHqReceived,
     requestExpedite,
     toggleOrderEditLock,
     approveOrderEdits,

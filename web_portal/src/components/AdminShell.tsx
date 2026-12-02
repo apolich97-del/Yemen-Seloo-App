@@ -109,6 +109,8 @@ import {
   rateForCurrency,
   splitOrdersAcrossMultipleCoupons,
   splitOrdersIntoCouponBatches,
+  allocateKsaTripCosts,
+  computeCourierCashNet,
 } from '../services/pricingService';
 import type {
   CouponOcrParsedResult,
@@ -126,6 +128,7 @@ import {
   shareShippingWaybillPdfToWhatsApp,
 } from '../services/receiptPdfService';
 import type {
+  AccountingExpenseRecord,
   AiSuggestedFaq,
   AppCurrency,
   AuditLogEntry,
@@ -137,6 +140,8 @@ import type {
   CouponItemSortStatus,
   CouponSplitStrategy,
   CustomerRecord,
+  KsaCarrier,
+  KsaShippingTrip,
   MultiCouponDistributionMode,
   CustomerTier,
   DeletedRecordArchive,
@@ -244,6 +249,13 @@ export const AdminShell: React.FC<{ simulatorPhoneMode?: boolean }> = ({
     startCourierCustody,
     completeDeliveryWithProof,
     settleCourierDeliveries,
+    ksaCarriers,
+    ksaTrips,
+    accountingExpenses,
+    saveKsaCarrier,
+    deleteKsaCarrier,
+    createOrDispatchKsaTrip,
+    markKsaTripHqReceived,
     issueAdminReceipt,
     reviewCustomerReceipt,
     toggleOrderEditLock,
@@ -744,7 +756,11 @@ export const AdminShell: React.FC<{ simulatorPhoneMode?: boolean }> = ({
           />
         )}
         {tab === 'reports' && (
-          <AdminFinancialReportsView orders={orders} settings={settings} />
+          <AdminFinancialReportsView
+            orders={orders}
+            settings={settings}
+            accountingExpenses={accountingExpenses}
+          />
         )}
         {tab === 'support' && (
           <AdminSupportView
@@ -773,6 +789,8 @@ export const AdminShell: React.FC<{ simulatorPhoneMode?: boolean }> = ({
             isManager={user.role === 'manager' && !user.isSharedAccount}
             isOnline={isOnline}
             staffName={`${user.firstName} ${user.lastName}`.trim() || 'فريق المستودع'}
+            ksaCarriers={ksaCarriers}
+            ksaTrips={ksaTrips}
             onOpenDetail={openOrderDetail}
             onAdvance={advanceOrderStatus}
             onUpdateShippingMilestone={updateOrderShippingMilestone}
@@ -783,6 +801,10 @@ export const AdminShell: React.FC<{ simulatorPhoneMode?: boolean }> = ({
             onCompleteDelivery={completeDeliveryWithProof}
             onSettleCourierDeliveries={settleCourierDeliveries}
             onUpdateTransportAgreement={updateOrderTransportAgreement}
+            onSaveKsaCarrier={saveKsaCarrier}
+            onDeleteKsaCarrier={deleteKsaCarrier}
+            onCreateOrDispatchKsaTrip={createOrDispatchKsaTrip}
+            onMarkKsaTripHqReceived={markKsaTripHqReceived}
             showToast={showToast}
           />
         )}
@@ -2572,6 +2594,8 @@ const AdminShippingView: React.FC<{
   isManager: boolean;
   isOnline: boolean;
   staffName: string;
+  ksaCarriers: KsaCarrier[];
+  ksaTrips: KsaShippingTrip[];
   onOpenDetail: (orderId: string) => void;
   onAdvance: (p: {
     orderId: string;
@@ -2588,6 +2612,10 @@ const AdminShippingView: React.FC<{
   onCompleteDelivery: ReturnType<typeof useSeloo>['completeDeliveryWithProof'];
   onSettleCourierDeliveries: ReturnType<typeof useSeloo>['settleCourierDeliveries'];
   onUpdateTransportAgreement: ReturnType<typeof useSeloo>['updateOrderTransportAgreement'];
+  onSaveKsaCarrier: ReturnType<typeof useSeloo>['saveKsaCarrier'];
+  onDeleteKsaCarrier: ReturnType<typeof useSeloo>['deleteKsaCarrier'];
+  onCreateOrDispatchKsaTrip: ReturnType<typeof useSeloo>['createOrDispatchKsaTrip'];
+  onMarkKsaTripHqReceived: ReturnType<typeof useSeloo>['markKsaTripHqReceived'];
   showToast: ReturnType<typeof useSeloo>['showToast'];
 }> = ({
   orders,
@@ -2595,6 +2623,8 @@ const AdminShippingView: React.FC<{
   isManager,
   isOnline,
   staffName,
+  ksaCarriers,
+  ksaTrips,
   onOpenDetail,
   onAdvance,
   onUpdateShippingMilestone,
@@ -2605,10 +2635,14 @@ const AdminShippingView: React.FC<{
   onCompleteDelivery,
   onSettleCourierDeliveries,
   onUpdateTransportAgreement,
+  onSaveKsaCarrier,
+  onDeleteKsaCarrier,
+  onCreateOrDispatchKsaTrip,
+  onMarkKsaTripHqReceived,
   showToast,
 }) => {
   const [filterMode, setFilterMode] = useState<
-    'all' | 'prep' | 'outForDelivery' | 'delivered' | 'coupon_sort' | 'treasury'
+    'all' | 'prep' | 'ksa_trips' | 'outForDelivery' | 'delivered' | 'coupon_sort' | 'treasury'
   >('all');
   const [shipSearchQuery, setShipSearchQuery] = useState('');
   const [shipScannerOpen, setShipScannerOpen] = useState(false);
@@ -2816,12 +2850,70 @@ const AdminShippingView: React.FC<{
   >({});
   const [signedNameMap, setSignedNameMap] = useState<Record<string, string>>({});
   const [deliveryNoteMap, setDeliveryNoteMap] = useState<Record<string, string>>({});
+  const [courierCommissionMap, setCourierCommissionMap] = useState<Record<string, string>>({});
+  const [courierCommissionRateMap, setCourierCommissionRateMap] = useState<Record<string, string>>({});
   const [busyPdfKey, setBusyPdfKey] = useState<string | null>(null);
+
+  // KSA-to-HQ Carriers & Trip Log state
+  const [showCarrierForm, setShowCarrierForm] = useState(false);
+  const [carrierEditId, setCarrierEditId] = useState<string | null>(null);
+  const [carrierName, setCarrierName] = useState('');
+  const [carrierPhone, setCarrierPhone] = useState('');
+  const [carrierUnit, setCarrierUnit] = useState<'carton' | 'kg'>('carton');
+  const [carrierUnitCost, setCarrierUnitCost] = useState('25');
+  const [carrierNotes, setCarrierNotes] = useState('');
+
+  const [showTripBuilder, setShowTripBuilder] = useState(false);
+  const [tripCarrierId, setTripCarrierId] = useState('');
+  const [tripCarrierName, setTripCarrierName] = useState('');
+  const [tripCarrierPhone, setTripCarrierPhone] = useState('');
+  const [tripCostUnit, setTripCostUnit] = useState<'carton' | 'kg'>('carton');
+  const [tripUnitCount, setTripUnitCount] = useState('1');
+  const [tripUnitCost, setTripUnitCost] = useState('25');
+  const [tripTotalOverride, setTripTotalOverride] = useState('');
+  const [tripAllocMode, setTripAllocMode] = useState<'by_pieces' | 'equal'>('by_pieces');
+  const [tripSelectedOrderIds, setTripSelectedOrderIds] = useState<string[]>([]);
+  const [tripVoucherUrl, setTripVoucherUrl] = useState('');
+  const [tripNotes, setTripNotes] = useState('');
+
+  const eligibleKsaTripOrders = useMemo(
+    () => orders.filter((o) => o.status === 'processing' || o.status === 'shipped'),
+    [orders],
+  );
+
+  const computedTripTotalSar = useMemo(() => {
+    const manual = Number(tripTotalOverride);
+    if (tripTotalOverride.trim() !== '' && Number.isFinite(manual) && manual >= 0) {
+      return roundMoney(manual, 'sar');
+    }
+    const units = Math.max(0, Number(tripUnitCount) || 0);
+    const rate = Math.max(0, Number(tripUnitCost) || 0);
+    return roundMoney(units * rate, 'sar');
+  }, [tripTotalOverride, tripUnitCount, tripUnitCost]);
+
+  const liveTripAllocation = useMemo(() => {
+    const picked = eligibleKsaTripOrders.filter((o) => tripSelectedOrderIds.includes(o.id));
+    return allocateKsaTripCosts({
+      totalCostSar: computedTripTotalSar,
+      shipments: picked.map((o) => ({
+        id: o.id,
+        pieces: Math.max(1, o.items.reduce((s, it) => s + (it.qty || 1), 0)),
+      })),
+      mode: tripAllocMode,
+    });
+  }, [eligibleKsaTripOrders, tripSelectedOrderIds, computedTripTotalSar, tripAllocMode]);
 
   const unsettledCourierGroups = useMemo(() => {
     const groups = new Map<
       string,
-      { courierName: string; courierPhone: string; orders: Order[]; totalRemainingLocal: number }
+      {
+        courierName: string;
+        courierPhone: string;
+        orders: Order[];
+        totalRemainingLocal: number;
+        totalCommissionLocal: number;
+        totalNetHandoverLocal: number;
+      }
     >();
     orders.forEach((o) => {
       if (o.status !== 'delivered' || !o.deliveryWaybill || o.deliveryWaybill.courierSettled) {
@@ -2833,9 +2925,22 @@ const AdminShippingView: React.FC<{
         courierPhone: o.deliveryWaybill.courierPhone || '',
         orders: [],
         totalRemainingLocal: 0,
+        totalCommissionLocal: 0,
+        totalNetHandoverLocal: 0,
       };
+      const gross = o.deliveryWaybill.codCollectLocal ?? o.remainingLocal ?? 0;
+      const calc = computeCourierCashNet({
+        collectedAmount: gross,
+        commissionAmount: o.deliveryWaybill.courierCommissionAmount,
+        commissionRate: o.deliveryWaybill.courierCommissionRate,
+      });
       cur.orders.push(o);
-      cur.totalRemainingLocal += o.deliveryWaybill.codCollectLocal || o.remainingLocal || 0;
+      cur.totalRemainingLocal += calc.grossCollected;
+      cur.totalCommissionLocal += calc.commissionAmount;
+      cur.totalNetHandoverLocal +=
+        o.deliveryWaybill.netHandoverAmount !== undefined
+          ? o.deliveryWaybill.netHandoverAmount
+          : calc.netHandoverAmount;
       if (!cur.courierPhone && o.deliveryWaybill.courierPhone) {
         cur.courierPhone = o.deliveryWaybill.courierPhone;
       }
@@ -3083,6 +3188,7 @@ const AdminShippingView: React.FC<{
             { key: 'all', label: `الكل (${counts.all})` },
             { key: 'coupon_sort', label: `فرز حسب الكوبون (${couponSortBatches.length})` },
             { key: 'prep', label: `التجهيز والشحن (${counts.prep})` },
+            { key: 'ksa_trips', label: `🚛 رحلات KSA←اليمن (${ksaTrips.length})` },
             { key: 'outForDelivery', label: `خرج للتسليم 🚚 (${counts.outForDelivery})` },
             { key: 'delivered', label: `موثق ومسلّم ✅ (${counts.delivered})` },
             { key: 'treasury', label: `🏦 الخزينة (${unsettledCourierGroups.length})` },
@@ -3103,16 +3209,590 @@ const AdminShippingView: React.FC<{
         ))}
       </div>
 
-      {/* Stage 9: Courier Cash Reconciliation & Treasury Tab */}
-      {filterMode === 'treasury' ? (
+      {/* KSA-to-HQ Shipping Trips & Carriers View */}
+      {filterMode === 'ksa_trips' ? (
         <div className="space-y-3">
-          <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-xs dark:border-emerald-900/50 dark:bg-[#130F24]">
+          <div className="rounded-2xl border border-[#DDD6FE] bg-white p-4 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
+                  🚛 إدارة رحلات الشحن الخارجي (السعودية ← مقر الشركة باليمن)
+                </div>
+                <p className="mt-0.5 text-xs text-[#6B7671] dark:text-[#A79CC8]">
+                  سجّل مكاتب الشحن والسائقين، أنشئ رحلة شحن بالربط مع الشحنات وتوزيع التكلفة آلياً، ثم اعتمد الاستلام في مقر الشركة لترحيل التكلفة للمحاسبة.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCarrierForm((v) => !v);
+                    setCarrierEditId(null);
+                    setCarrierName('');
+                    setCarrierPhone('');
+                    setCarrierUnit('carton');
+                    setCarrierUnitCost('25');
+                    setCarrierNotes('');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#DDD6FE] bg-[#FAF7FF] px-3 py-2 text-xs font-extrabold text-[#5B21B6] hover:bg-[#EDE9FE] dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#C4B5FD]"
+                >
+                  <Plus className="h-4 w-4" />
+                  إضافة مكتب / سائق شحن
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowTripBuilder((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#7C3AED] px-3.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-[#5B21B6] dark:bg-[#5B2EFF]"
+                >
+                  <Truck className="h-4 w-4" />
+                  تسيير رحلة شحن جديدة
+                </button>
+              </div>
+            </div>
+
+            {/* Carriers/Drivers DB Quick List */}
+            <div className="space-y-2 border-t border-gray-100 pt-3 dark:border-[#2D2354]">
+              <div className="text-xs font-black text-[#5B21B6] dark:text-[#C4B5FD]">
+                قاعدة بيانات مكاتب الشحن والسائقين في السعودية ({ksaCarriers.length})
+              </div>
+              {ksaCarriers.length === 0 ? (
+                <div className="rounded-xl bg-[#FAF7FF] p-3 text-xs text-[#6B7671] dark:bg-[#1B1536] dark:text-[#A79CC8]">
+                  لم يتم تسجيل أي مكتب شحن أو سائق بعد — اضغط «إضافة مكتب / سائق شحن» لحفظ بياناته وتكلفته الافتراضية لكل كرتونة أو كيلو.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {ksaCarriers.map((c) => (
+                    <div
+                      key={c.id}
+                      className="flex items-start justify-between gap-2 rounded-xl border border-[#E9D5FF] bg-[#FAF7FF] p-3 text-xs dark:border-[#342370] dark:bg-[#1B1536]"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-black text-[#1B1F1D] dark:text-[#F5F3FF]">{c.name}</div>
+                        <div className="flex items-center gap-1 text-[11px] text-[#6B7671] dark:text-[#A79CC8]">
+                          <Phone className="h-3 w-3" />
+                          <span dir="ltr">{c.phone || 'بدون رقم'}</span>
+                        </div>
+                        <div className="text-[11px] font-extrabold text-[#7C3AED] dark:text-[#C4B5FD]">
+                          {c.unitCostSar.toFixed(2)} ر.س / {c.costUnit === 'kg' ? 'كيلو' : 'كرتونة'}
+                        </div>
+                        {c.notes && (
+                          <div className="text-[10px] text-[#6B7671] dark:text-[#A79CC8]">{c.notes}</div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCarrierEditId(c.id);
+                            setCarrierName(c.name);
+                            setCarrierPhone(c.phone);
+                            setCarrierUnit(c.costUnit);
+                            setCarrierUnitCost(String(c.unitCostSar));
+                            setCarrierNotes(c.notes || '');
+                            setShowCarrierForm(true);
+                          }}
+                          className="rounded-lg p-1.5 text-[#5B21B6] hover:bg-white dark:text-[#C4B5FD] dark:hover:bg-[#130F24]"
+                          title="تعديل"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteKsaCarrier(c.id)}
+                          className="rounded-lg p-1.5 text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
+                          title="حذف"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {showCarrierForm && (
+                <div className="rounded-xl border border-[#7C3AED]/40 bg-white p-3 space-y-2.5 dark:border-[#5B2EFF]/50 dark:bg-[#1B1536]">
+                  <div className="text-xs font-black text-[#5B21B6] dark:text-[#C4B5FD]">
+                    {carrierEditId ? 'تعديل مكتب / سائق شحن' : 'إضافة مكتب / سائق شحن جديد'}
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    <input
+                      type="text"
+                      value={carrierName}
+                      onChange={(e) => setCarrierName(e.target.value)}
+                      placeholder="اسم المكتب أو السائق *"
+                      className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                    />
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      value={carrierPhone}
+                      onChange={(e) => setCarrierPhone(e.target.value)}
+                      placeholder="رقم الجوال (05xxxxxxxx)"
+                      className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                    />
+                    <select
+                      value={carrierUnit}
+                      onChange={(e) => setCarrierUnit(e.target.value as 'carton' | 'kg')}
+                      className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs font-bold dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                    >
+                      <option value="carton">لكل كرتونة</option>
+                      <option value="kg">لكل كيلو (كجم)</option>
+                    </select>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={carrierUnitCost}
+                      onChange={(e) => setCarrierUnitCost(e.target.value)}
+                      placeholder="التكلفة بالريال السعودي"
+                      className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={carrierNotes}
+                    onChange={(e) => setCarrierNotes(e.target.value)}
+                    placeholder="ملاحظات خط السير / المستودع (اختياري)"
+                    className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!carrierName.trim()) {
+                          showToast('أدخل اسم المكتب أو السائق', 'error');
+                          return;
+                        }
+                        onSaveKsaCarrier({
+                          id: carrierEditId || undefined,
+                          name: carrierName,
+                          phone: carrierPhone,
+                          costUnit: carrierUnit,
+                          unitCostSar: Math.max(0, Number(carrierUnitCost) || 0),
+                          notes: carrierNotes,
+                          active: true,
+                        });
+                        setShowCarrierForm(false);
+                        setCarrierEditId(null);
+                      }}
+                      className="rounded-xl bg-[#7C3AED] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#5B21B6]"
+                    >
+                      حفظ بيانات الناقل ✓
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCarrierForm(false);
+                        setCarrierEditId(null);
+                      }}
+                      className="rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold text-[#6B7671] dark:border-[#342370] dark:text-[#A79CC8]"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Trip Builder */}
+            {showTripBuilder && (
+              <div className="rounded-2xl border border-emerald-300 bg-emerald-50/40 p-4 space-y-3 dark:border-emerald-800/60 dark:bg-emerald-950/20">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-black text-emerald-800 dark:text-emerald-300">
+                    📦 إنشاء وتسيير رحلة شحن خارجي (ربط الشحنات + توزيع التكلفة + سند الاستلام)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTripBuilder(false)}
+                    className="text-xs font-bold text-[#6B7671] hover:underline"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+
+                {ksaCarriers.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-[#5B21B6] dark:text-[#C4B5FD]">
+                      اختيار سريع للناقل:
+                    </span>
+                    {ksaCarriers.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setTripCarrierId(c.id);
+                          setTripCarrierName(c.name);
+                          setTripCarrierPhone(c.phone);
+                          setTripCostUnit(c.costUnit);
+                          setTripUnitCost(String(c.unitCostSar));
+                        }}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold transition ${
+                          tripCarrierId === c.id
+                            ? 'border-[#7C3AED] bg-[#7C3AED] text-white'
+                            : 'border-[#DDD6FE] bg-white text-[#5B21B6] dark:border-[#342370] dark:bg-[#130F24] dark:text-[#C4B5FD]'
+                        }`}
+                      >
+                        {c.name} ({c.unitCostSar} ر.س)
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                  <input
+                    type="text"
+                    value={tripCarrierName}
+                    onChange={(e) => setTripCarrierName(e.target.value)}
+                    placeholder="اسم المكتب / السائق *"
+                    className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                  />
+                  <input
+                    type="tel"
+                    dir="ltr"
+                    value={tripCarrierPhone}
+                    onChange={(e) => setTripCarrierPhone(e.target.value)}
+                    placeholder="جوال المكتب/السائق"
+                    className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                  />
+                  <select
+                    value={tripCostUnit}
+                    onChange={(e) => setTripCostUnit(e.target.value as 'carton' | 'kg')}
+                    className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs font-bold dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                  >
+                    <option value="carton">عدد الكراتين</option>
+                    <option value="kg">الوزن (كجم)</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={0.5}
+                    step={0.5}
+                    value={tripUnitCount}
+                    onChange={(e) => setTripUnitCount(e.target.value)}
+                    placeholder={tripCostUnit === 'kg' ? 'عدد الكيلو' : 'عدد الكراتين'}
+                    className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={tripUnitCost}
+                    onChange={(e) => setTripUnitCost(e.target.value)}
+                    placeholder="سعر الوحدة (ر.س)"
+                    className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={tripTotalOverride}
+                    onChange={(e) => setTripTotalOverride(e.target.value)}
+                    placeholder={`إجمالي الرحلة (تلقائي: ${(Number(tripUnitCount || 0) * Number(tripUnitCost || 0)).toFixed(2)} ر.س)`}
+                    className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                  />
+                  <div className="flex items-center gap-1.5 rounded-xl border border-[#DCE3E0] bg-white p-1 dark:border-[#342370] dark:bg-[#130F24]">
+                    <button
+                      type="button"
+                      onClick={() => setTripAllocMode('by_pieces')}
+                      className={`flex-1 rounded-lg py-1.5 text-[11px] font-extrabold transition ${
+                        tripAllocMode === 'by_pieces'
+                          ? 'bg-[#7C3AED] text-white'
+                          : 'text-[#6B7671] dark:text-[#A79CC8]'
+                      }`}
+                    >
+                      توزيع حسب عدد القطع
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTripAllocMode('equal')}
+                      className={`flex-1 rounded-lg py-1.5 text-[11px] font-extrabold transition ${
+                        tripAllocMode === 'equal'
+                          ? 'bg-[#7C3AED] text-white'
+                          : 'text-[#6B7671] dark:text-[#A79CC8]'
+                      }`}
+                    >
+                      توزيع بالتساوي على الطلبات
+                    </button>
+                  </div>
+                  <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-dashed border-emerald-600 bg-white px-3 py-2 text-xs font-bold text-emerald-700 dark:border-emerald-700 dark:bg-[#130F24] dark:text-emerald-300">
+                    <Camera className="h-4 w-4" />
+                    <span>{tripVoucherUrl ? 'تم إرفاق سند الاستلام ✓' : 'صورة سند الاستلام من المكتب/السائق'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        readFileAsDataUrl(file, (url) => setTripVoucherUrl(url));
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {tripVoucherUrl && (
+                  <img
+                    src={tripVoucherUrl}
+                    alt="سند استلام مكتب الشحن"
+                    className="h-24 w-48 rounded-xl border border-emerald-200 object-cover"
+                  />
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
+                    <span>اختر الشحنات / الطلبات المربوطة بهذه الرحلة ({tripSelectedOrderIds.length} محددة):</span>
+                    {eligibleKsaTripOrders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTripSelectedOrderIds(
+                            tripSelectedOrderIds.length === eligibleKsaTripOrders.length
+                              ? []
+                              : eligibleKsaTripOrders.map((o) => o.id),
+                          )
+                        }
+                        className="text-[11px] font-extrabold text-[#7C3AED] hover:underline dark:text-[#C4B5FD]"
+                      >
+                        {tripSelectedOrderIds.length === eligibleKsaTripOrders.length
+                          ? 'إلغاء تحديد الكل'
+                          : 'تحديد جميع الشحنات الجاهزة'}
+                      </button>
+                    )}
+                  </div>
+                  {eligibleKsaTripOrders.length === 0 ? (
+                    <div className="rounded-xl bg-white p-3 text-xs text-[#6B7671] dark:bg-[#130F24] dark:text-[#A79CC8]">
+                      لا توجد طلبات قيد التجهيز أو الشحن حالياً لربطها بالرحلة.
+                    </div>
+                  ) : (
+                    <div className="max-h-52 space-y-1.5 overflow-y-auto rounded-xl border border-[#DCE3E0] bg-white p-2 dark:border-[#342370] dark:bg-[#130F24]">
+                      {eligibleKsaTripOrders.map((ord) => {
+                        const checked = tripSelectedOrderIds.includes(ord.id);
+                        const pieces = ord.items.reduce((s, it) => s + (it.qty || 1), 0);
+                        const shareSar = liveTripAllocation.costByIdSar[ord.id] ?? 0;
+                        return (
+                          <label
+                            key={ord.id}
+                            className={`flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-xl border p-2 text-xs transition ${
+                              checked
+                                ? 'border-[#7C3AED] bg-[#FAF7FF] dark:border-[#5B2EFF] dark:bg-[#1B1536]'
+                                : 'border-gray-100 dark:border-[#2D2354]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setTripSelectedOrderIds((prev) =>
+                                    checked ? prev.filter((x) => x !== ord.id) : [...prev, ord.id],
+                                  )
+                                }
+                                className="h-4 w-4 accent-[#7C3AED]"
+                              />
+                              <span className="font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
+                                {ord.orderNo}
+                              </span>
+                              <span className="text-[#6B7671] dark:text-[#A79CC8]">
+                                {ord.address.receiverName} · {ord.address.city} ({pieces} قطعة)
+                              </span>
+                            </div>
+                            {checked && computedTripTotalSar > 0 && (
+                              <span className="rounded-lg bg-emerald-100 px-2 py-0.5 text-[11px] font-black text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                حصة التكلفة: {shareSar.toFixed(2)} ر.س
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {tripSelectedOrderIds.length > 0 && computedTripTotalSar > 0 && (
+                  <div className="rounded-xl border border-[#DDD6FE] bg-white p-2.5 text-xs font-extrabold text-[#5B21B6] dark:border-[#342370] dark:bg-[#130F24] dark:text-[#C4B5FD]">
+                    ملخص توزيع التكلفة: الإجمالي {computedTripTotalSar.toFixed(2)} ر.س ({Math.round(computedTripTotalSar * (settings.rateNorth || 140)).toLocaleString('en-US')} ر.ي) · {liveTripAllocation.totalPieces} قطعة · متوسط {liveTripAllocation.costPerPieceSar.toFixed(2)} ر.س/قطعة
+                  </div>
+                )}
+
+                <input
+                  type="text"
+                  value={tripNotes}
+                  onChange={(e) => setTripNotes(e.target.value)}
+                  placeholder="ملاحظات الرحلة أو رقم بوليصة المكتب (اختياري)"
+                  className="w-full rounded-xl border border-[#DCE3E0] bg-white px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const created = onCreateOrDispatchKsaTrip({
+                      carrierId: tripCarrierId || undefined,
+                      carrierName: tripCarrierName,
+                      carrierPhone: tripCarrierPhone,
+                      costUnit: tripCostUnit,
+                      unitCount: Math.max(0.1, Number(tripUnitCount) || 1),
+                      unitCostSar: Math.max(0, Number(tripUnitCost) || 0),
+                      totalCostSar: computedTripTotalSar,
+                      sarToYerRate: settings.rateNorth || 140,
+                      allocationMode: tripAllocMode,
+                      orderIds: tripSelectedOrderIds,
+                      receiptVoucherUrl: tripVoucherUrl || undefined,
+                      notes: tripNotes || undefined,
+                    });
+                    if (created) {
+                      setShowTripBuilder(false);
+                      setTripSelectedOrderIds([]);
+                      setTripVoucherUrl('');
+                      setTripNotes('');
+                      setTripTotalOverride('');
+                    }
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-700"
+                >
+                  <Truck className="h-4 w-4" />
+                  تسيير الرحلة وتحديث الشحنات ← في الطريق إلى اليمن 🚚
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Trip Log Cards */}
+          {ksaTrips.length === 0 ? (
+            <div className="rounded-2xl bg-white p-8 text-center text-xs font-bold text-[#6B7671] shadow-xs dark:border dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#A79CC8]">
+              لا توجد رحلات شحن خارجي مسجلة حتى الآن — اضغط «تسيير رحلة شحن جديدة» لبدء ربط الشحنات من السعودية إلى مقر الشركة.
+            </div>
+          ) : (
+            ksaTrips.map((trip) => {
+              const isReceived = trip.status === 'hq_received';
+              return (
+                <div
+                  key={trip.id}
+                  className="rounded-2xl border border-[#DDD6FE] bg-white p-4 shadow-xs space-y-3 dark:border-[#342370] dark:bg-[#130F24]"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-black text-[#1B1F1D] dark:text-[#F5F3FF]">
+                          {trip.tripNo}
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                            isReceived
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                          }`}
+                        >
+                          {isReceived ? '✅ تم الاستلام في مقر الشركة' : '🚛 في الطريق إلى اليمن'}
+                        </span>
+                        <span className="rounded-full bg-[#FAF7FF] px-2.5 py-0.5 text-[11px] font-black text-[#5B21B6] dark:bg-[#1B1536] dark:text-[#C4B5FD]">
+                          💰 التكلفة: {trip.totalCostSar.toFixed(2)} ر.س · {trip.costPerPieceSar.toFixed(2)} ر.س/قطعة
+                        </span>
+                      </div>
+                      <div className="text-xs text-[#6B7671] dark:text-[#A79CC8]">
+                        الناقل: <strong className="text-[#1B1F1D] dark:text-[#F5F3FF]">{trip.carrierName}</strong>
+                        {trip.carrierPhone && (
+                          <span className="mr-1 font-mono" dir="ltr">
+                            ({trip.carrierPhone})
+                          </span>
+                        )}{' '}
+                        · {trip.unitCount} {trip.costUnit === 'kg' ? 'كجم' : 'كرتونة'} × {trip.unitCostSar.toFixed(2)} ر.س ·{' '}
+                        {trip.orderIds.length} طلبات ({trip.totalPieces} قطعة) · التسيير: {formatDateAr(trip.dispatchedAt)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {trip.orderIds.map((oid, idx) => {
+                      const label = trip.orderLabels[idx] || oid;
+                      const shareSar = trip.costByOrderSar[oid] ?? 0;
+                      return (
+                        <button
+                          key={oid}
+                          type="button"
+                          onClick={() => onOpenDetail(oid)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-[#E9D5FF] bg-[#FAF7FF] px-2.5 py-1 text-[11px] font-bold text-[#5B21B6] hover:bg-[#EDE9FE] dark:border-[#342370] dark:bg-[#1B1536] dark:text-[#C4B5FD]"
+                        >
+                          <span>{label}</span>
+                          <span className="font-mono font-black text-emerald-700 dark:text-emerald-300">
+                            ({shareSar.toFixed(2)} ر.س)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {trip.receiptVoucherUrl && (
+                    <div className="flex items-center gap-3 rounded-xl border border-gray-100 bg-gray-50 p-2 dark:border-[#2D2354] dark:bg-[#1B1536]">
+                      <img
+                        src={trip.receiptVoucherUrl}
+                        alt="سند استلام مكتب الشحن"
+                        className="h-16 w-24 rounded-lg object-cover"
+                      />
+                      <div className="text-[11px] text-[#6B7671] dark:text-[#A79CC8]">
+                        صورة سند الاستلام من المكتب / السائق مرفقة وموثقة بالرحلة
+                        {trip.notes && <div className="mt-0.5 text-[#1B1F1D] dark:text-[#F5F3FF]">{trip.notes}</div>}
+                      </div>
+                    </div>
+                  )}
+
+                  {!isReceived ? (
+                    <button
+                      type="button"
+                      onClick={() => onMarkKsaTripHqReceived(trip.id)}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-700"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      تم الاستلام في مقر الشركة (تحديث الشحنات + ترحيل قيد مصروف محاسبي)
+                    </button>
+                  ) : (
+                    <div className="rounded-xl bg-emerald-50 px-3 py-2 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
+                      ✓ استُلمت في مقر الشركة بتاريخ {trip.hqReceivedAt ? formatDateAr(trip.hqReceivedAt) : ''} بواسطة {trip.hqReceivedBy || 'الإدارة'} · رُحّل قيد مصروف محاسبي بقيمة {trip.totalCostSar.toFixed(2)} ر.س ({Math.round(trip.totalCostSar * trip.sarToYerRate).toLocaleString('en-US')} ر.ي)
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : filterMode === 'treasury' ? (
+        <div className="space-y-3">
+          <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-xs space-y-2 dark:border-emerald-900/50 dark:bg-[#130F24]">
             <div className="text-sm font-black text-emerald-800 dark:text-emerald-300">
-              🏦 الخزينة وتسوية عُهد المناديب (إغلاق الكاش وسند الإيصال)
+              🏦 الخزينة وحاسبة الكاش + خصم عمولة المندوب تلقائياً
             </div>
             <p className="mt-0.5 text-xs text-[#6B7671] dark:text-[#A79CC8]">
-              اعرض الشحنات المُسلّمة التي لم تُغلق عهدتها بعد، أرفق صورة سند استلام الكاش من المندوب، وسيُغلق النظام ذمة المندوب تلقائياً.
+              يتم احتساب إجمالي الكاش المحصّل وخصم عمولة المناديب تلقائياً لإظهار الصافي الواجب توريده للخزينة قبل إغلاق العهدة بسند الإيصال.
             </p>
+            {unsettledCourierGroups.length > 0 && (() => {
+              const allGross = unsettledCourierGroups.reduce((s, g) => s + g.totalRemainingLocal, 0);
+              const allComm = unsettledCourierGroups.reduce((s, g) => s + g.totalCommissionLocal, 0);
+              const allNet = unsettledCourierGroups.reduce((s, g) => s + g.totalNetHandoverLocal, 0);
+              return (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 pt-1">
+                  <div className="rounded-xl bg-[#FAF7FF] p-2.5 text-xs dark:bg-[#1B1536]">
+                    <div className="text-[11px] font-bold text-[#6B7671] dark:text-[#A79CC8]">إجمالي التحصيل الخام</div>
+                    <div className="mt-0.5 text-sm font-black text-[#1B1F1D] tabular-nums dark:text-[#F5F3FF]">
+                      {allGross.toLocaleString('en-US')}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-amber-50 p-2.5 text-xs dark:bg-amber-950/30">
+                    <div className="text-[11px] font-bold text-amber-800 dark:text-amber-300">عمولات المناديب المخصومة</div>
+                    <div className="mt-0.5 text-sm font-black text-amber-700 tabular-nums dark:text-amber-300">
+                      -{allComm.toLocaleString('en-US')}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-emerald-50 p-2.5 text-xs dark:bg-emerald-950/30">
+                    <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300">صافي الكاش الواجب للخزينة</div>
+                    <div className="mt-0.5 text-sm font-black text-emerald-700 tabular-nums dark:text-emerald-300">
+                      {allNet.toLocaleString('en-US')}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
           {unsettledCourierGroups.length === 0 ? (
             <div className="rounded-2xl bg-white p-8 text-center text-xs font-bold text-[#6B7671] shadow-xs dark:border dark:border-[#2D2354] dark:bg-[#130F24] dark:text-[#A79CC8]">
@@ -3137,32 +3817,59 @@ const AdminShippingView: React.FC<{
                         )}
                       </div>
                       <div className="text-xs text-[#6B7671] dark:text-[#A79CC8]">
-                        طلبات مُسلّمة بانتظار الإغلاق: {grp.orders.length} · إجمالي التحصيل المسجل:{' '}
-                        <span className="font-black text-emerald-700 dark:text-emerald-300">
+                        طلبات مُسلّمة بانتظار الإغلاق: {grp.orders.length} · التحصيل الخام:{' '}
+                        <span className="font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
                           {grp.totalRemainingLocal.toLocaleString('en-US')}
+                        </span>{' '}
+                        · عمولة المندوب:{' '}
+                        <span className="font-bold text-amber-700 dark:text-amber-300">
+                          -{grp.totalCommissionLocal.toLocaleString('en-US')}
+                        </span>{' '}
+                        · صافي التوريد للخزينة:{' '}
+                        <span className="font-black text-emerald-700 dark:text-emerald-300">
+                          {grp.totalNetHandoverLocal.toLocaleString('en-US')}
                         </span>
                       </div>
                     </div>
                   </div>
                   <div className="divide-y divide-gray-100 rounded-xl border border-gray-100 text-xs dark:divide-[#2D2354] dark:border-[#2D2354]">
-                    {grp.orders.map((ord) => (
-                      <div key={ord.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5">
-                        <span className="font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
-                          {ord.orderNo} · {ord.address.receiverName} (
-                          {ord.deliveryWaybill?.dropOffType === 'grocery_baqala'
-                            ? 'بقالة'
-                            : ord.deliveryWaybill?.dropOffType === 'amana_trust'
-                            ? 'أمانة'
-                            : ord.deliveryWaybill?.dropOffType === 'office'
-                            ? 'مكتب تسليم'
-                            : 'باب المنزل'}
-                          )
-                        </span>
-                        <span className="font-mono font-extrabold text-[#5B21B6] dark:text-[#C4B5FD]">
-                          {formatMoney(ord.deliveryWaybill?.codCollectLocal ?? ord.remainingLocal, ord.currency)}
-                        </span>
-                      </div>
-                    ))}
+                    {grp.orders.map((ord) => {
+                      const gross = ord.deliveryWaybill?.codCollectLocal ?? ord.remainingLocal;
+                      const netCalc = computeCourierCashNet({
+                        collectedAmount: gross,
+                        commissionAmount: ord.deliveryWaybill?.courierCommissionAmount,
+                        commissionRate: ord.deliveryWaybill?.courierCommissionRate,
+                      });
+                      const netLocal = ord.deliveryWaybill?.netHandoverAmount ?? netCalc.netHandoverAmount;
+                      return (
+                        <div key={ord.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5">
+                          <span className="font-bold text-[#1B1F1D] dark:text-[#F5F3FF]">
+                            {ord.orderNo} · {ord.address.receiverName} (
+                            {ord.deliveryWaybill?.dropOffType === 'grocery_baqala'
+                              ? 'بقالة'
+                              : ord.deliveryWaybill?.dropOffType === 'amana_trust'
+                              ? 'أمانة'
+                              : ord.deliveryWaybill?.dropOffType === 'office'
+                              ? 'مكتب تسليم'
+                              : 'باب المنزل'}
+                            )
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                            <span className="text-[#6B7671] dark:text-[#A79CC8]">
+                              خام: {formatMoney(gross, ord.currency)}
+                            </span>
+                            {netCalc.commissionAmount > 0 && (
+                              <span className="text-amber-700 dark:text-amber-300">
+                                عمولة: -{formatMoney(netCalc.commissionAmount, ord.currency)}
+                              </span>
+                            )}
+                            <span className="font-extrabold text-emerald-700 dark:text-emerald-300">
+                              صافي: {formatMoney(netLocal, ord.currency)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <input
@@ -3219,7 +3926,7 @@ const AdminShippingView: React.FC<{
                     className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-700"
                   >
                     <CheckCircle2 className="h-4 w-4" />
-                    تسوية الكاش وإغلاق ذمة المندوب تلقائياً ✅
+                    تسوية الصافي ({grp.totalNetHandoverLocal.toLocaleString('en-US')}) وإغلاق ذمة المندوب ✅
                   </button>
                 </div>
               );
@@ -3542,6 +4249,23 @@ const AdminShippingView: React.FC<{
                 <div className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
                   ⚠️ طلب آجل — تحصيل متبقي عند التسليم:{' '}
                   {formatMoney(o.remainingLocal, o.currency)}
+                </div>
+              )}
+
+              {(o.ksaShippingStatus || (o.ksaShippingCostSar && o.ksaShippingCostSar > 0)) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DDD6FE] bg-[#FAF7FF] px-3 py-2 text-xs dark:border-[#342370] dark:bg-[#1B1536]">
+                  <span className="font-extrabold text-[#5B21B6] dark:text-[#C4B5FD]">
+                    {o.ksaShippingStatus === 'hq_received'
+                      ? '✅ تم الاستلام في مقر الشركة (رحلة السعودية)'
+                      : '🚛 في الطريق إلى اليمن (شحن خارجي)'}
+                    {o.ksaCarrierName ? ` · ${o.ksaCarrierName}` : ''}
+                  </span>
+                  {o.ksaShippingCostSar && o.ksaShippingCostSar > 0 && (
+                    <span className="rounded-lg bg-white px-2 py-0.5 text-[11px] font-black text-emerald-700 dark:bg-[#130F24] dark:text-emerald-300">
+                      حصة النقل: {o.ksaShippingCostSar.toFixed(2)} ر.س
+                      {o.ksaCostPerPieceSar ? ` (${o.ksaCostPerPieceSar.toFixed(2)} ر.س/قطعة)` : ''}
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -4507,6 +5231,74 @@ const AdminShippingView: React.FC<{
                         </div>
                       </div>
 
+                      {/* حاسبة الكاش + خصم عمولة المندوب تلقائياً */}
+                      {(() => {
+                        const commFixed = Number(courierCommissionMap[o.id] ?? '');
+                        const commRate = Number(courierCommissionRateMap[o.id] ?? '');
+                        const calc = computeCourierCashNet({
+                          collectedAmount: o.remainingLocal,
+                          commissionAmount:
+                            Number.isFinite(commFixed) && commFixed > 0
+                              ? commFixed
+                              : undefined,
+                          commissionRate:
+                            Number.isFinite(commRate) && commRate > 0
+                              ? commRate
+                              : o.deliveryWaybill?.courierCommissionRate,
+                        });
+                        return (
+                          <div className="rounded-xl border border-[#DDD6FE] bg-[#FAF7FF] p-2.5 space-y-2 dark:border-[#342370] dark:bg-[#1B1536]">
+                            <div className="text-[11px] font-black text-[#5B21B6] dark:text-[#C4B5FD]">
+                              🧮 حاسبة الكاش (خصم عمولة المندوب تلقائياً قبل التوريد للخزينة):
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <input
+                                type="number"
+                                min={0}
+                                step={100}
+                                value={
+                                  courierCommissionMap[o.id] ??
+                                  (o.deliveryWaybill?.courierCommissionAmount
+                                    ? String(o.deliveryWaybill.courierCommissionAmount)
+                                    : '')
+                                }
+                                onChange={(e) =>
+                                  setCourierCommissionMap((p) => ({ ...p, [o.id]: e.target.value }))
+                                }
+                                placeholder="عمولة المندوب الثابتة (اختياري)"
+                                className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-1.5 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                              />
+                              <input
+                                type="number"
+                                min={0}
+                                max={50}
+                                step={0.5}
+                                value={
+                                  courierCommissionRateMap[o.id] ??
+                                  (o.deliveryWaybill?.courierCommissionRate
+                                    ? String(o.deliveryWaybill.courierCommissionRate)
+                                    : '')
+                                }
+                                onChange={(e) =>
+                                  setCourierCommissionRateMap((p) => ({ ...p, [o.id]: e.target.value }))
+                                }
+                                placeholder="أو نسبة عمولة المندوب % (مثال: 5)"
+                                className="rounded-xl border border-[#DCE3E0] bg-white px-3 py-1.5 text-xs dark:border-[#342370] dark:bg-[#130F24] dark:text-[#F5F3FF]"
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-bold dark:bg-[#130F24]">
+                              <span>التحصيل: {formatMoney(calc.grossCollected, o.currency)}</span>
+                              <span className="text-amber-700 dark:text-amber-300">
+                                العمولة: -{formatMoney(calc.commissionAmount, o.currency)}
+                              </span>
+                              <span className="font-black text-emerald-700 dark:text-emerald-300">
+                                الصافي للخزينة: {formatMoney(calc.netHandoverAmount, o.currency)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
                       <input
                         type="text"
                         value={delNote}
@@ -4548,7 +5340,9 @@ const AdminShippingView: React.FC<{
 
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          const commFixed = Number(courierCommissionMap[o.id] ?? '');
+                          const commRate = Number(courierCommissionRateMap[o.id] ?? '');
                           onCompleteDelivery({
                             orderId: o.id,
                             proofUrl,
@@ -4557,8 +5351,12 @@ const AdminShippingView: React.FC<{
                             courierPhone: courierPhoneMap[o.id] ?? o.deliveryWaybill?.courierPhone,
                             dropOffType:
                               dropOffTypeMap[o.id] ?? o.deliveryWaybill?.dropOffType ?? 'home_door',
-                          })
-                        }
+                            courierCommissionAmount:
+                              Number.isFinite(commFixed) && commFixed > 0 ? commFixed : undefined,
+                            courierCommissionRate:
+                              Number.isFinite(commRate) && commRate > 0 ? commRate : undefined,
+                          });
+                        }}
                         className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-700"
                       >
                         <CheckCircle2 className="h-4 w-4" />
@@ -9119,7 +9917,8 @@ const AdminAuditArchiveView: React.FC<{
 const AdminFinancialReportsView: React.FC<{
   orders: Order[];
   settings: ReturnType<typeof useSeloo>['settings'];
-}> = ({ orders, settings }) => {
+  accountingExpenses?: AccountingExpenseRecord[];
+}> = ({ orders, settings, accountingExpenses = [] }) => {
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const [preset, setPreset] = useState<'today' | '7d' | '30d' | 'month' | 'custom'>('today');
   const [fromDate, setFromDate] = useState(todayIso);
@@ -9501,6 +10300,40 @@ const AdminFinancialReportsView: React.FC<{
           </table>
         </div>
       </div>
+
+      {/* KSA-to-HQ Shipping Accounting Expenses Ledger */}
+      {accountingExpenses.length > 0 && (
+        <div className="rounded-2xl border border-[#DDD6FE] bg-white p-4 shadow-xs space-y-2.5 dark:border-[#342370] dark:bg-[#130F24]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-black text-[#5B21B6] dark:text-[#C4B5FD]">
+              🚛 قيود مصاريف الشحن الخارجي المرحلة للمحاسبة (السعودية ← مقر الشركة)
+            </h4>
+            <span className="rounded-full bg-[#FAF7FF] px-3 py-1 text-[11px] font-black text-[#5B21B6] dark:bg-[#1B1536] dark:text-[#C4B5FD]">
+              الإجمالي:{' '}
+              {accountingExpenses.reduce((s, e) => s + e.amountSar, 0).toFixed(2)} ر.س ·{' '}
+              {accountingExpenses
+                .reduce((s, e) => s + e.amountYer, 0)
+                .toLocaleString('en-US')}{' '}
+              ر.ي
+            </span>
+          </div>
+          <div className="divide-y divide-gray-100 rounded-xl border border-gray-100 text-xs dark:divide-[#2D2354] dark:border-[#2D2354]">
+            {accountingExpenses.slice(0, 10).map((exp) => (
+              <div key={exp.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5">
+                <div>
+                  <div className="font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">{exp.title}</div>
+                  <div className="text-[11px] text-[#6B7671] dark:text-[#A79CC8]">
+                    بواسطة: {exp.createdBy} · {formatDateAr(exp.occurredAt)}
+                  </div>
+                </div>
+                <div className="font-mono font-black text-emerald-700 dark:text-emerald-300">
+                  {exp.amountSar.toFixed(2)} ر.س ({exp.amountYer.toLocaleString('en-US')} ر.ي)
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

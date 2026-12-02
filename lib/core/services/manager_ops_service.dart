@@ -1368,6 +1368,12 @@ class ManagerOpsService extends GetxService {
       _db.collection('delivery_notes');
   CollectionReference<Map<String, dynamic>> get _staffAlertsCol =>
       _db.collection('staff_alerts');
+  CollectionReference<Map<String, dynamic>> get _ksaCarriersCol =>
+      _db.collection('ksa_shipping_carriers');
+  CollectionReference<Map<String, dynamic>> get _ksaTripsCol =>
+      _db.collection('ksa_shipping_trips');
+  CollectionReference<Map<String, dynamic>> get _expensesCol =>
+      _db.collection('accounting_expenses');
 
   Stream<List<ManagerCard>> watchCards() => _cardsCol.snapshots().map((snap) {
         final list = snap.docs
@@ -2492,12 +2498,19 @@ class ManagerOpsService extends GetxService {
       final totalTransfer = records
           .where((r) => r.method != 'cash')
           .fold<double>(0, (s, r) => s + r.collectedAmount);
+      final totalCommission = records.fold<double>(
+          0, (s, r) => s + r.effectiveCommission);
+      final totalNetCashHandover = records
+          .where((r) => r.method == 'cash')
+          .fold<double>(0, (s, r) => s + r.effectiveNetHandover);
       await _db.collection('audit_logs').add({
         'action': 'courier_treasury_settlement',
         'courierName': records.first.courierName,
         'count': records.length,
         'totalCash': totalCash,
         'totalTransfer': totalTransfer,
+        'totalCommission': totalCommission,
+        'totalNetCashHandover': totalNetCashHandover,
         'voucherRefNo': voucherRefNo.trim(),
         'settledBy': settledByName.trim(),
         'byEmail': _email,
@@ -2580,4 +2593,219 @@ class ManagerOpsService extends GetxService {
     await _staffAlertsCol.doc(id).update({'read': true, 'seen': true});
   }
 
+  // ════════════════ الشحن الخارجي (السعودية ← مقر الشركة باليمن) ════════════════
+
+  Stream<List<KsaCarrier>> watchKsaCarriers() =>
+      _ksaCarriersCol.snapshots().map((snap) {
+        final list = snap.docs
+            .map((d) => KsaCarrier.fromDoc(d.id, d.data()))
+            .toList();
+        list.sort((a, b) => a.name.compareTo(b.name));
+        return list;
+      });
+
+  Future<String> saveKsaCarrier(KsaCarrier carrier) async {
+    final doc = carrier.id.isEmpty
+        ? _ksaCarriersCol.doc()
+        : _ksaCarriersCol.doc(carrier.id);
+    final map = carrier.toMap();
+    if (carrier.id.isEmpty) map['createdAt'] = FieldValue.serverTimestamp();
+    map['updatedAt'] = FieldValue.serverTimestamp();
+    await doc.set(map, SetOptions(merge: true));
+    return doc.id;
+  }
+
+  Future<void> deleteKsaCarrier(String id) async {
+    await _ksaCarriersCol.doc(id).delete();
+  }
+
+  Stream<List<KsaShippingTrip>> watchKsaTrips() =>
+      _ksaTripsCol.snapshots().map((snap) {
+        final list = snap.docs
+            .map((d) => KsaShippingTrip.fromDoc(d.id, d.data()))
+            .toList();
+        list.sort((a, b) => b.dispatchedAt.compareTo(a.dispatchedAt));
+        return list;
+      });
+
+  Stream<List<AccountingExpenseRecord>> watchAccountingExpenses() =>
+      _expensesCol.snapshots().map((snap) {
+        final list = snap.docs
+            .map((d) => AccountingExpenseRecord.fromDoc(d.id, d.data()))
+            .toList();
+        list.sort((a, b) => b.occurredAt.compareTo(a.occurredAt));
+        return list;
+      });
+
+  /// إنشاء وتسيير رحلة شحن من السعودية إلى مقر الشركة مع توزيع التكلفة على الشحنات.
+  Future<KsaShippingTrip> createOrDispatchKsaTrip({
+    KsaCarrier? carrier,
+    required String carrierName,
+    String carrierPhone = '',
+    String costUnit = 'carton',
+    double unitCount = 1,
+    double unitCostSar = 0,
+    required double totalCostSar,
+    double sarToYerRate = 140,
+    String allocationMode = 'by_pieces',
+    required List<SheinShipment> shipments,
+    String receiptVoucherUrl = '',
+    String notes = '',
+  }) async {
+    final alloc = PricingService.allocateKsaTripCosts(
+      totalCostSar: totalCostSar,
+      shipments: shipments
+          .map((s) => KsaShipmentWeight(
+                id: s.id,
+                pieces: s.sectionPieces > 0 ? s.sectionPieces : 1,
+              ))
+          .toList(),
+      mode: allocationMode,
+    );
+    final now = DateTime.now();
+    final doc = _ksaTripsCol.doc();
+    final tripNo =
+        'KSA-${now.year % 100}${now.month.toString().padLeft(2, "0")}${now.day.toString().padLeft(2, "0")}-${doc.id.substring(0, math.min(4, doc.id.length)).toUpperCase()}';
+    final labels = shipments
+        .map((s) => s.sheinOrderNo.isNotEmpty
+            ? s.sheinOrderNo
+            : (s.trackingNo.isNotEmpty ? s.trackingNo : s.customerLabel))
+        .toList();
+    final trip = KsaShippingTrip(
+      id: doc.id,
+      tripNo: tripNo,
+      carrierId: carrier?.id ?? '',
+      carrierName: carrierName.trim(),
+      carrierPhone: carrierPhone.trim(),
+      costUnit: costUnit,
+      unitCount: unitCount,
+      unitCostSar: unitCostSar,
+      totalCostSar: totalCostSar,
+      sarToYerRate: sarToYerRate > 0 ? sarToYerRate : 140,
+      allocationMode: allocationMode,
+      shipmentIds: shipments.map((s) => s.id).toList(),
+      shipmentLabels: labels,
+      totalPieces: alloc.totalPieces,
+      costByShipmentSar: alloc.costByShipmentIdSar,
+      costPerPieceSar: alloc.costPerPieceSar,
+      receiptVoucherUrl: receiptVoucherUrl,
+      status: 'in_transit_to_yemen',
+      dispatchedAt: now,
+      notes: notes.trim(),
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    final batch = _db.batch();
+    batch.set(doc, {
+      ...trip.toMap(),
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    for (final s in shipments) {
+      final allocatedSar = alloc.costByShipmentIdSar[s.id] ?? 0.0;
+      final allocatedYer = allocatedSar * trip.sarToYerRate;
+      batch.update(_shipmentsCol.doc(s.id), {
+        'ksaTripId': doc.id,
+        'ksaCarrierName': trip.carrierName,
+        'ksaCarrierPhone': trip.carrierPhone,
+        'ksaShippingCostSar': allocatedSar,
+        'ksaCostPerPieceSar': alloc.costPerPieceSar,
+        'ksaShippingStatus': 'in_transit_to_yemen',
+        'shippingCostYer': allocatedYer,
+        'milestone': ShippingMilestone.yemenArrival.key,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    try {
+      await _db.collection('audit_logs').add({
+        'action': 'ksa_trip_dispatched',
+        'tripId': doc.id,
+        'tripNo': tripNo,
+        'carrierName': trip.carrierName,
+        'shipmentsCount': shipments.length,
+        'totalPieces': alloc.totalPieces,
+        'totalCostSar': totalCostSar,
+        'byEmail': _email,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+    return trip;
+  }
+
+  /// اعتماد وصول رحلة الشحن في مقر الشركة وإدراج تكلفتها في سجلات المحاسبة.
+  Future<void> markKsaTripHqReceived({
+    required KsaShippingTrip trip,
+    required String receivedByName,
+  }) async {
+    final now = DateTime.now();
+    final expenseDoc = trip.accountedExpenseId.isEmpty
+        ? _expensesCol.doc()
+        : _expensesCol.doc(trip.accountedExpenseId);
+    final batch = _db.batch();
+
+    batch.set(
+      expenseDoc,
+      {
+        ...AccountingExpenseRecord(
+          id: expenseDoc.id,
+          category: 'ksa_shipping',
+          tripId: trip.id,
+          tripNo: trip.tripNo,
+          title:
+              'تكلفة شحن خارجي (${trip.tripNo}) · ${trip.carrierName} (${trip.shipmentIds.length} شحنات / ${trip.totalPieces} قطعة)',
+          carrierName: trip.carrierName,
+          amountSar: trip.totalCostSar,
+          amountYer: trip.totalCostYer,
+          sarToYerRate: trip.sarToYerRate,
+          receiptVoucherUrl: trip.receiptVoucherUrl,
+          shipmentIds: trip.shipmentIds,
+          createdBy: receivedByName.trim().isNotEmpty
+              ? receivedByName.trim()
+              : _email,
+          occurredAt: now,
+          notes: trip.notes,
+        ).toMap(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      },
+      SetOptions(merge: true),
+    );
+
+    batch.update(_ksaTripsCol.doc(trip.id), {
+      'status': 'hq_received',
+      'hqReceivedAt': now.toIso8601String(),
+      'hqReceivedBy': receivedByName.trim().isNotEmpty
+          ? receivedByName.trim()
+          : _email,
+      'accountedExpenseId': expenseDoc.id,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+
+    for (final sid in trip.shipmentIds) {
+      batch.update(_shipmentsCol.doc(sid), {
+        'ksaShippingStatus': 'hq_received',
+        'statusStage': 'saudi_received',
+        'milestone': ShippingMilestone.yemenArrival.key,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    try {
+      await _db.collection('audit_logs').add({
+        'action': 'ksa_trip_hq_received',
+        'tripId': trip.id,
+        'tripNo': trip.tripNo,
+        'expenseId': expenseDoc.id,
+        'amountSar': trip.totalCostSar,
+        'amountYer': trip.totalCostYer,
+        'receivedBy': receivedByName.trim(),
+        'byEmail': _email,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+  }
 }

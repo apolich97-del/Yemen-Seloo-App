@@ -473,6 +473,24 @@ service cloud.firestore {
         || (hasRole('divider') && resource.data.get('statusStage', '') == 'division_prep')
         || (hasRole('uploader') && resource.data.get('statusStage', '') == 'ordered');
     }
+    match /ksa_shipping_carriers/{id} {
+      allow read: if staff();
+      allow create, update: if hasAnyRole(['manager', 'shipping', 'gov_shipping', 'accounting']);
+      allow delete: if isManager();
+    }
+
+    match /ksa_shipping_trips/{id} {
+      allow read: if staff();
+      allow create, update: if hasAnyRole(['manager', 'shipping', 'gov_shipping', 'accounting']);
+      allow delete: if isManager();
+    }
+
+    match /accounting_expenses/{id} {
+      allow read: if staff();
+      allow create, update: if hasAnyRole(['manager', 'accounting', 'shipping', 'gov_shipping']);
+      allow delete: if isManager();
+    }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

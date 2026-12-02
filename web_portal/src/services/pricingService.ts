@@ -2274,6 +2274,102 @@ export function clearOfflineSortQueue(): void {
   }
 }
 
+export interface KsaShipmentWeight {
+  id: string;
+  pieces: number;
+}
+
+export interface KsaTripAllocation {
+  costByIdSar: Record<string, number>;
+  costPerPieceSar: number;
+  totalPieces: number;
+}
+
+export function allocateKsaTripCosts(params: {
+  totalCostSar: number;
+  shipments: KsaShipmentWeight[];
+  mode?: 'by_pieces' | 'equal';
+}): KsaTripAllocation {
+  const { totalCostSar, shipments, mode = 'by_pieces' } = params;
+  if (!shipments || shipments.length === 0) {
+    return { costByIdSar: {}, costPerPieceSar: 0, totalPieces: 0 };
+  }
+  const totalPieces = shipments.reduce(
+    (sum, s) => sum + (s.pieces > 0 ? Math.floor(s.pieces) : 0),
+    0,
+  );
+  const cleanCost = Number.isFinite(totalCostSar) && totalCostSar > 0 ? totalCostSar : 0;
+  const totalHalala = Math.round(cleanCost * 100);
+  if (totalHalala <= 0) {
+    const zeroMap: Record<string, number> = {};
+    shipments.forEach((s) => {
+      zeroMap[s.id] = 0;
+    });
+    return { costByIdSar: zeroMap, costPerPieceSar: 0, totalPieces };
+  }
+
+  const weights = shipments.map((s) =>
+    mode === 'equal' ? 1 : s.pieces > 0 ? Math.floor(s.pieces) : 1,
+  );
+  const weightSum = weights.reduce((a, b) => a + b, 0);
+  const safeDenom = weightSum > 0 ? weightSum : shipments.length;
+
+  const rawShares = weights.map((w) => (totalHalala * w) / safeDenom);
+  const floorShares = rawShares.map((v) => Math.floor(v));
+  let remainder = totalHalala - floorShares.reduce((a, b) => a + b, 0);
+
+  const indices = shipments.map((_, i) => i).sort(
+    (a, b) => rawShares[b] - floorShares[b] - (rawShares[a] - floorShares[a]),
+  );
+  for (let i = 0; i < indices.length && remainder > 0; i++) {
+    floorShares[indices[i]] += 1;
+    remainder -= 1;
+  }
+
+  const costByIdSar: Record<string, number> = {};
+  shipments.forEach((s, idx) => {
+    costByIdSar[s.id] = floorShares[idx] / 100;
+  });
+  const costPerPieceSar =
+    totalPieces > 0 ? Math.round((cleanCost / totalPieces) * 100) / 100 : 0;
+  return { costByIdSar, costPerPieceSar, totalPieces };
+}
+
+export interface CourierCashNetSummary {
+  grossCollected: number;
+  commissionAmount: number;
+  netHandoverAmount: number;
+}
+
+export function computeCourierCashNet(params: {
+  collectedAmount: number;
+  commissionAmount?: number;
+  commissionRate?: number;
+}): CourierCashNetSummary {
+  const gross =
+    Number.isFinite(params.collectedAmount) && params.collectedAmount > 0
+      ? params.collectedAmount
+      : 0;
+  let comm =
+    params.commissionAmount && params.commissionAmount > 0
+      ? params.commissionAmount
+      : params.commissionRate && params.commissionRate > 0
+      ? gross * (params.commissionRate / 100)
+      : 0;
+  if (!Number.isFinite(comm) || comm < 0) comm = 0;
+  if (comm > gross) comm = gross;
+  const roundedGross = Math.round(gross * 100) / 100;
+  const roundedComm = Math.round(comm * 100) / 100;
+  const roundedNet =
+    Math.round(Math.max(0, roundedGross - roundedComm) * 100) / 100;
+  return {
+    grossCollected: roundedGross,
+    commissionAmount: roundedComm,
+    netHandoverAmount: roundedNet,
+  };
+}
+
+
 
 
 
