@@ -3202,9 +3202,7 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                       icon: const Icon(Icons.copy, size: 15),
                       label: const Text('نسخ ملخص الكيس'),
                       onPressed: () => widget.onCopy(
-                        '🟩 تم التجميع — ${first.customerName} (${first.orderNo})
-الأقسام: $divisions
-عدد القطع: $sortedPieces / $expectedPieces',
+                        '🟩 تم التجميع — ${first.customerName} (${first.orderNo})\nالأقسام: $divisions\nعدد القطع: $sortedPieces / $expectedPieces',
                         'تم نسخ ملخص التجميع',
                       ),
                     ),
@@ -3214,13 +3212,9 @@ class _Stage7ConsolidatorViewState extends State<_Stage7ConsolidatorView> {
                 _LivePreviewCard(
                   title: 'معاينة ملخص الكيس (واتساب)',
                   text:
-                      '🟩 تم التجميع — ${first.customerName} (${first.orderNo})
-الأقسام: $divisions
-عدد القطع: $sortedPieces / $expectedPieces',
+                      '🟩 تم التجميع — ${first.customerName} (${first.orderNo})\nالأقسام: $divisions\nعدد القطع: $sortedPieces / $expectedPieces',
                   onCopy: () => widget.onCopy(
-                    '🟩 تم التجميع — ${first.customerName} (${first.orderNo})
-الأقسام: $divisions
-عدد القطع: $sortedPieces / $expectedPieces',
+                    '🟩 تم التجميع — ${first.customerName} (${first.orderNo})\nالأقسام: $divisions\nعدد القطع: $sortedPieces / $expectedPieces',
                     'تم نسخ ملخص التجميع',
                   ),
                 ),
@@ -4954,6 +4948,147 @@ class _Stage9DeliveryViewState extends State<_Stage9DeliveryView> {
           }),
         ],
       ],
+    );
+  }
+}
+
+Widget _chip(String t) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: T.soft,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(t,
+          style: TextStyle(
+              fontSize: 10.5, fontWeight: FontWeight.w700, color: T.text)),
+    );
+
+Widget _emptyBox(IconData icon, String title, String desc) => Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: T.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: T.border),
+      ),
+      child: Column(
+        children: [
+          Icon(icon, size: 38, color: T.muted),
+          const SizedBox(height: 8),
+          Text(title,
+              style: TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w800, color: T.text)),
+          const SizedBox(height: 4),
+          Text(desc,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11, color: T.muted)),
+        ],
+      ),
+    );
+
+Future<String?> _askReasonAndConfirm(
+  BuildContext ctx, {
+  required String title,
+  required String message,
+  required String confirmLabel,
+}) async {
+  final reasonCtrl = TextEditingController();
+  return showDialog<String>(
+    context: ctx,
+    builder: (dctx) => AlertDialog(
+      title: Text(title,
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(message, style: TextStyle(fontSize: 11.5, color: T.muted)),
+          const SizedBox(height: 10),
+          TextField(
+            controller: reasonCtrl,
+            decoration: const InputDecoration(
+              labelText: 'السبب (لتوثيق الرقابة)',
+              hintText: 'مثال: إدخال مكرر أو تعديل مرحلة',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dctx).pop(null),
+          child: const Text('إلغاء'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.of(dctx).pop(reasonCtrl.text.trim()),
+          child: Text(confirmLabel),
+        ),
+      ],
+    ),
+  );
+}
+
+class _LivePreviewCard extends StatelessWidget {
+  final String title;
+  final String text;
+  final VoidCallback onCopy;
+
+  const _LivePreviewCard({
+    required this.title,
+    required this.text,
+    required this.onCopy,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: T.soft.withOpacity(.7),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: T.border),
+      ),
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          tilePadding: const EdgeInsets.symmetric(horizontal: 10),
+          childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+          dense: true,
+          title: Row(
+            children: [
+              const Icon(Icons.visibility_outlined,
+                  size: 15, color: AppColors.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(title,
+                    style: const TextStyle(
+                        fontSize: 11, fontWeight: FontWeight.w800)),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6)),
+                icon: const Icon(Icons.copy, size: 13),
+                label: const Text('نسخ', style: TextStyle(fontSize: 10.5)),
+                onPressed: onCopy,
+              ),
+            ],
+          ),
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: T.card,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: T.border),
+              ),
+              child: SelectableText(
+                text,
+                style: const TextStyle(
+                    fontSize: 10.5, height: 1.4, fontFamily: 'monospace'),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
