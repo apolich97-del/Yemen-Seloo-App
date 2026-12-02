@@ -13,6 +13,7 @@ import '../../../core/services/connectivity_service.dart';
 import '../../shein/application/shein_cart_importer.dart';
 import '../../shein/domain/shein_draft.dart';
 import '../../shein/data/shein_image_resolver.dart';
+import '../../shein/data/shein_share_api.dart';
 import '../application/cart_counter.dart';
 import '../data/seloo_cart_link.dart';
 import '../data/seloo_cart_service.dart';
@@ -342,6 +343,16 @@ class _CartScreenState extends State<CartScreen> {
   void initState() {
     super.initState();
     _cart.onItemAdded();
+    _cart.refreshQuote();
+    // تحديث صامت لأسعار شي إن عند فتح السلة لتفادي فروق الخصم
+    final String link =
+        (GetStorage().read<String>('seloo_last_share_url') ?? '').trim();
+    if (link.isNotEmpty) {
+      Future<void>.delayed(
+        const Duration(seconds: 2),
+        () => _refreshPrices(silent: true),
+      );
+    }
   }
 
   @override
@@ -440,6 +451,41 @@ class _CartScreenState extends State<CartScreen> {
     final String? error = await _cart.clear();
     if (!mounted) return;
     _snack(error ?? 'تم حذف كل الأسطر');
+  }
+
+  /// يسحب أسعار شي إن الحالية (بعد الخصم) ويحدّث أسطر السلة.
+  Future<void> _refreshPrices({bool silent = false}) async {
+    final String link =
+        (GetStorage().read<String>('seloo_last_share_url') ?? '').trim();
+    if (link.isEmpty) {
+      _snack('استورد رابط سلة شي إن أولاً لتحديث الأسعار');
+      return;
+    }
+    setState(() => _importing = true);
+    try {
+      final List<Map<String, dynamic>> products =
+          await SheinShareApi().fetchSharedCart(link);
+      final Map<String, ({double price, double retail})> prices =
+          <String, ({double price, double retail})>{};
+      for (final Map<String, dynamic> p in products) {
+        final String id = '${p['goodsId'] ?? ''}';
+        final double price = (p['sourcePrice'] as num?)?.toDouble() ?? 0;
+        final double retail = (p['retailPriceSar'] as num?)?.toDouble() ?? 0;
+        if (id.isNotEmpty && price > 0) {
+          prices[id] = (price: price, retail: retail);
+        }
+      }
+      final int changed = await _cart.refreshPrices(prices);
+      if (!mounted || silent) return;
+      _snack(changed > 0
+          ? 'تم تحديث أسعار $changed قطعة بسعر شي إن الحالي'
+          : 'أسعار السلة مطابقة لشي إن بالفعل');
+    } catch (_) {
+      if (!mounted || silent) return;
+      _snack('تعذر تحديث الأسعار — تحقق من الاتصال ثم أعد المحاولة');
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
   }
 
   Future<void> _importSharedCart() async {
@@ -1427,6 +1473,21 @@ class _CartScreenState extends State<CartScreen> {
                       _SelectedSummary(cart: _cart),
                       const SizedBox(height: 10),
                       _buildImportSheinCartButton(),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: _importing ? null : _refreshPrices,
+                          icon: const Icon(Icons.price_change_outlined, size: 17),
+                          label: const Text('تحديث الأسعار من SHEIN',
+                              style: TextStyle(fontSize: 11.5)),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: T.primary,
+                            side: BorderSide(color: T.primary.withOpacity(.45)),
+                            padding: const EdgeInsets.symmetric(vertical: 9),
+                          ),
+                        ),
+                      ),
                       const SizedBox(height: 10),
                       ..._cart.items.map(
                         (CartItem item) => Padding(
@@ -1849,12 +1910,28 @@ class _CartLineTile extends StatelessWidget {
                                 fontSize: 14,
                               ),
                             ),
-                            Text(
-                              'SAR ${item.sourcePrice.toStringAsFixed(2)}',
-                              style: const TextStyle(
-                                color: Color(0xFF9CA3AF),
-                                fontSize: 10,
-                              ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                if (item.hasDiscount) ...[
+                                  Text(
+                                    'SAR ${item.retailPriceSar.toStringAsFixed(2)}',
+                                    style: TextStyle(
+                                      color: T.muted,
+                                      fontSize: 10,
+                                      decoration: TextDecoration.lineThrough,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                Text(
+                                  'SAR ${item.sourcePrice.toStringAsFixed(2)}',
+                                  style: TextStyle(
+                                    color: T.muted,
+                                    fontSize: 10,
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),

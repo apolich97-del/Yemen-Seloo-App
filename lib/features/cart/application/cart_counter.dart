@@ -441,6 +441,18 @@ class CartCounter extends GetxService {
     }
   }
 
+  /// يحدّث أسعار السلة من شي إن ويعيد عدد الأسطر التي تغيّرت.
+  Future<int> refreshPrices(
+    Map<String, ({double price, double retail})> prices,
+  ) async {
+    final int changed = await _service.applyPrices(prices);
+    if (changed > 0) {
+      await _reload();
+      await refreshQuote();
+    }
+    return changed;
+  }
+
   void startEditing(CartItem item) {
     editingLineId.value = item.lineId;
 

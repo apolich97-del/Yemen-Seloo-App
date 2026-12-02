@@ -22,6 +22,7 @@ class CartItem {
     this.variantId = '',
     this.nonRefundable = false,
     this.nonRefundableReason = '',
+    this.retailPriceSar = 0,
   });
 
   final String lineId;
@@ -49,6 +50,11 @@ class CartItem {
   String get effectiveNonRefundableReason =>
       SelooRefundPolicy.reasonFor(title, '', nonRefundableReason);
 
+  /// سعر القائمة قبل الخصم (لعرضه مشطوباً). صفر = لا خصم معروف.
+  final double retailPriceSar;
+
+  bool get hasDiscount => retailPriceSar > sourcePrice + 0.01;
+
   double get unitPriceLocal => sourcePrice * exchangeRate;
   double get lineTotalLocal => unitPriceLocal * quantity;
 
@@ -71,6 +77,7 @@ class CartItem {
     String? variantId,
     bool? nonRefundable,
     String? nonRefundableReason,
+    double? retailPriceSar,
   }) {
     return CartItem(
       lineId: lineId ?? this.lineId,
@@ -91,6 +98,7 @@ class CartItem {
       variantId: variantId ?? this.variantId,
       nonRefundable: nonRefundable ?? this.nonRefundable,
       nonRefundableReason: nonRefundableReason ?? this.nonRefundableReason,
+      retailPriceSar: retailPriceSar ?? this.retailPriceSar,
     );
   }
 
@@ -114,6 +122,7 @@ class CartItem {
       'variantId': variantId,
       'nonRefundable': nonRefundable,
       'nonRefundableReason': nonRefundableReason,
+      'retailPriceSar': retailPriceSar,
     };
   }
 
@@ -141,6 +150,7 @@ class CartItem {
       variantId: map['variantId'] as String? ?? '',
       nonRefundable: (map['nonRefundable'] as bool?) ?? false,
       nonRefundableReason: map['nonRefundableReason'] as String? ?? '',
+      retailPriceSar: (map['retailPriceSar'] as num?)?.toDouble() ?? 0.0,
     );
   }
 

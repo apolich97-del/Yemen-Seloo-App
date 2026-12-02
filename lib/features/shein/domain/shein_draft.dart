@@ -19,6 +19,7 @@ class SheinDraft {
     required this.title,
     required this.imageUrl,
     required this.sourcePrice,
+    this.retailPriceSar = 0,
     required this.sourceCurrency,
     required this.quantity,
     required this.color,
@@ -40,6 +41,9 @@ class SheinDraft {
 
   /// سعر المصدر كما ظهر في SHEIN.
   final double sourcePrice;
+
+  /// سعر القائمة قبل الخصم (اختياري) لعرضه مشطوباً في السلة.
+  final double retailPriceSar;
 
   /// عملة المصدر (SAR عادة).
   final String sourceCurrency;
@@ -146,6 +150,18 @@ class SheinDraft {
       title: requireText('title', maxLength: 300),
       imageUrl: (payload['imageUrl'] as String?)?.trim() ?? '',
       sourcePrice: price,
+      retailPriceSar: (() {
+        final Object? raw = payload['retailPriceSar'] ?? payload['retailPrice'];
+        if (raw == null) return 0.0;
+        if (raw is num) return raw.toDouble();
+        if (raw is Map) {
+          final Object? a = raw['amount'] ?? raw['price'] ?? raw['value'];
+          final double? v = double.tryParse('$a'.replaceAll(RegExp(r'[^0-9.]'), ''));
+          return v ?? 0.0;
+        }
+        final double? v = double.tryParse('$raw'.replaceAll(RegExp(r'[^0-9.]'), ''));
+        return v ?? 0.0;
+      })(),
       sourceCurrency: currency,
       quantity: quantity,
       color: (payload['color'] as String?)?.trim() ?? '',

@@ -67,6 +67,35 @@ class SelooCartService {
     return full;
   }
 
+  /// يحدّث أسعار الأسطر الموجودة بسعر شي إن الحالي.
+  /// [prices] مفتاحها goodsId وقيمتها (السعر الفعلي، سعر القائمة).
+  /// يعيد عدد الأسطر التي تغيّر سعرها فعلاً.
+  Future<int> applyPrices(
+    Map<String, ({double price, double retail})> prices,
+  ) async {
+    if (prices.isEmpty) return 0;
+    final List<CartItem> current = loadItems();
+    int changed = 0;
+    bool dirty = false;
+    for (int i = 0; i < current.length; i++) {
+      final CartItem item = current[i];
+      final ({double price, double retail})? p = prices[item.goodsId];
+      if (p == null || p.price <= 0) continue;
+      if ((item.sourcePrice - p.price).abs() < 0.01 &&
+          (item.retailPriceSar - p.retail).abs() < 0.01) {
+        continue;
+      }
+      current[i] = item.copyWith(
+        sourcePrice: p.price,
+        retailPriceSar: p.retail,
+      );
+      changed++;
+      dirty = true;
+    }
+    if (dirty) await saveItems(current);
+    return changed;
+  }
+
   Future<BridgeResult> addToCart(
     SheinDraft draft, {
     String? editingLineId,
@@ -86,6 +115,9 @@ class SelooCartService {
           imageUrl: oldItem.imageUrl.trim().isNotEmpty ? oldItem.imageUrl : _cleanImage(draft.imageUrl),
           sourceUrl: draft.productUrl.trim().isNotEmpty ? draft.productUrl : oldItem.sourceUrl,
           sourcePrice: draft.sourcePrice > 0 ? draft.sourcePrice : oldItem.sourcePrice,
+          retailPriceSar: draft.retailPriceSar > 0
+              ? draft.retailPriceSar
+              : oldItem.retailPriceSar,
           sourceCurrency: draft.sourceCurrency,
           exchangeRate: oldItem.exchangeRate,
           quantity: oldItem.quantity,
@@ -128,6 +160,7 @@ class SelooCartService {
             imageUrl: _cleanImage(draft.imageUrl),
             sourceUrl: draft.productUrl,
             sourcePrice: draft.sourcePrice,
+            retailPriceSar: draft.retailPriceSar,
             sourceCurrency: draft.sourceCurrency,
             exchangeRate: _liveSettings().rateNorth,
             nonRefundable: SelooRefundPolicy.detectNonRefundable(draft.title),

@@ -772,9 +772,8 @@
     if (!it) return null;
     var id = String(it.goods_id || it.goodsId || '').trim();
     if (!/^\d+$/.test(id)) return null;
-    var sale = (it.salePrice || {}).amount;
-    var retail = (it.retailPrice || {}).amount;
-    var price = parsePrice(sale) || parsePrice(retail) || 0.01;
+    var price = deepPrice(it) || 0.01;
+    var retail = deepRetail(it);
     var title = String(it.goods_name || it.goodsName || ('منتج SHEIN #' + id)).trim().slice(0, 300);
     var img = String(it.goods_img || it.goodsImg || (it.goods_imgs && it.goods_imgs[0]) || '').trim();
     if (img.indexOf('//') === 0) img = 'https:' + img;
@@ -786,6 +785,7 @@
       title: title,
       imageUrl: hiRes(img),
       sourcePrice: price,
+      retailPriceSar: (retail > price + 0.01) ? retail : 0,
       color: vvIt.color,
       size: vvIt.size
     };
@@ -1067,6 +1067,8 @@
   function pickPrice(src) {
     var m = src.match(/"salePrice"\s*:\s*\{[^}]*?"amount"\s*:\s*"?([\d.]+)/);
     if (m) { var a = parseFloat(m[1]); if (a > 0) return a; }
+    m = src.match(/"unitPrice"\s*:\s*\{\s*"price"\s*:\s*\{[^}]*?"amount"\s*:\s*"?([\d.]+)/);
+    if (m) { var u = parseFloat(m[1]); if (u > 0) return u; }
     m = src.match(/"price"\s*:\s*\{[^}]*?"amount"\s*:\s*"?([\d.]+)/);
     if (m) { var b = parseFloat(m[1]); if (b > 0) return b; }
     m = src.match(/"retailPrice"\s*:\s*\{[^}]*?"amount"\s*:\s*"?([\d.]+)/);
@@ -1364,7 +1366,44 @@
   }
 
   function deepPrice(node) {
-    var ks = ['salePrice', 'sale_price', 'price', 'skuPrice', 'sku_price', 'retailPrice', 'retail_price', 'nowPrice'];
+    // ⭐ السعر الفعلي أولاً: salePrice ثم priceData.unitPrice ثم السعر العام.
+    // «price» و«retailPrice» هما السعر قبل الخصم في أغلب ردود شي إن.
+    var direct = ['salePrice', 'sale_price', 'skuSalePrice', 'sku_sale_price',
+                  'skuPrice', 'sku_price', 'nowPrice', 'finalPrice', 'activityPrice'];
+    for (var i = 0; i < direct.length; i++) {
+      if (node[direct[i]] !== undefined) {
+        var n = numOf(node[direct[i]]);
+        if (n > 0) return n;
+      }
+    }
+    try {
+      var pd = node.priceData || {};
+      var up = pd.unitPrice && (pd.unitPrice.price || pd.unitPrice);
+      var nUp = numOf(up);
+      if (nUp > 0) return nUp;
+      var sp = node.showUnitPriceInfo && (node.showUnitPriceInfo.price || node.showUnitPriceInfo);
+      var nSp = numOf(sp);
+      if (nSp > 0) return nSp;
+    } catch (e) {}
+    var fallback = ['price', 'goodsPrice', 'retailPrice', 'retail_price', 'originalPrice'];
+    for (var j = 0; j < fallback.length; j++) {
+      if (node[fallback[j]] !== undefined) {
+        var f = numOf(node[fallback[j]]);
+        if (f > 0) return f;
+      }
+    }
+    return 0;
+  }
+
+  /// سعر القائمة قبل الخصم (للعرض المشطوب فقط)
+  function deepRetail(node) {
+    try {
+      var pd = node.priceData || {};
+      var op = pd.originalPrice && (pd.originalPrice.price || pd.originalPrice);
+      var nOp = numOf(op);
+      if (nOp > 0) return nOp;
+    } catch (e) {}
+    var ks = ['retailPrice', 'retail_price', 'originalPrice', 'price'];
     for (var i = 0; i < ks.length; i++) {
       if (node[ks[i]] !== undefined) {
         var n = numOf(node[ks[i]]);
@@ -1483,6 +1522,8 @@
               String(node.currency || node.currency_code || node.currencyCode || '') +
               ' ' + txt(document.body)
             ),
+            retailPriceSar: (deepRetail(node) > price + 0.01) ? deepRetail(node) : 0,
+            sourceCurrency: 'SAR',
             quantity: pickQty(node),
             color: vvNode.color,
             size: vvNode.size,

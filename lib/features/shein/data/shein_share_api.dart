@@ -377,6 +377,8 @@ class SheinShareApi {
 
     if (price <= 0) return null;
 
+    final double? retail = _retailPrice(it);
+
     // ⭐ الكمية الحقيقية من السلة المشتركة (كانت تُثبَّت على 1 فتفشل الزيادة)
     final int quantity = _quantityOf(it);
 
@@ -435,6 +437,8 @@ class SheinShareApi {
       'title': title,
       'imageUrl': imageUrl,
       'sourcePrice': price,
+      'retailPriceSar':
+          (retail != null && retail > price + 0.01) ? retail : 0.0,
       'sourceCurrency': 'SAR',
       'quantity': quantity,
       'color': color,
@@ -506,11 +510,39 @@ class SheinShareApi {
     return double.tryParse(cleaned);
   }
 
-  /// أفضل سعر متاح للمنتج — بالترتيب المعروف في استجابة شي إن.
+  /// قراءة قيمة متداخلة: priceData.unitPrice.price.amount
+  static Object? _nested(Map<String, dynamic> it, List<String> path) {
+    Object? cur = it;
+    for (final String key in path) {
+      if (cur is Map && cur.containsKey(key)) {
+        cur = cur[key];
+      } else {
+        return null;
+      }
+    }
+    return cur;
+  }
+
+  /// السعر الفعلي الذي يدفعه العميل (بعد الخصم).
+  ///
+  /// مهم: `price` و`retailPrice` هما السعر قبل الخصم في أغلب ردود شي إن،
+  /// والسعر الحقيقي في `salePrice` أو `priceData.unitPrice.price.amount`.
+  /// كان التطبيق يقع على `price` فيظهر 28.00 بدل 22.40.
   static double? _bestPrice(Map<String, dynamic> it) {
-    const List<String> keys = <String>[
-      'salePrice', 'sku_sale_price', 'skuSalePrice', 'srPrice', 'sarPrice',
-      'price', 'goodsPrice', 'retailPrice', 'originalPrice', 'marketPrice', 'unitPrice',
+    final List<double?> effective = <double?>[
+      _priceAmount(it['salePrice']),
+      _priceAmount(it['sku_sale_price']),
+      _priceAmount(it['skuSalePrice']),
+      _priceAmount(it['skuPrice']),
+      _priceAmount(it['srPrice']),
+      _priceAmount(it['sarPrice']),
+      _priceAmount(_nested(it, <String>['priceData', 'unitPrice', 'price'])),
+      _priceAmount(_nested(it, <String>['showUnitPriceInfo', 'price'])),
+      _priceAmount(it['unitPrice']),
+      _priceAmount(it['nowPrice']),
+      _priceAmount(it['finalPrice']),
+      _priceAmount(it['currentPrice']),
+      _priceAmount(it['activityPrice']),
     ];
     final Object? skuInfo = it['skuInfo'];
     if (skuInfo is Map) {
@@ -518,18 +550,47 @@ class SheinShareApi {
       if (v != null && v > 0) return v;
     }
 
-    for (final String key in keys) {
-      final double? v = _priceAmount(it[key]);
+    for (final double? v in effective) {
       if (v != null && v > 0) return v;
     }
 
-    // احتياطي: أي حقل يحتوي كلمة price وقيمته منطقية.
+    // احتياطي: أي مفتاح يصرّح بأنه سعر بيع/حالي.
     for (final MapEntry<String, dynamic> e in it.entries) {
-      if (!e.key.toLowerCase().contains('price')) continue;
+      final String k = e.key.toLowerCase();
+      if (!RegExp(r'(sale|now|final|current|activity|discount)').hasMatch(k)) {
+        continue;
+      }
       final double? v = _priceAmount(e.value);
       if (v != null && v > 0 && v < 1000000) return v;
     }
 
+    // آخر خيار: السعر العام (قد يكون قبل الخصم).
+    for (final String key in <String>[
+      'price',
+      'goodsPrice',
+      'retailPrice',
+      'originalPrice',
+      'marketPrice',
+    ]) {
+      final double? v = _priceAmount(it[key]);
+      if (v != null && v > 0) return v;
+    }
+
+    return null;
+  }
+
+  /// سعر القائمة قبل الخصم — للعرض المشطوب فقط، لا يدخل في الحساب.
+  static double? _retailPrice(Map<String, dynamic> it) {
+    final List<double?> list = <double?>[
+      _priceAmount(it['retailPrice']),
+      _priceAmount(_nested(it, <String>['priceData', 'originalPrice', 'price'])),
+      _priceAmount(it['originalPrice']),
+      _priceAmount(it['marketPrice']),
+      _priceAmount(it['price']),
+    ];
+    for (final double? v in list) {
+      if (v != null && v > 0) return v;
+    }
     return null;
   }
 
