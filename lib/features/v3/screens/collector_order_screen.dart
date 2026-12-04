@@ -51,7 +51,7 @@ class _CollectorOrderScreenState extends State<CollectorOrderScreen> {
     setState(() => _saving = true);
     try {
       final auth = Get.find<AuthService>();
-      final uid = auth.currentUser?.uid ?? '';
+      final uid = auth.uid ?? '';
       final customerName = (orderData['customerName'] ??
               (orderData['address'] is Map
                   ? (orderData['address'] as Map)['receiverName']

@@ -324,7 +324,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
     setState(() => _syncingShipments = true);
     try {
       final auth = Get.find<AuthService>();
-      final sorterUid = auth.isManager ? '' : (auth.currentUser?.uid ?? '');
+      final sorterUid = auth.isManager ? '' : (auth.uid ?? '');
       final synced = await _shipmentSyncService.syncPendingScans();
       final list = await _shipmentSyncService.fetchAndCacheAssignedShipments(
         sorterUid,
@@ -350,7 +350,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
   Future<void> _handleBarcodeScan(String rawCode) async {
     final code = rawCode.trim().toLowerCase();
     if (code.isEmpty) return;
-    final uid = Get.find<AuthService>().currentUser?.uid ?? 'offline_sorter';
+    final uid = Get.find<AuthService>().uid ?? 'offline_sorter';
 
     for (final s in _shipments) {
       final shipmentId = (s['shipmentId'] ?? '').toString();
