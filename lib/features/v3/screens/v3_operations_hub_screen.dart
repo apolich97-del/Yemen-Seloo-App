@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../../core/services/auth_service.dart';
 import '../../../core/widgets/seloo_barcode_scanner.dart';
@@ -12,6 +13,9 @@ import '../services/public_tracking_service.dart';
 import '../services/r2_upload_service.dart';
 import '../services/smart_splitter_engine.dart';
 import 'collector_order_screen.dart';
+import '../services/coupon_screenshot_parser_service.dart';
+import '../services/local_inventory_and_whatsapp.dart';
+import 'smart_sorter_camera_screen.dart';
 import 'work_guide_screen.dart';
 
 class V3OperationsHubScreen extends StatefulWidget {
@@ -29,6 +33,10 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
   final FinancialCalculatorService _finService = FinancialCalculatorService();
   final PublicTrackingService _trackingService = PublicTrackingService();
   final R2UploadService _r2Service = R2UploadService();
+  final CouponScreenshotParserService _couponParser =
+      CouponScreenshotParserService();
+  final LocalInventoryService _localInvService = LocalInventoryService();
+  final ImagePicker _imagePicker = ImagePicker();
 
   int _tabIndex = 0;
 
@@ -66,6 +74,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
 
   // 5) Remote Config (shein_bridge & R2 Worker URL)
   final TextEditingController _r2UrlCtrl = TextEditingController();
+  final TextEditingController _fcmUrlCtrl = TextEditingController();
   String _lastProofUrl = '';
 
   @override
@@ -87,6 +96,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
     _codYerCtrl.dispose();
     _driverCommCtrl.dispose();
     _r2UrlCtrl.dispose();
+    _fcmUrlCtrl.dispose();
     super.dispose();
   }
 
@@ -102,6 +112,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
     final cfg = await _trackingService.getSheinBridgeConfigCached();
     if (!mounted) return;
     _r2UrlCtrl.text = (cfg['r2WorkerUrl'] ?? '').toString();
+    _fcmUrlCtrl.text = (cfg['fcmWorkerUrl'] ?? '').toString();
   }
 
   Future<void> _loadCachedCouponsAndCart() async {
@@ -130,6 +141,254 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
       _coupons = cached;
       if (imported.isNotEmpty) _cartItems = imported;
     });
+  }
+
+  Future<void> _scanCouponScreenshotAi() async {
+    final file = await _imagePicker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 90,
+    );
+    if (file == null) return;
+
+    setState(() => _loadingCoupons = true);
+    List<ParsedCouponDraft> drafts = <ParsedCouponDraft>[];
+    String sourceNote = 'Gemini 2.5 Flash (Spark Free)';
+    try {
+      final bytes = await file.readAsBytes();
+      drafts = await _couponParser.parseWithGeminiVision(bytes);
+    } catch (_) {
+      try {
+        final fallback = await _couponParser.parseOfflineFallback(file.path);
+        drafts = <ParsedCouponDraft>[fallback];
+        sourceNote = 'ML Kit OCR (أوفلاين)';
+      } catch (e) {
+        Get.snackbar('تعذّر تحليل الصورة', '$e');
+      }
+    } finally {
+      if (mounted) setState(() => _loadingCoupons = false);
+    }
+
+    if (!mounted || drafts.isEmpty) {
+      if (mounted && drafts.isEmpty) {
+        Get.snackbar('لم يُستخرج كوبون', 'تأكد من وضوح لقطة الشاشة وحاول مجدداً');
+      }
+      return;
+    }
+
+    final first = drafts.first;
+    final accountCtrl = TextEditingController(text: 'حساب شي إن 1');
+    final codeCtrl = TextEditingController(text: first.code);
+    final valCtrl = TextEditingController(text: first.value.toStringAsFixed(0));
+    final minCtrl = TextEditingController(
+      text: first.minSpendSar.toStringAsFixed(0),
+    );
+    final capCtrl = TextEditingController(
+      text: (first.maxDiscountSar ?? 0).toStringAsFixed(0),
+    );
+
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: Text('كوبون مستخرج ($sourceNote)'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (first.notes.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      first.notes,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                TextField(
+                  controller: accountCtrl,
+                  decoration: const InputDecoration(labelText: 'اسم حساب شي إن'),
+                ),
+                TextField(
+                  controller: codeCtrl,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: const InputDecoration(labelText: 'كود الكوبون'),
+                ),
+                TextField(
+                  controller: valCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: first.discountType == 'fixed'
+                        ? 'قيمة الخصم (ر.س)'
+                        : 'نسبة الخصم (%)',
+                  ),
+                ),
+                TextField(
+                  controller: minCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'الحد الأدنى (ر.س)'),
+                ),
+                TextField(
+                  controller: capCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'سقف الخصم (ر.س)'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final uid = Get.find<AuthService>().uid ?? 'staff';
+                final capVal = double.tryParse(capCtrl.text.trim()) ?? 0;
+                final draft = ParsedCouponDraft(
+                  code: codeCtrl.text.trim().isEmpty
+                      ? 'AUTO'
+                      : codeCtrl.text.trim().toUpperCase(),
+                  discountType: first.discountType,
+                  value: double.tryParse(valCtrl.text.trim()) ?? first.value,
+                  minSpendSar:
+                      double.tryParse(minCtrl.text.trim()) ?? first.minSpendSar,
+                  maxDiscountSar: capVal > 0 ? capVal : null,
+                  notes: first.notes,
+                );
+                await _couponParser.saveVirtualCoupon(
+                  sheinAccountName: accountCtrl.text.trim().isEmpty
+                      ? 'حساب شي إن 1'
+                      : accountCtrl.text.trim(),
+                  draft: draft,
+                  createdByUid: uid,
+                );
+                if (ctx.mounted) Navigator.of(ctx).pop();
+                await _fetchCouponsFromFirestore();
+              },
+              child: const Text('اعتماد وحفظ الكوبون'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showWhatsappTemplatesDialog() async {
+    final phoneCtrl = TextEditingController(text: '967');
+    final nameCtrl = TextEditingController(text: 'عميلنا الكريم');
+    final orderCtrl = TextEditingController(
+      text: _orders.isNotEmpty
+          ? (_orders.first['orderNo'] ?? _orders.first['id'] ?? 'YS-101').toString()
+          : 'YS-101',
+    );
+    final trackCtrl = TextEditingController(
+      text: 'https://yemenseloo.app/?track=${orderCtrl.text}',
+    );
+    bool customItems = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final preview = WhatsappTemplateService.buildCustomerTrackingMessage(
+            customerName: nameCtrl.text.trim(),
+            orderId: orderCtrl.text.trim(),
+            trackingUrl: trackCtrl.text.trim(),
+            hasCustomItems: customItems,
+          );
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              title: const Text('قالب واتساب الآمن للعميل (V3.2)'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: phoneCtrl,
+                      keyboardType: TextInputType.phone,
+                      textDirection: TextDirection.ltr,
+                      decoration: const InputDecoration(
+                        labelText: 'رقم الجوال الدولي (967...)',
+                        isDense: true,
+                      ),
+                    ),
+                    TextField(
+                      controller: nameCtrl,
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'اسم العميل',
+                        isDense: true,
+                      ),
+                    ),
+                    TextField(
+                      controller: orderCtrl,
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'رقم الطلب',
+                        isDense: true,
+                      ),
+                    ),
+                    TextField(
+                      controller: trackCtrl,
+                      onChanged: (_) => setDialogState(() {}),
+                      textDirection: TextDirection.ltr,
+                      decoration: const InputDecoration(
+                        labelText: 'رابط التتبع العام المشفر',
+                        isDense: true,
+                      ),
+                    ),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'يحتوي على قطعة تفصيل خاص',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: customItems,
+                      onChanged: (v) =>
+                          setDialogState(() => customItems = v ?? false),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade100,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: SelectableText(
+                        preview,
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: preview));
+                    Get.snackbar('تم النسخ ✓', 'تم نسخ نص الرسالة');
+                  },
+                  child: const Text('نسخ'),
+                ),
+                ElevatedButton.icon(
+                  onPressed: () async {
+                    await WhatsappTemplateService.openWhatsappChat(
+                      phoneInternational: phoneCtrl.text.trim(),
+                      message: preview,
+                    );
+                    if (ctx.mounted) Navigator.of(ctx).pop();
+                  },
+                  icon: const Icon(Icons.send_outlined, size: 16),
+                  label: const Text('فتح واتساب'),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _fetchCouponsFromFirestore() async {
@@ -530,6 +789,11 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
               label: const Text('كوبون جديد'),
             ),
             OutlinedButton.icon(
+              onPressed: _loadingCoupons ? null : _scanCouponScreenshotAi,
+              icon: const Icon(Icons.auto_awesome, size: 17),
+              label: const Text('استخراج كوبون (AI / OCR)'),
+            ),
+            OutlinedButton.icon(
               onPressed: _addSampleItemDialog,
               icon: const Icon(Icons.add_shopping_cart, size: 17),
               label: const Text('إضافة قطعة'),
@@ -718,6 +982,24 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
             const SizedBox(width: 8),
             FilledButton.icon(
               onPressed: () async {
+                final uid = Get.find<AuthService>().uid ?? 'offline_sorter';
+                await Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => SmartSorterCameraScreen(
+                      sorterUid: Get.find<AuthService>().isManager ? '' : uid,
+                      syncService: _shipmentSyncService,
+                    ),
+                  ),
+                );
+                await _loadCachedShipmentsAndQueue();
+              },
+              icon: const Icon(Icons.document_scanner_outlined),
+              label: const Text('كاميرا ذكية + OCR'),
+            ),
+            const SizedBox(width: 6),
+            IconButton(
+              tooltip: 'مسح سريع أحادي',
+              onPressed: () async {
                 final scanned = await SelooBarcodeScannerSheet.scanSingle(
                   context,
                   title: '📷 مسح باركود الفرز الموزع (Offline)',
@@ -726,8 +1008,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                   await _handleBarcodeScan(scanned);
                 }
               },
-              icon: const Icon(Icons.camera_alt_outlined),
-              label: const Text('مسح'),
+              icon: const Icon(Icons.qr_code_scanner),
             ),
           ],
         ),
@@ -775,6 +1056,11 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
               onPressed: _loadOrdersAndMasters,
               icon: const Icon(Icons.refresh),
               label: const Text('تحديث الطلبات والشحنات الرئيسية (حد 50)'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _showWhatsappTemplatesDialog,
+              icon: const Icon(Icons.chat_outlined),
+              label: const Text('قوالب واتساب (V3.2)'),
             ),
           ],
         ),
@@ -1106,15 +1392,23 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
             child: ListTile(
               title: Text((item['title'] ?? 'منتج محلي').toString()),
               subtitle: Text(
-                'SKU: ${item['sku'] ?? '—'} · سعر البيع: ${item['resalePriceYer'] ?? 0} ر.ي · تسويات: ${_settlements.length}',
+                'SKU: ${item['sku'] ?? '—'} · المتاح: ${item['availableQty'] ?? 1} · سعر البيع: ${item['sellPriceYer'] ?? item['resalePriceYer'] ?? 0} ر.ي',
                 style: const TextStyle(fontSize: 12),
               ),
               trailing: TextButton(
                 onPressed: () async {
-                  await _finService.markLocalItemSold((item['id'] ?? '').toString());
-                  await _loadFinanceAndInventory();
+                  try {
+                    await _localInvService.sellLocalItem(
+                      inventoryDocId: (item['id'] ?? '').toString(),
+                      soldQty: 1,
+                    );
+                    await _loadFinanceAndInventory();
+                    Get.snackbar('تم البيع محلياً ✓', 'تم خصم الكمية بذرية (Transaction)');
+                  } catch (e) {
+                    Get.snackbar('تنبيه المخزون', '$e');
+                  }
                 },
-                child: const Text('تم البيع محلياً'),
+                child: const Text('بيع قطعة (ذري)'),
               ),
             ),
           ),
@@ -1144,7 +1438,18 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                     textDirection: TextDirection.ltr,
                     decoration: const InputDecoration(
                       labelText: 'Cloudflare R2 Worker URL',
-                      hintText: 'https://ys-r2-proofs.your-subdomain.workers.dev',
+                      hintText: 'https://yemen-seloo-r2-proofs.your-subdomain.workers.dev',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _fcmUrlCtrl,
+                    textDirection: TextDirection.ltr,
+                    decoration: const InputDecoration(
+                      labelText: 'Cloudflare FCM Push Worker URL (V3.2)',
+                      hintText: 'https://yemen-seloo-fcm.your-subdomain.workers.dev',
                       isDense: true,
                       border: OutlineInputBorder(),
                     ),
@@ -1154,6 +1459,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                     onPressed: () async {
                       await _trackingService.saveSheinBridgeConfig(<String, dynamic>{
                         'r2WorkerUrl': _r2UrlCtrl.text.trim(),
+                        'fcmWorkerUrl': _fcmUrlCtrl.text.trim(),
                       });
                       Get.snackbar(
                         'تم الحفظ ✓',

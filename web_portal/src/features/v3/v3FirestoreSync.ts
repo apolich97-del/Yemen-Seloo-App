@@ -54,14 +54,17 @@ export interface V3LocalInventoryItem {
   itemId: string;
   sku: string;
   title: string;
+  size?: string;
+  availableQty: number;
   costYer: number;
   resalePriceYer: number;
-  status: 'available' | 'sold_locally';
+  status: 'available' | 'sold_locally' | 'sold_out';
   sourceOrderId: string;
 }
 
 export interface V3SheinBridgeConfig {
   r2WorkerUrl?: string;
+  fcmWorkerUrl?: string;
   hideSelectors?: string[];
   cartItemSelectors?: string[];
   otherItemsKeywords?: string[];
@@ -353,11 +356,15 @@ export async function fetchLocalInventoryBounded(): Promise<V3LocalInventoryItem
       itemId: d.id,
       sku: String(m.sku ?? ''),
       title: String(m.title ?? ''),
+      size: String(m.size ?? ''),
+      availableQty: Number(m.availableQty ?? 1),
       costYer: Number(m.costYer ?? 0),
-      resalePriceYer: Number(m.resalePriceYer ?? 0),
-      status: (m.status === 'sold_locally' ? 'sold_locally' : 'available') as
-        | 'available'
-        | 'sold_locally',
+      resalePriceYer: Number(m.sellPriceYer ?? m.resalePriceYer ?? 0),
+      status: (m.status === 'sold_out'
+        ? 'sold_out'
+        : m.status === 'sold_locally'
+          ? 'sold_locally'
+          : 'available') as 'available' | 'sold_locally' | 'sold_out',
       sourceOrderId: String(m.sourceOrderId ?? ''),
     };
   });
@@ -365,14 +372,110 @@ export async function fetchLocalInventoryBounded(): Promise<V3LocalInventoryItem
   return out;
 }
 
-export async function markLocalInventorySoldV3(itemId: string): Promise<void> {
+export async function moveRejectedToLocalInventoryV3(input: {
+  sourceOrderId: string;
+  sku: string;
+  title: string;
+  size: string;
+  qty: number;
+  costYer: number;
+  sellPriceYer: number;
+}): Promise<string> {
+  const itemId = `INV-${Date.now().toString(36).toUpperCase()}`;
+  const cleanSku = input.sku.trim();
+  const skuLast4 = cleanSku.length >= 4 ? cleanSku.slice(-4) : cleanSku;
   const ctx = getSparkFirebase();
-  if (!ctx) return;
-  await updateDoc(doc(ctx.db, 'local_inventory', itemId), {
-    status: 'sold_locally',
-    soldAt: serverTimestamp(),
+  if (!ctx) {
+    const cached = readLocalCache<V3LocalInventoryItem[]>('local_inv', []);
+    writeLocalCache('local_inv', [
+      {
+        itemId,
+        sku: cleanSku,
+        title: input.title.trim(),
+        size: input.size.trim(),
+        availableQty: Math.max(1, input.qty),
+        costYer: input.costYer,
+        resalePriceYer: input.sellPriceYer,
+        status: 'available',
+        sourceOrderId: input.sourceOrderId.trim(),
+      },
+      ...cached,
+    ]);
+    return itemId;
+  }
+
+  await setDoc(doc(ctx.db, 'local_inventory', itemId), {
+    itemId,
+    sourceOrderId: input.sourceOrderId.trim(),
+    sku: cleanSku,
+    skuLast4,
+    title: input.title.trim(),
+    size: input.size.trim(),
+    availableQty: Math.max(1, input.qty),
+    costYer: input.costYer,
+    sellPriceYer: input.sellPriceYer,
+    resalePriceYer: input.sellPriceYer,
+    status: 'available',
+    createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
+  return itemId;
+}
+
+export async function sellLocalInventoryAtomicV3(
+  itemId: string,
+  soldQty = 1,
+): Promise<number> {
+  if (soldQty <= 0) throw new Error('الكمية المباعة يجب أن تكون أكبر من صفر');
+  const ctx = getSparkFirebase();
+  if (!ctx) {
+    const cached = readLocalCache<V3LocalInventoryItem[]>('local_inv', []);
+    const target = cached.find((c) => c.itemId === itemId);
+    if (!target) throw new Error('العنصر غير موجود');
+    if (target.availableQty < soldQty) {
+      throw new Error(`الكمية المتوفرة غير كافية (${target.availableQty})`);
+    }
+    const remaining = target.availableQty - soldQty;
+    writeLocalCache(
+      'local_inv',
+      cached
+        .map((c) =>
+          c.itemId === itemId
+            ? {
+                ...c,
+                availableQty: remaining,
+                status: remaining === 0 ? ('sold_out' as const) : ('available' as const),
+              }
+            : c,
+        )
+        .filter((c) => c.availableQty > 0),
+    );
+    return remaining;
+  }
+
+  let remaining = 0;
+  await runTransaction(ctx.db, async (tx) => {
+    const ref = doc(ctx.db, 'local_inventory', itemId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('العنصر غير موجود');
+    const data = snap.data() as Record<string, unknown>;
+    const currentQty = Number(data.availableQty ?? 1);
+    if (currentQty < soldQty) {
+      throw new Error(`الكمية المتوفرة غير كافية (${currentQty})`);
+    }
+    remaining = currentQty - soldQty;
+    tx.update(ref, {
+      availableQty: remaining,
+      status: remaining === 0 ? 'sold_out' : 'available',
+      ...(remaining === 0 ? { soldAt: serverTimestamp() } : {}),
+      updatedAt: serverTimestamp(),
+    });
+  });
+  return remaining;
+}
+
+export async function markLocalInventorySoldV3(itemId: string): Promise<void> {
+  await sellLocalInventoryAtomicV3(itemId, 1);
 }
 
 export async function publishSanitizedPublicTrackingV3(params: {
@@ -459,6 +562,7 @@ export async function getSheinBridgeConfigCachedV3(
 ): Promise<V3SheinBridgeConfig> {
   const cached = readLocalCache<V3SheinBridgeConfig>('shein_bridge', {});
   const envWorkerUrl = (import.meta.env.VITE_R2_WORKER_URL || '').trim();
+  const envFcmUrl = (import.meta.env.VITE_FCM_WORKER_URL || '').trim();
 
   if (
     !force &&
@@ -466,14 +570,19 @@ export async function getSheinBridgeConfigCachedV3(
     Date.now() - cached._fetchedAtMs < BRIDGE_CACHE_TTL_MS
   ) {
     return {
-      r2WorkerUrl: envWorkerUrl || cached.r2WorkerUrl || '',
       ...cached,
+      r2WorkerUrl: envWorkerUrl || cached.r2WorkerUrl || '',
+      fcmWorkerUrl: envFcmUrl || cached.fcmWorkerUrl || '',
     };
   }
 
   const ctx = getSparkFirebase();
   if (!ctx) {
-    return { r2WorkerUrl: envWorkerUrl || cached.r2WorkerUrl || '', ...cached };
+    return {
+      ...cached,
+      r2WorkerUrl: envWorkerUrl || cached.r2WorkerUrl || '',
+      fcmWorkerUrl: envFcmUrl || cached.fcmWorkerUrl || '',
+    };
   }
 
   try {
@@ -484,12 +593,43 @@ export async function getSheinBridgeConfigCachedV3(
     };
     writeLocalCache('shein_bridge', next);
     return {
-      r2WorkerUrl: envWorkerUrl || next.r2WorkerUrl || '',
       ...next,
+      r2WorkerUrl: envWorkerUrl || next.r2WorkerUrl || '',
+      fcmWorkerUrl: envFcmUrl || next.fcmWorkerUrl || '',
     };
   } catch {
     return cached;
   }
+}
+
+export async function sendFcmViaWorkerV3(params: {
+  workerUrl?: string;
+  fcmToken: string;
+  title: string;
+  body: string;
+  data?: Record<string, string>;
+}): Promise<boolean> {
+  const cfg = await getSheinBridgeConfigCachedV3();
+  const targetUrl = (params.workerUrl || cfg.fcmWorkerUrl || '').trim();
+  if (!targetUrl || !params.fcmToken.trim()) return false;
+  const ctx = getSparkFirebase();
+  const idToken = await ctx?.auth.currentUser?.getIdToken();
+  if (!idToken) throw new Error('يلزم تسجيل الدخول عبر Firebase Auth لإرسال إشعار FCM');
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      fcmToken: params.fcmToken.trim(),
+      title: params.title.trim(),
+      body: params.body.trim(),
+      data: params.data || {},
+    }),
+  });
+  return res.ok;
 }
 
 export async function saveSheinBridgeConfigV3(

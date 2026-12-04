@@ -37,13 +37,20 @@ class OfflineShipmentSyncService {
     return out;
   }
 
-  Future<List<Map<String, dynamic>>> getCachedShipments() async {
+  /// جلب الشحنات المخزنة محلياً؛ عند تمرير [sorterUid] تُصفّى للشحنات المسندة لهذا المفرز فقط.
+  Future<List<Map<String, dynamic>>> getCachedShipments([String? sorterUid]) async {
     final box = await Hive.openBox<dynamic>(_shipmentsBox);
+    final filterUid = (sorterUid ?? '').trim();
     final list = <Map<String, dynamic>>[];
     for (final key in box.keys) {
       final v = box.get(key);
       if (v is Map) {
-        list.add(Map<String, dynamic>.from(v));
+        final m = Map<String, dynamic>.from(v);
+        if (filterUid.isNotEmpty) {
+          final assigned = (m['assignedSorterId'] ?? '').toString().trim();
+          if (assigned.isNotEmpty && assigned != filterUid) continue;
+        }
+        list.add(m);
       }
     }
     return list;
@@ -66,22 +73,15 @@ class OfflineShipmentSyncService {
   Future<void> recordScanOffline({
     required String shipmentId,
     required String itemKey,
-    required String sku,
-    required String scannedByUid,
+    String sku = '',
+    String? scannedByUid,
+    String? sorterUid,
   }) async {
-    final pendingBox = await Hive.openBox<dynamic>(_pendingScansBox);
-    final scanKey = '${shipmentId}_${itemKey}_${DateTime.now().millisecondsSinceEpoch}';
-    await pendingBox.put(scanKey, <String, dynamic>{
-      'scanKey': scanKey,
-      'shipmentId': shipmentId,
-      'itemKey': itemKey,
-      'sku': sku,
-      'scannedByUid': scannedByUid,
-      'scannedAt': DateTime.now().toIso8601String(),
-    });
-
+    final actorUid = (scannedByUid ?? sorterUid ?? 'offline_sorter').trim();
     final shipBox = await Hive.openBox<dynamic>(_shipmentsBox);
     final cached = shipBox.get(shipmentId);
+    String resolvedSku = sku.trim();
+
     if (cached is Map) {
       final map = Map<String, dynamic>.from(cached);
       final items = map['items'] is Map
@@ -89,18 +89,35 @@ class OfflineShipmentSyncService {
           : <String, dynamic>{};
       if (items[itemKey] is Map) {
         final item = Map<String, dynamic>.from(items[itemKey] as Map);
-        final ordered = (item['orderedQty'] as num?)?.toInt() ?? 1;
-        final current = (item['scannedQty'] as num?)?.toInt() ?? 0;
-        if (current < ordered) {
-          item['scannedQty'] = current + 1;
-          item['scanStatus'] = (current + 1) >= ordered ? 'completed' : 'partial';
-          items[itemKey] = item;
-          map['items'] = items;
-          map['totalScannedQty'] = ((map['totalScannedQty'] as num?)?.toInt() ?? 0) + 1;
-          await shipBox.put(shipmentId, map);
+        final ordered = ((item['orderedQty'] ?? item['qty'] ?? 1) as num).toInt();
+        final current = ((item['scannedQty'] ?? 0) as num).toInt();
+        if (current >= ordered) {
+          throw Exception('اكتمل فرز هذه القطعة مسبقاً ($current/$ordered)');
         }
+        if (resolvedSku.isEmpty) {
+          resolvedSku = (item['sku'] ?? '').toString();
+        }
+        item['scannedQty'] = current + 1;
+        item['scanStatus'] = (current + 1) >= ordered ? 'completed' : 'partial';
+        items[itemKey] = item;
+        map['items'] = items;
+        map['totalScannedQty'] =
+            ((map['totalScannedQty'] as num?)?.toInt() ?? 0) + 1;
+        await shipBox.put(shipmentId, map);
       }
     }
+
+    final pendingBox = await Hive.openBox<dynamic>(_pendingScansBox);
+    final scanKey =
+        '${shipmentId}_${itemKey}_${DateTime.now().millisecondsSinceEpoch}';
+    await pendingBox.put(scanKey, <String, dynamic>{
+      'scanKey': scanKey,
+      'shipmentId': shipmentId,
+      'itemKey': itemKey,
+      'sku': resolvedSku,
+      'scannedByUid': actorUid,
+      'scannedAt': DateTime.now().toIso8601String(),
+    });
   }
 
   /// مزامنة طابور المسح إلى Firestore عبر Transaction ذرية تمنع فقدان أي قطعة.
@@ -135,8 +152,8 @@ class OfflineShipmentSyncService {
         final itemRaw = items[itemKey];
         if (itemRaw is Map) {
           final item = Map<String, dynamic>.from(itemRaw);
-          final ordered = (item['orderedQty'] as num?)?.toInt() ?? 1;
-          final current = (item['scannedQty'] as num?)?.toInt() ?? 0;
+          final ordered = ((item['orderedQty'] ?? item['qty'] ?? 1) as num).toInt();
+          final current = ((item['scannedQty'] ?? 0) as num).toInt();
           if (current < ordered) {
             final next = current + 1;
             item['scannedQty'] = next;
@@ -160,6 +177,7 @@ class OfflineShipmentSyncService {
       await pendingBox.delete(entry.key);
       synced++;
     }
+
     return synced;
   }
 

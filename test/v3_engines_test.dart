@@ -1,10 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:yemen_seloo/features/v3/screens/smart_sorter_camera_screen.dart';
+import 'package:yemen_seloo/features/v3/services/coupon_screenshot_parser_service.dart';
 import 'package:yemen_seloo/features/v3/services/financial_calculator_service.dart';
+import 'package:yemen_seloo/features/v3/services/local_inventory_and_whatsapp.dart';
 import 'package:yemen_seloo/features/v3/services/public_tracking_service.dart';
 import 'package:yemen_seloo/features/v3/services/smart_splitter_engine.dart';
 
 void main() {
-  group('Yemen Seloo V3.1 Engines', () {
+  group('Yemen Seloo V3.1 & V3.2 Engines', () {
     test('SmartSplitterEngine isolates non-eligible items and maximizes savings', () {
       const coupons = [
         VirtualCoupon(
@@ -75,10 +78,7 @@ void main() {
         lockOnSave: true,
       );
 
-      // FX variance = 200 * (423 - 413) = 2000 YER
       expect(summary.fxVarianceYer, 2000.0);
-      // Total cost at order rate = 220 * 413 = 90860 YER
-      // Net profit = 110000 - 90860 - 2500 - 2000 = 14640 YER
       expect(summary.netProfitYer, 14640.0);
       expect(summary.isFinancialLocked, isTrue);
     });
@@ -101,6 +101,54 @@ void main() {
       expect(payload.containsKey('address'), isFalse);
       expect(payload.containsKey('codAmountYer'), isFalse);
       expect(payload.containsKey('totalSar'), isFalse);
+    });
+
+    test('SmartSorterCameraScreen extracts full SHEIN SKU and damaged last-4 fallback', () {
+      final codes = SmartSorterCameraScreen.extractCandidateCodes(
+        'Label: sz2409188211 / damaged 7741',
+      );
+      expect(codes, contains('SZ2409188211'));
+      expect(codes, contains('8211'));
+      expect(codes, contains('7741'));
+    });
+
+    test('CouponScreenshotParserService parses Gemini JSON and offline OCR text', () {
+      final jsonDrafts = CouponScreenshotParserService.parseJsonResponse(
+        '```json\n[{"code":"shein25","discountType":"percent","value":25,"minSpendSar":199,"maxDiscountSar":70,"notes":"VIP"}]\n```',
+      );
+      expect(jsonDrafts.length, 1);
+      expect(jsonDrafts.first.code, 'SHEIN25');
+      expect(jsonDrafts.first.value, 25);
+      expect(jsonDrafts.first.minSpendSar, 199);
+
+      final ocrDraft = CouponScreenshotParserService.parseOfflineText(
+        '20% OFF orders over 150 SAR',
+      );
+      expect(ocrDraft.discountType, 'percent');
+      expect(ocrDraft.value, 20);
+      expect(ocrDraft.minSpendSar, 150);
+    });
+
+    test('WhatsappTemplateService builds clean tracking and master shipment templates', () {
+      final msg = WhatsappTemplateService.buildCustomerTrackingMessage(
+        customerName: 'أحمد',
+        orderId: 'ORD-55',
+        trackingUrl: 'https://yemenseloo.app/?track=YS-55',
+        hasCustomItems: true,
+      );
+      expect(msg, contains('ORD-55'));
+      expect(msg, contains('تفصيل خاص'));
+      expect(msg, contains('https://yemenseloo.app/?track=YS-55'));
+
+      final masterMsg = WhatsappTemplateService.buildMasterShipmentTemplate(
+        masterTrackingNumber: 'MST-10',
+        gshNumbers: ['GSH111', 'GSH222'],
+        orderIds: ['ORD-1', 'ORD-2'],
+        totalPieces: 14,
+      );
+      expect(masterMsg, contains('MST-10'));
+      expect(masterMsg, contains('GSH111 , GSH222'));
+      expect(masterMsg, contains('14'));
     });
   });
 }

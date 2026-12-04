@@ -2,6 +2,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function auth() { return request.auth != null; }
+    function isSignedIn() { return auth(); }
     function me() { return request.auth.uid; }
     function myEmail() {
       return auth() && request.auth.token.email is string
@@ -153,35 +154,36 @@ service cloud.firestore {
                 : d.get('discountSar', 0) <= couponDocData(couponCodeOf(d)).get('value', 0) + 0.05));
     }
 
-    match /users/{uid} {
-      allow read: if auth() && (uid == me() || staff());
-      allow create: if auth() && uid == me() && (
-        !request.resource.data.keys().hasAny(['role'])
-        || request.resource.data.role == 'customer'
-        || (inviteRole() != 'customer' && request.resource.data.role == inviteRole())
+    match /users/{userId} {
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin() || staff());
+      allow create: if isSignedIn() && request.auth.uid == userId && (
+        (request.resource.data.get('role', 'customer') == 'customer'
+          && request.resource.data.get('isActive', true) == true)
+        || (inviteRole() != 'customer' && request.resource.data.get('role', '') == inviteRole())
         || isMainManager()
       );
-      allow update: if auth() && uid == me() && (
+      allow update: if isAdmin() && (
         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'roles', 'isActive'])
-        || (inviteRole() != 'customer' && request.resource.data.role == inviteRole())
-        || isMainManager()
-      );
-      allow update: if isAdmin()
-        && request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'roles', 'isActive'])
-        && request.resource.data.role in [
+        || request.resource.data.get('role', 'customer') in [
           'customer','admin','manager','owner','support','cs','marketer',
           'couponer','divider','splitter','uploader','shipping','dispatch_manager',
           'sorter','consolidator','collector','gov_shipping','courier','driver',
           'accounting','accountant'
-        ];
-      allow update: if isAdmin()
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'roles']);
+        ]
+      );
+      allow update: if isSignedIn() && request.auth.uid == userId && (
+        !request.resource.data.diff(resource.data).affectedKeys()
+             .hasAny(['role', 'roles', 'isActive', 'permissions'])
+        || (inviteRole() != 'customer' && request.resource.data.get('role', '') == inviteRole())
+        || isMainManager()
+      );
       allow update: if staff()
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['staffNotes', 'notesUpdatedAt', 'notesUpdatedBy', 'customerTier', 'deferredCreditLimitSar']);
-      allow delete: if isManager();
-      match /addresses/{a} { allow read, write: if auth() && (uid == me() || staff()); }
-      match /cart/{c} { allow read: if auth() && uid == me(); allow write: if false; }
+      allow list: if isAdmin() || staff();
+      allow delete: if isAdmin();
+      match /addresses/{a} { allow read, write: if isSignedIn() && (userId == me() || staff()); }
+      match /cart/{c} { allow read: if isSignedIn() && userId == me(); allow write: if false; }
     }
 
     match /orders/{o} {

@@ -1,0 +1,6 @@
+name = "yemen-seloo-fcm"
+main = "fcm_worker.js"
+compatibility_date = "2024-11-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "yemen-seloo-app"

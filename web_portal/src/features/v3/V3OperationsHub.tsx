@@ -39,18 +39,23 @@ import {
   fetchShipmentsBounded,
   fetchVirtualCouponsBounded,
   getSheinBridgeConfigCachedV3,
-  markLocalInventorySoldV3,
+  moveRejectedToLocalInventoryV3,
   publishSanitizedPublicTrackingV3,
   saveBuyingBatchV3,
   saveOrderFinancialV3,
   saveSheinBridgeConfigV3,
   saveVirtualCouponV3,
   scanShipmentSkuTransaction,
+  sellLocalInventoryAtomicV3,
   type V3LocalInventoryItem,
   type V3MasterShipment,
   type V3PublicTrackingRecord,
   type V3ShipmentRecord,
 } from './v3FirestoreSync';
+import {
+  buildCustomerTrackingMessage,
+  buildWhatsappChatUrl,
+} from './whatsappTemplates';
 
 interface V3OperationsHubProps {
   onBack: () => void;
@@ -131,10 +136,16 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
   const [finSummary, setFinSummary] = useState<V3OrderFinancialSummary | null>(null);
   const [localInventory, setLocalInventory] = useState<V3LocalInventoryItem[]>([]);
 
-  // R2 + Firebase Web Config
+  // R2 + FCM + Firebase Web Config
   const [r2WorkerUrl, setR2WorkerUrl] = useState('');
+  const [fcmWorkerUrl, setFcmWorkerUrl] = useState('');
   const [r2ProofOrderId, setR2ProofOrderId] = useState('ORD-301');
   const [uploadedProofUrl, setUploadedProofUrl] = useState('');
+  const [waPhone, setWaPhone] = useState('967');
+  const [retSku, setRetSku] = useState('');
+  const [retTitle, setRetTitle] = useState('');
+  const [retQty, setRetQty] = useState('1');
+  const [retPriceYer, setRetPriceYer] = useState('8500');
 
   const initialWebCfg = loadFirebaseWebConfig();
   const [fbApiKey, setFbApiKey] = useState(initialWebCfg?.apiKey || '');
@@ -152,6 +163,7 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
       ]);
       setCoupons(c);
       if (bridge.r2WorkerUrl) setR2WorkerUrl(bridge.r2WorkerUrl);
+      if (bridge.fcmWorkerUrl) setFcmWorkerUrl(bridge.fcmWorkerUrl);
     })();
     return unsub;
   }, []);
@@ -772,6 +784,35 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
                     </button>
                   )}
                 </div>
+
+                <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <input
+                      value={waPhone}
+                      onChange={(e) => setWaPhone(e.target.value)}
+                      placeholder="رقم واتساب العميل الدولي (967...)"
+                      dir="ltr"
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs font-mono"
+                    />
+                    <a
+                      href={buildWhatsappChatUrl(
+                        waPhone,
+                        buildCustomerTrackingMessage({
+                          customerName: trackName,
+                          orderId: trackOrderId,
+                          trackingUrl: `${window.location.origin}/?track=${encodeURIComponent(
+                            lastPublishedTrack?.trackingToken || trackOrderId,
+                          )}`,
+                        }),
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg border border-emerald-600 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 whitespace-nowrap"
+                    >
+                      إرسال قالب التتبع عبر واتساب
+                    </a>
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -900,8 +941,60 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
                 )}
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-                <h3 className="text-sm font-bold">المخزون المحلي للمرتجعات (Local Inventory)</h3>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+                <h3 className="text-sm font-bold">المخزون المحلي للمرتجعات (Local Inventory · Atomic Sale)</h3>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+                  <input
+                    value={retSku}
+                    onChange={(e) => setRetSku(e.target.value)}
+                    placeholder="SKU"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs font-mono"
+                  />
+                  <input
+                    value={retTitle}
+                    onChange={(e) => setRetTitle(e.target.value)}
+                    placeholder="اسم القطعة المرتجعة"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs"
+                  />
+                  <input
+                    value={retQty}
+                    onChange={(e) => setRetQty(e.target.value)}
+                    type="number"
+                    placeholder="الكمية"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs font-mono tabular-nums"
+                  />
+                  <input
+                    value={retPriceYer}
+                    onChange={(e) => setRetPriceYer(e.target.value)}
+                    type="number"
+                    placeholder="سعر البيع ر.ي"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs font-mono tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!retTitle.trim()) return;
+                      void moveRejectedToLocalInventoryV3({
+                        sourceOrderId: finOrderId || 'ORD-RET',
+                        sku: retSku || `SKU-${Date.now() % 10000}`,
+                        title: retTitle,
+                        size: 'M',
+                        qty: Number(retQty) || 1,
+                        costYer: 0,
+                        sellPriceYer: Number(retPriceYer) || 0,
+                      }).then(() => {
+                        setRetSku('');
+                        setRetTitle('');
+                        setStatusMessage('تمت إضافة المرتجع إلى المخزون المحلي.');
+                        return handleRefreshSection('finance');
+                      });
+                    }}
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    إضافة مرتجع للمخزون
+                  </button>
+                </div>
+
                 {localInventory.length === 0 ? (
                   <p className="text-xs text-slate-500">
                     لا توجد قطع مرتجعة معروضة للبيع المحلي حالياً.
@@ -913,6 +1006,7 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
                         <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
                           <th className="py-2 text-right font-medium">SKU</th>
                           <th className="py-2 text-right font-medium">القطعة</th>
+                          <th className="py-2 text-left font-medium">المتوفر</th>
                           <th className="py-2 text-left font-medium">سعر البيع</th>
                           <th className="py-2 text-left font-medium">إجراء</th>
                         </tr>
@@ -923,19 +1017,29 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
                             <td className="py-2 font-mono">{item.sku}</td>
                             <td className="py-2">{item.title}</td>
                             <td className="py-2 text-left font-mono tabular-nums">
+                              {item.availableQty}
+                            </td>
+                            <td className="py-2 text-left font-mono tabular-nums">
                               {item.resalePriceYer} YER
                             </td>
                             <td className="py-2 text-left">
                               <button
                                 type="button"
                                 onClick={() =>
-                                  void markLocalInventorySoldV3(item.itemId).then(() =>
-                                    handleRefreshSection('finance'),
-                                  )
+                                  void sellLocalInventoryAtomicV3(item.itemId, 1)
+                                    .then(() => {
+                                      setStatusMessage('تم خصم قطعة بذرية من المخزون المحلي.');
+                                      return handleRefreshSection('finance');
+                                    })
+                                    .catch((err: unknown) =>
+                                      setStatusMessage(
+                                        err instanceof Error ? err.message : 'تعذّر البيع',
+                                      ),
+                                    )
                                 }
                                 className="text-violet-600 hover:underline"
                               >
-                                تم البيع محلياً
+                                بيع قطعة (ذري)
                               </button>
                             </td>
                           </tr>
@@ -1040,26 +1144,33 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
                   <CloudUpload className="h-4 w-4 text-violet-600" />
                   <h3 className="text-sm font-bold">ربط Cloudflare R2 Worker لصور الإثبات (&le; 150KB)</h3>
                 </div>
-                <div className="flex flex-wrap gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <input
                     value={r2WorkerUrl}
                     onChange={(e) => setR2WorkerUrl(e.target.value)}
-                    placeholder="https://yemen-seloo-r2-proofs.<subdomain>.workers.dev"
+                    placeholder="R2 Worker: https://yemen-seloo-r2-proofs.<subdomain>.workers.dev"
                     dir="ltr"
-                    className="flex-1 min-w-[260px] rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-xs font-mono"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-xs font-mono"
                   />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void saveSheinBridgeConfigV3({ r2WorkerUrl }).then(() =>
-                        setStatusMessage('تم حفظ رابط R2 في app_config/shein_bridge مع كاش 24 ساعة.'),
-                      )
-                    }
-                    className="rounded-lg bg-slate-900 dark:bg-violet-600 px-4 py-2 text-xs font-medium text-white whitespace-nowrap"
-                  >
-                    حفظ رابط R2
-                  </button>
+                  <input
+                    value={fcmWorkerUrl}
+                    onChange={(e) => setFcmWorkerUrl(e.target.value)}
+                    placeholder="FCM Push Worker: https://yemen-seloo-fcm.<subdomain>.workers.dev"
+                    dir="ltr"
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-xs font-mono"
+                  />
                 </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void saveSheinBridgeConfigV3({ r2WorkerUrl, fcmWorkerUrl }).then(() =>
+                      setStatusMessage('تم حفظ روابط Cloudflare R2 و FCM في app_config/shein_bridge.'),
+                    )
+                  }
+                  className="rounded-lg bg-slate-900 dark:bg-violet-600 px-4 py-2 text-xs font-medium text-white whitespace-nowrap"
+                >
+                  حفظ إعدادات Cloudflare (R2 + FCM)
+                </button>
 
                 <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 dark:border-slate-800 pt-3">
                   <input
