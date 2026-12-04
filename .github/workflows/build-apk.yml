@@ -402,7 +402,7 @@ jobs:
               content = re.sub(r'(android\s*\{)', r'\1\n' + signing, content, count=1)
               content = re.sub(
                   r'signingConfig\s*=?\s*signingConfigs\.debug',
-                  'signingConfig signingConfigs.release',
+                  'signingConfig keystorePropertiesFile.exists() ? signingConfigs.release : signingConfigs.debug',
                   content
               )
               p.write_text(content)
