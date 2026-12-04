@@ -98,7 +98,7 @@ class CouponScreenshotParserService {
 
     final response = await model.generateContent([
       Content.multi([
-        const TextPart(prompt),
+        TextPart(prompt),
         InlineDataPart('image/jpeg', imageBytes),
       ]),
     ]);

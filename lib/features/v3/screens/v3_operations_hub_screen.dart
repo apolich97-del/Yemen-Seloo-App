@@ -1377,7 +1377,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
-              'المخزون المحلي للمرتجعات (${_localInventory.length})',
+              'المخزون المحلي (${_localInventory.length}) · تسويات (${_settlements.length})',
               style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
             ),
             TextButton.icon(
