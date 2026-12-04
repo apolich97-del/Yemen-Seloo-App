@@ -348,23 +348,25 @@ jobs:
               print('desugaring موجود مسبقاً')
           PYEOF
 
-      - name: ⭐ توقيع التطبيق بمفتاح ثابت (تحديثات تُثبَّت فوق القديم)
+      - name: ⭐ توقيع التطبيق بمفتاح ثابت (بدون كلمة مرور في الكود)
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > android/app/release-keystore.p12
             ls -la android/app/release-keystore.p12
-            cat > android/key.properties <<'EOF'
-          storePassword=Seloo@2026!Key
-          keyPassword=Seloo@2026!Key
-          keyAlias=yemen-seloo
-          storeFile=release-keystore.p12
-          EOF
-            echo "✓ مخزن التوقيع الثابت جاهز"
+            {
+              printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+              printf 'keyPassword=%s\n' "$KEYSTORE_PASSWORD"
+              printf 'keyAlias=%s\n' "${KEYSTORE_ALIAS:-yemen-seloo}"
+              printf 'storeFile=release-keystore.p12\n'
+            } > android/key.properties
+            echo "✓ مخزن التوقيع الثابت جاهز من GitHub Secrets"
           else
-            echo "⚠️ السر KEYSTORE_BASE64 غير موجود — سيستمر التوقيع العشوائي (لن تُثبَّت التحديثات فوق القديم)"
+            echo "⚠️ يرجى ضبط KEYSTORE_BASE64 و KEYSTORE_PASSWORD في GitHub Secrets — لن تُحقن كلمات مرور في الكود"
           fi
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
 
       - name: ⭐ ربط إعدادات Gradle بمفتاح التوقيع
         run: |
@@ -473,6 +475,11 @@ jobs:
 
       - name: Build APK (release split-per-abi)
         run: flutter build apk --release --split-per-abi --no-tree-shake-icons
+      - name: Verify split-per-abi APK outputs (arm64-v8a & armeabi-v7a)
+        run: |
+          test -s build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          test -s build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+          ls -lh build/app/outputs/flutter-apk/app-*-release.apk
 
       - name: Create Release
         uses: softprops/action-gh-release@v2

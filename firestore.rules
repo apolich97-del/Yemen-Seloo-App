@@ -16,9 +16,10 @@ service cloud.firestore {
     }
     function allStaffRoles() {
       return [
-        'manager', 'owner', 'support', 'marketer',
-        'couponer', 'divider', 'uploader', 'shipping',
-        'sorter', 'consolidator', 'gov_shipping', 'courier', 'accounting'
+        'admin', 'manager', 'owner', 'support', 'cs', 'marketer',
+        'couponer', 'divider', 'splitter', 'uploader',
+        'shipping', 'dispatch_manager', 'sorter', 'consolidator', 'collector',
+        'gov_shipping', 'courier', 'driver', 'accounting', 'accountant'
       ];
     }
     function inviteDocExists() {
@@ -76,8 +77,40 @@ service cloud.firestore {
     function staff() {
       return auth() && (isMainManager() || roleOf() in allStaffRoles() || rolesOf().hasAny(allStaffRoles()));
     }
+    function isActiveUser() {
+      return auth() && (
+        isMainManager()
+        || (inviteDocExists() && inviteDocData().get('active', true) != false)
+        || (userDocExists() && userDocData().get('isActive', true) != false && inviteActive())
+      );
+    }
+    function isAdmin() {
+      return auth() && isActiveUser() && (
+        isMainManager()
+        || roleOf() in ['admin', 'manager', 'owner']
+        || rolesOf().hasAny(['admin', 'manager', 'owner'])
+      );
+    }
     function isManager() {
-      return auth() && (isMainManager() || roleOf() in ['manager', 'owner'] || rolesOf().hasAny(['manager', 'owner']));
+      return isAdmin();
+    }
+    function isDispatchManager() {
+      return isAdmin() || (isActiveUser() && hasAnyRole(['dispatch_manager', 'shipping', 'gov_shipping']));
+    }
+    function isSorter() {
+      return isActiveUser() && hasRole('sorter');
+    }
+    function isCollector() {
+      return isActiveUser() && hasAnyRole(['collector', 'consolidator']);
+    }
+    function isSplitter() {
+      return isActiveUser() && hasAnyRole(['splitter', 'divider', 'couponer', 'uploader']);
+    }
+    function isDriver() {
+      return isActiveUser() && hasAnyRole(['driver', 'courier']);
+    }
+    function isAccountant() {
+      return isActiveUser() && hasAnyRole(['accountant', 'accounting']);
     }
     function proofOk(p, minAmount) {
       return p.proofUrl is string && p.proofUrl.size() > 0
@@ -129,14 +162,19 @@ service cloud.firestore {
         || isMainManager()
       );
       allow update: if auth() && uid == me() && (
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role'])
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'roles', 'isActive'])
         || (inviteRole() != 'customer' && request.resource.data.role == inviteRole())
         || isMainManager()
       );
-      allow update: if isManager()
-        && request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'roles'])
-        && request.resource.data.role in ['customer','manager','owner','support','marketer','couponer','divider','uploader','shipping','sorter','consolidator','gov_shipping','courier','accounting'];
-      allow update: if isManager()
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'roles', 'isActive'])
+        && request.resource.data.role in [
+          'customer','admin','manager','owner','support','cs','marketer',
+          'couponer','divider','splitter','uploader','shipping','dispatch_manager',
+          'sorter','consolidator','collector','gov_shipping','courier','driver',
+          'accounting','accountant'
+        ];
+      allow update: if isAdmin()
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'roles']);
       allow update: if staff()
         && request.resource.data.diff(resource.data).affectedKeys()
@@ -242,18 +280,49 @@ service cloud.firestore {
                        'proposedTotalSar', 'proposedTotalLocal', 'replacementStatus', 'replacementAlert', 'replacementProposal',
                        'items', 'refunds', 'supportNotes', 'timeline', 'updatedAt']);
 
-      // أدوار العمليات (تقسيم، رفع، فرز، دمج، شحن حكومي):
-      // مزامنة مرحلة الشحن من الشحنة إلى الطلب، بلا أي حقل مالي.
-      allow update: if hasAnyRole(['divider', 'uploader', 'sorter', 'consolidator', 'gov_shipping'])
+      allow update: if isDispatchManager()
+        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+        && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0);
+
+      // V3.1 المقسّم (splitter / divider / couponer / uploader): لا يُعدّل الأسعار أو مبالغ التحصيل
+      allow update: if isSplitter()
+        && request.resource.data.get('subtotalSar', 0) == resource.data.get('subtotalSar', 0)
+        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+        && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['items', 'shipmentIds', 'gshNumbers', 'buyingBatchId', 'status',
+                       'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
+                       'trackingNo', 'trackingUrl', 'trackingImageUrl', 'urgentItemIndexes',
+                       'timeline', 'updatedAt']);
+
+      // V3.1 المجمّع (collector / consolidator): تحديث الكيس والتسليم والتتبع العام بلا تعديل مالي
+      allow update: if isCollector()
+        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+        && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['bagCode', 'status', 'assignedDriverId', 'collectorId', 'publicTrackingToken',
+                       'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
+                       'trackingNo', 'trackingUrl', 'trackingImageUrl', 'urgentItemIndexes',
+                       'timeline', 'updatedAt']);
+
+      // V3.1 المندوب (driver / courier): تسليم الطلب وإثبات الكاميرا فقط بلا تعديل مالي
+      allow update: if isDriver()
+        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+        && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'proofImageUrl', 'hasDeliveryProof', 'cashReconciled',
+                       'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
+                       'shippingWaybill', 'deliveryWaybill', 'trackingNo', 'trackingUrl', 'trackingImageUrl',
+                       'courierName', 'courierPhone', 'customerSignatureUrl', 'signedAt', 'signedByUid',
+                       'signedByName', 'deliverySigned', 'deliveryPinVerified', 'timeline', 'updatedAt']);
+
+      // أدوار العمليات (فرز، شحن حكومي): مزامنة مرحلة الشحن بلا أي حقل مالي
+      allow update: if hasAnyRole(['sorter', 'gov_shipping'])
+        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['status', 'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
-                       'trackingNo', 'trackingUrl', 'trackingImageUrl', 'timeline', 'updatedAt']);
-      // أدوار العمليات: تعليم قطعة كعاجلة فقط، بشرط ثبات المبالغ تمامًا
-      allow update: if hasAnyRole(['divider', 'uploader', 'sorter', 'consolidator', 'couponer'])
-        && request.resource.data.subtotalSar == resource.data.subtotalSar
-        && request.resource.data.totalSar == resource.data.totalSar
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['items', 'urgentItemIndexes', 'updatedAt']);
+                       'trackingNo', 'trackingUrl', 'trackingImageUrl', 'urgentItemIndexes',
+                       'timeline', 'updatedAt']);
 
       allow delete: if isManager();
 
@@ -489,6 +558,83 @@ service cloud.firestore {
       allow read: if staff();
       allow create, update: if hasAnyRole(['manager', 'accounting', 'shipping', 'gov_shipping']);
       allow delete: if isManager();
+    }
+
+
+    // ═══ Yemen Seloo V3.1 Strict Collections ═══
+    match /order_financials/{orderId} {
+      allow read: if isAccountant() || isAdmin();
+      allow create: if isAccountant() || isAdmin();
+      allow update: if (isAccountant() || isAdmin())
+        && resource.data.get('isFinancialLocked', false) != true;
+      allow delete: if false;
+    }
+
+    match /cash_settlements/{settlementId} {
+      allow read: if isAccountant() || isAdmin() || (isDriver() && resource.data.get('driverId', '') == me());
+      allow create: if isAccountant() || isAdmin() || (isDriver() && request.resource.data.get('driverId', '') == me());
+      allow update: if (isAccountant() || isAdmin())
+        && resource.data.get('status', '') != 'verified';
+      allow delete: if false;
+    }
+
+    match /daily_stats/{dateId} {
+      allow read: if isAccountant() || isAdmin();
+      allow write: if isAccountant() || isAdmin() || isDispatchManager();
+      allow delete: if false;
+    }
+
+    match /shipments/{shipmentId} {
+      allow read: if isActiveUser() && (
+        isAdmin() || isDispatchManager() || isCollector() || isSplitter()
+        || (isSorter() && resource.data.get('assignedSorterId', '') == me())
+        || (isDriver() && resource.data.get('assignedDriverId', '') == me())
+      );
+      allow create: if isDispatchManager() || isSplitter() || isAdmin();
+      allow update: if isDispatchManager() || isCollector() || isAdmin();
+      allow update: if isSorter()
+        && resource.data.get('assignedSorterId', '') == me()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['items', 'totalScannedQty', 'status', 'bags', 'updatedAt'])
+        && request.resource.data.get('totalScannedQty', 0) >= resource.data.get('totalScannedQty', 0);
+      allow delete: if isAdmin();
+    }
+
+    match /virtual_coupons/{couponId} {
+      allow read: if isActiveUser() && (isAdmin() || isSplitter() || isAccountant() || isCollector() || isDispatchManager());
+      allow write: if isAdmin() || isSplitter() || isAccountant();
+    }
+
+    match /buying_batches/{batchId} {
+      allow read: if isActiveUser() && staff();
+      allow write: if isAdmin() || isSplitter() || isDispatchManager() || isAccountant();
+    }
+
+    match /master_shipments/{masterId} {
+      allow read: if isActiveUser() && staff();
+      allow write: if isAdmin() || isDispatchManager() || isCollector();
+    }
+
+    match /local_inventory/{itemId} {
+      allow read: if isActiveUser() && (isAdmin() || isAccountant() || isCollector() || isDispatchManager() || isDriver());
+      allow write: if isAdmin() || isAccountant() || isDispatchManager();
+    }
+
+    match /work_guides/{roleId} {
+      allow read: if isActiveUser() && staff();
+      allow write: if isAdmin() || hasAnyRole(['cs', 'support']);
+    }
+
+    match /public_tracking/{trackingToken} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isActiveUser() && (isAdmin() || isDispatchManager() || isCollector() || isSplitter() || isDriver());
+      allow delete: if isAdmin();
+    }
+
+    match /app_config/{docId} {
+      allow read: if auth();
+      allow write: if isAdmin();
     }
 
     match /{document=**} { allow read, write: if false; }

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:hive/hive.dart';
 import '../../../core/config/seloo_config.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/refund_policy.dart';
@@ -18,6 +19,7 @@ import '../data/shein_link_resolver.dart';
 import '../data/shein_product_scraper.dart';
 import '../domain/shein_draft.dart';
 import 'shein_bridge_controller.dart';
+import '../../v3/services/public_tracking_service.dart';
 
 class SheinWebScreen extends StatefulWidget {
   const SheinWebScreen({super.key});
@@ -63,6 +65,10 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
       final res = await _webViewController?.evaluateJavascript(source: '''
         (function(){
           var code = $safeCode;
+          if (typeof window.ysInjectCouponCode === 'function') {
+            var r0 = window.ysInjectCouponCode(code);
+            if (r0 && r0 !== 'COPIED_ONLY') return r0;
+          }
           if (typeof window.__selooApplyCoupon === 'function') {
             var r = window.__selooApplyCoupon(code);
             if (r && r !== 'COPIED_ONLY') return r;
@@ -744,12 +750,22 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
               icon: const Icon(Icons.publish_outlined, color: Colors.white, size: 20),
             ),
           ],
-          if (!_isCrawling)
+          if (!_isCrawling) ...[
+            IconButton(
+              tooltip: 'سحب السلة الحية V3.1 للمقسّم',
+              icon: const Icon(Icons.shopping_bag_outlined, color: Colors.white, size: 20),
+              onPressed: () async {
+                await _webViewController?.evaluateJavascript(
+                  source: 'window.ysExtractLiveCart ? window.ysExtractLiveCart() : null;',
+                );
+              },
+            ),
             IconButton(
               tooltip: 'حقن كوبون خصم في السلة',
               icon: const Icon(Icons.local_offer_outlined, color: Colors.white, size: 20),
               onPressed: _openQuickCouponInjectDialog,
             ),
+          ],
           IconButton(
             tooltip: 'تحديث الصفحة',
             icon: const Icon(Icons.refresh),
@@ -944,6 +960,27 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                 _webViewController = controller;
                 _bridgeController.editingLineId = _editingLineId;
                 await _bridgeController.attach(controller);
+                controller.addJavaScriptHandler(
+                  handlerName: 'YemenSelooBridge',
+                  callback: (List<dynamic> args) async {
+                    if (args.isEmpty) return <String, dynamic>{'status': 'empty'};
+                    final raw = args.first;
+                    if (raw is Map && raw['action'] == 'LIVE_CART_EXTRACTED') {
+                      final payload = raw['payload'] is Map
+                          ? Map<String, dynamic>.from(raw['payload'] as Map)
+                          : <String, dynamic>{};
+                      final box = await Hive.openBox<dynamic>('ys_v3_config');
+                      await box.put('last_live_cart', payload);
+                      final count = ((payload['items'] as List?) ?? const []).length;
+                      Get.snackbar(
+                        'تم سحب السلة الحية V3.1 ✓',
+                        'تم التقاط $count قطعة بأسعارها الحقيقية للمقسّم الذكي',
+                      );
+                      return <String, dynamic>{'status': 'ok', 'count': count};
+                    }
+                    return <String, dynamic>{'status': 'ok'};
+                  },
+                );
 
                 // ⭐ ربط أوامر الزحف
                 _bridgeController.onStartClickCrawl = (total) {
@@ -988,6 +1025,14 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                 }
                 final script = await _bridgeController.loadOverlayScript();
                 await controller.evaluateJavascript(source: script);
+                try {
+                  final bridgeCfg = await PublicTrackingService().getSheinBridgeConfigCached();
+                  await controller.evaluateJavascript(
+                    source: 'window.__YS_BRIDGE_CONFIG__ = ${jsonEncode(bridgeCfg)};',
+                  );
+                  final liveCartJs = await rootBundle.loadString('assets/js/shein_live_cart_bridge.js');
+                  await controller.evaluateJavascript(source: liveCartJs);
+                } catch (_) {}
                 await _syncMarketerModeJs(controller);
 
                 // شي إن تعرض 404 لرابط منتج بلا slug — ننتقل للبحث بالمعرّف

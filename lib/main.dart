@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 import 'core/config/seloo_config.dart';
@@ -40,6 +41,8 @@ Future<void> main() async {
   // 1) تهيئة التخزين المحلي
   await GetStorage.init();
   debugPrint('[Seloo] GetStorage OK ✓');
+  await Hive.initFlutter();
+  debugPrint('[Seloo] Hive OK ✓');
 
   // 2) Firebase أولاً وبانتظار: كل الخدمات (Auth/Firestore/Functions) تُنشأ
   //    بعد التهيئة، وإلا انهار التطبيق بشاشة رمادية.

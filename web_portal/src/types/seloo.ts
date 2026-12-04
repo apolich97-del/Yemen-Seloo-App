@@ -645,7 +645,8 @@ export type SubViewKey =
   | 'receipts'
   | 'statement'
   | 'profile'
-  | 'admin';
+  | 'admin'
+  | 'v3ops';
 
 export type SupportChatMode = 'ai' | 'waiting_agent' | 'live' | 'resolved';
 export type SupportSender = 'customer' | 'ai' | 'agent' | 'system';

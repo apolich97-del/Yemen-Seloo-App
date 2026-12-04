@@ -38,6 +38,8 @@ import { WelcomeOnboarding } from './components/WelcomeOnboarding';
 import { formatDateAr } from './config/selooConfig';
 import { T } from './config/themeTokens';
 import { SelooProvider, useSeloo } from './context/SelooContext';
+import { PublicTrackingView } from './features/v3/PublicTrackingView';
+import { V3OperationsHub } from './features/v3/V3OperationsHub';
 import type { CustomerNotificationType, MainTabKey } from './types/seloo';
 
 const TAB_TITLES_AR: Record<MainTabKey, string> = {
@@ -99,6 +101,17 @@ const AppShell: React.FC = () => {
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifFilter, setNotifFilter] = useState<'all' | CustomerNotificationType>('all');
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+  const [publicTrackToken, setPublicTrackToken] = useState<string>(() => {
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const q = searchParams.get('track')?.trim();
+      if (q) return q;
+      const hashMatch = window.location.hash.match(/^#\/track\/([^/?#]+)/);
+      return hashMatch ? decodeURIComponent(hashMatch[1]) : '';
+    } catch {
+      return '';
+    }
+  });
   const [isPhoneFrame, setIsPhoneFrame] = useState<boolean>(() => {
     try {
       const saved = window.localStorage.getItem('seloo_simulator_phone_frame');
@@ -142,6 +155,24 @@ const AppShell: React.FC = () => {
   const titlesMap = isEn ? TAB_TITLES_EN : TAB_TITLES_AR;
 
   const renderContent = () => {
+    if (publicTrackToken) {
+      return (
+        <PublicTrackingView
+          token={publicTrackToken}
+          onExit={() => {
+            setPublicTrackToken('');
+            try {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('track');
+              url.hash = '';
+              window.history.replaceState({}, '', url.toString());
+            } catch {
+              // ignore
+            }
+          }}
+        />
+      );
+    }
     if (subView === 'checkout') return <CheckoutScreen />;
     if (subView === 'payment') return <PaymentScreen />;
     if (subView === 'orderConfirm') return <OrderConfirmationView />;
@@ -150,6 +181,14 @@ const AppShell: React.FC = () => {
     if (subView === 'orderDetail') return <OrderDetailView />;
     if (subView === 'profile') return <ProfileScreen />;
     if (subView === 'admin') return <AdminShell simulatorPhoneMode={isPhoneFrame} />;
+    if (subView === 'v3ops') {
+      return (
+        <V3OperationsHub
+          onBack={() => openSubView(null)}
+          onOpenTrackingToken={(tok) => setPublicTrackToken(tok)}
+        />
+      );
+    }
 
     return (
       <div className={`flex min-h-screen flex-col ${T.bgPage}`}>
@@ -162,15 +201,25 @@ const AppShell: React.FC = () => {
 
             <div className="flex items-center gap-1">
               {isStaff && (
-                <button
-                  type="button"
-                  onClick={() => openSubView('admin')}
-                  title={isEn ? 'Admin Panel' : 'لوحة الإدارة'}
-                  className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold hover:bg-white/25"
-                >
-                  <Shield className="h-4 w-4" />
-                  <span>{isEn ? 'Admin' : 'الإدارة'}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openSubView('v3ops')}
+                    title={isEn ? 'Operations V3.1' : 'عمليات V3.1'}
+                    className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold hover:bg-white/25 whitespace-nowrap"
+                  >
+                    <span>V3.1</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSubView('admin')}
+                    title={isEn ? 'Admin Panel' : 'لوحة الإدارة'}
+                    className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold hover:bg-white/25"
+                  >
+                    <Shield className="h-4 w-4" />
+                    <span>{isEn ? 'Admin' : 'الإدارة'}</span>
+                  </button>
+                </>
               )}
               <button
                 type="button"
