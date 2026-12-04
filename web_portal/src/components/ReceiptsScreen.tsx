@@ -20,6 +20,7 @@ import { BrandHeader } from './BrandHeader';
 import { BrandLogo } from './BrandLogo';
 import { ReceiptPdfActions } from './ReceiptPdfActions';
 import { TransferVerificationBox } from './TransferVerificationBox';
+import { readAndNormalizeReceiptFile } from '../services/transferVerifyService';
 
 export const ReceiptsScreen: React.FC = () => {
   const {
@@ -102,17 +103,21 @@ export const ReceiptsScreen: React.FC = () => {
     setRcpVerification(null);
   };
 
-  const handleProofFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleProofFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setRcpProofUrl(reader.result);
-        setRcpVerification(null);
+    try {
+      const normalized = await readAndNormalizeReceiptFile(file);
+      if (!normalized.ok) {
+        showToast(normalized.error, 'error');
+        return;
       }
-    };
-    reader.readAsDataURL(file);
+      setRcpProofUrl(normalized.dataUrl);
+      setRcpVerification(null);
+      showToast('تم إرفاق صورة الإشعار — يمكنك فحص المطابقة الآن', 'success');
+    } catch {
+      showToast('تعذر قراءة ملف الصورة المختار — حاول مجدداً', 'error');
+    }
   };
 
   const handleSubmitReceipt = (e: React.FormEvent) => {
@@ -449,8 +454,8 @@ export const ReceiptsScreen: React.FC = () => {
               </span>
               <input
                 type="file"
-                accept="image/*"
-                onChange={handleProofFile}
+                accept="image/jpeg,image/png,image/webp,image/*"
+                onChange={(e) => void handleProofFile(e)}
                 className="hidden"
               />
             </label>

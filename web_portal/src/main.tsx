@@ -15,4 +15,18 @@ console.error = (...args: unknown[]) => {
   }
 };
 
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    const isSecureOrigin =
+      window.location.protocol === 'https:' ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
+    if (!isSecureOrigin) return;
+
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      // Ignore SW registration failure in restricted preview frames
+    });
+  });
+}
+
 createRoot(document.getElementById('root')!).render(<App />);

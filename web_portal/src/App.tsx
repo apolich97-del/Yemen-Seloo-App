@@ -39,6 +39,7 @@ import { formatDateAr } from './config/selooConfig';
 import { T } from './config/themeTokens';
 import { SelooProvider, useSeloo } from './context/SelooContext';
 import { PublicTrackingView } from './features/v3/PublicTrackingView';
+import { PWAInstallButton } from './features/v3/PWAInstallButton';
 import { V3OperationsHub } from './features/v3/V3OperationsHub';
 import type { CustomerNotificationType, MainTabKey } from './types/seloo';
 
@@ -200,6 +201,7 @@ const AppShell: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1">
+              <PWAInstallButton variant="header" />
               {isStaff && (
                 <>
                   <button

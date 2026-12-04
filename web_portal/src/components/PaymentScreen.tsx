@@ -29,6 +29,7 @@ import type { PaymentAccount, TransferVerificationResult } from '../types/seloo'
 import { AddressFormModal } from './AddressFormModal';
 import { BrandLogo } from './BrandLogo';
 import { TransferVerificationBox } from './TransferVerificationBox';
+import { readAndNormalizeReceiptFile } from '../services/transferVerifyService';
 
 export const PaymentScreen: React.FC = () => {
   const {
@@ -136,27 +137,26 @@ export const PaymentScreen: React.FC = () => {
     setSelectedNumber(acc.numbers[0] ?? '');
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type)) {
-      showToast('يُسمح فقط برفع صور بصيغة PNG أو JPG أو WEBP', 'error');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        const safeUrl = sanitizeImageUrl(reader.result);
-        if (!safeUrl) {
-          showToast('تعذر قبول هذه الصورة، اختر صورة بصيغة صالحة', 'error');
-          return;
-        }
-        setProofUrl(safeUrl);
-        setVerification(null);
-        showToast('تم إرفاق صورة إشعار الحوالة — يمكنك فحص المطابقة الآن', 'success');
+    try {
+      const normalized = await readAndNormalizeReceiptFile(file);
+      if (!normalized.ok) {
+        showToast(normalized.error, 'error');
+        return;
       }
-    };
-    reader.readAsDataURL(file);
+      const safeUrl = sanitizeImageUrl(normalized.dataUrl);
+      if (!safeUrl) {
+        showToast('تعذر قبول هذه الصورة، اختر صورة بصيغة JPG أو PNG أو WEBP', 'error');
+        return;
+      }
+      setProofUrl(safeUrl);
+      setVerification(null);
+      showToast('تم إرفاق صورة إشعار الحوالة — يمكنك فحص المطابقة الآن', 'success');
+    } catch {
+      showToast('تعذر قراءة ملف الصورة المختار — حاول مجدداً', 'error');
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -494,8 +494,8 @@ export const PaymentScreen: React.FC = () => {
               </span>
               <input
                 type="file"
-                accept="image/*"
-                onChange={handleFileUpload}
+                accept="image/jpeg,image/png,image/webp,image/*"
+                onChange={(e) => void handleFileUpload(e)}
                 className="hidden"
               />
             </label>

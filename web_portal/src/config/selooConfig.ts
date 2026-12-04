@@ -118,7 +118,17 @@ export function sanitizeImageUrl(raw?: string | null): string {
   if (trimmed.startsWith('/assets/') && !trimmed.startsWith('//')) {
     return trimmed;
   }
-  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+  if (
+    /^data:image\/(?:png|x-png|jpeg|jpg|pjpeg|webp|gif)(?:;[a-z0-9._-]+=[a-z0-9._-]+)*;base64,[A-Za-z0-9+/=\s]+$/i.test(
+      trimmed,
+    )
+  ) {
+    return trimmed
+      .replace(/\s+/g, '')
+      .replace(/^data:image\/(?:jpg|pjpeg)/i, 'data:image/jpeg')
+      .replace(/^data:image\/x-png/i, 'data:image/png');
+  }
+  if (/^data:image\/svg\+xml(?:;charset=[^,;]+)?(?:;base64)?,/i.test(trimmed)) {
     return trimmed;
   }
   if (trimmed.startsWith('blob:')) {

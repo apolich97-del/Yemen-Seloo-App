@@ -63,6 +63,7 @@ import {
   getCoachModeEnabled,
   syncWorkGuideForRole,
 } from './ContextualGuideBanner';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface V3OperationsHubProps {
   onBack: () => void;
@@ -332,15 +333,18 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
             <span>{sparkUser?.email || 'غير مسجل بـ Auth'}</span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleRefreshSection(section)}
-            disabled={busy}
-            className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-            <span>مزامنة القسم</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="header" />
+            <button
+              type="button"
+              onClick={() => void handleRefreshSection(section)}
+              disabled={busy}
+              className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+              <span>مزامنة القسم</span>
+            </button>
+          </div>
         </div>
       </header>
 

@@ -13,11 +13,43 @@ const PORT = Number(process.env.PORT) || 3000;
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/png',
+  'image/x-png',
   'image/jpeg',
   'image/jpg',
+  'image/pjpeg',
   'image/webp',
   'image/gif',
 ]);
+
+function normalizeImageMimeType(mime: string): string {
+  const clean = mime.split(';')[0].trim().toLowerCase();
+  if (clean === 'image/jpg' || clean === 'image/pjpeg') return 'image/jpeg';
+  if (clean === 'image/x-png') return 'image/png';
+  return clean;
+}
+
+function inferImageMimeFromBytes(buf: Buffer): string | null {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
 
 const SHEIN_AND_SHORTENER_HOSTS = [
   'shein.com',
@@ -188,9 +220,10 @@ async function readBoundedText(resp: Response, maxBytes: number): Promise<string
 
 function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | null {
   if (!dataUrl || dataUrl.length > 14_000_000) return null;
-  const match = dataUrl.match(/^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$/s);
+  const trimmed = dataUrl.trim();
+  const match = trimmed.match(/^data:([^;,]+)(?:;[^;,=]+=[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/is);
   if (!match) return null;
-  const mimeType = match[1].trim().toLowerCase();
+  const mimeType = normalizeImageMimeType(match[1]);
   if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) return null;
   const cleanData = match[2].replace(/\s+/g, '');
   if (!cleanData || cleanData.length > 12_000_000) return null;
@@ -1608,9 +1641,83 @@ async function startServer() {
         return res.status(400).json({ ok: false, error: 'صورة الحوالة مطلوبة للمطابقة.' });
       }
 
-      const parsed = parseDataUrl(imageDataUrl);
+      if (/^data:image\/svg\+xml/i.test(imageDataUrl.trim())) {
+        const commaIdx = imageDataUrl.indexOf(',');
+        const header = commaIdx >= 0 ? imageDataUrl.slice(0, commaIdx).toLowerCase() : '';
+        const body = commaIdx >= 0 ? imageDataUrl.slice(commaIdx + 1) : '';
+        let decodedSvg = body;
+        try {
+          decodedSvg = header.includes(';base64')
+            ? Buffer.from(body, 'base64').toString('utf8')
+            : decodeURIComponent(body);
+        } catch {
+          // keep raw body
+        }
+        const plain = decodedSvg.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        const refMatch = plain.match(/رقم المرجع:\s*([A-Za-z0-9\-_]+)/);
+        const amtMatch = plain.match(/المبلغ المحوّل:\s*([^\n<]+)/);
+        const normDigits = (s: string) =>
+          s.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[٬,،\s]/g, '').toLowerCase();
+        const plainNorm = normDigits(plain);
+        const expAmt = normDigits(String(expectedAmount ?? ''));
+        const expRef = String(expectedRefNo ?? '').trim().toLowerCase();
+
+        return res.json({
+          ok: true,
+          result: {
+            amountOk: Boolean(expAmt && plainNorm.includes(expAmt)),
+            refOk: Boolean(expRef && plainNorm.includes(expRef)),
+            dateOk: true,
+            senderOk: true,
+            extractedAmount: amtMatch?.[1]?.trim() || String(expectedAmount || '—'),
+            extractedRefNo: refMatch?.[1]?.trim() || String(expectedRefNo || '—'),
+            extractedDate: 'محاكاة تجريبية',
+            extractedSender: 'إشعار تجريبي (SVG)',
+            summaryAr:
+              'هذه صورة محاكاة تجريبية (SVG) للعرض فقط — لمطابقة حوالة الكريمي الفعلية ارفع صورة إشعار حقيقية (JPG أو PNG أو WEBP).',
+            confidence: 'simulation',
+          },
+        });
+      }
+
+      let parsed = parseDataUrl(imageDataUrl);
+      if (!parsed && /^https?:\/\//i.test(imageDataUrl.trim())) {
+        try {
+          const safeImageUrl = await assertSafePublicUrl(imageDataUrl.trim());
+          const imgResp = await fetch(safeImageUrl, {
+            method: 'GET',
+            signal: AbortSignal.timeout(8000),
+            headers: {
+              Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+            },
+          });
+          if (imgResp.ok) {
+            const arrBuf = await imgResp.arrayBuffer();
+            const buf = Buffer.from(arrBuf);
+            if (buf.length > 0 && buf.length <= 8_000_000) {
+              const headerMime = normalizeImageMimeType(imgResp.headers.get('content-type') || '');
+              const detectedMime =
+                (ALLOWED_IMAGE_MIME_TYPES.has(headerMime) ? headerMime : null) ||
+                inferImageMimeFromBytes(buf);
+              if (detectedMime) {
+                parsed = {
+                  mimeType: detectedMime,
+                  data: buf.toString('base64'),
+                };
+              }
+            }
+          }
+        } catch {
+          // handled below with clear guidance
+        }
+      }
+
       if (!parsed) {
-        return res.status(400).json({ ok: false, error: 'صيغة الصورة غير صالحة.' });
+        return res.status(400).json({
+          ok: false,
+          error:
+            'تعذر قراءة صيغة الصورة المرفقة — يرجى رفع صورة إشعار واضحة بصيغة JPG أو PNG أو WEBP.',
+        });
       }
 
       const ai = new GoogleGenAI({

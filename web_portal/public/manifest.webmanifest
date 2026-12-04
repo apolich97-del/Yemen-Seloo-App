@@ -1,0 +1,35 @@
+{
+  "id": "/",
+  "name": "يمن سيلو - نظام التجارة والشحن",
+  "short_name": "يمن سيلو",
+  "description": "وسيطك الموثوق للتسوق العالمي ومتابعة الشحنات والحوالات بين السعودية واليمن.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#7C3AED",
+  "background_color": "#FFFFFF",
+  "categories": ["shopping", "business", "logistics"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
