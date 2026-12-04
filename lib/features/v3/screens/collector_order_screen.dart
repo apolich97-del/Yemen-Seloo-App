@@ -4,15 +4,21 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../../core/services/auth_service.dart';
+import '../services/contextual_guide_service.dart';
 import '../services/public_tracking_service.dart';
+import '../widgets/contextual_guide_widgets.dart';
 
 class CollectorOrderScreen extends StatefulWidget {
   const CollectorOrderScreen({
     super.key,
     required this.orderId,
+    this.userRole,
+    this.guideService,
   });
 
   final String orderId;
+  final String? userRole;
+  final ContextualGuideService? guideService;
 
   @override
   State<CollectorOrderScreen> createState() => _CollectorOrderScreenState();
@@ -22,7 +28,20 @@ class _CollectorOrderScreenState extends State<CollectorOrderScreen> {
   final TextEditingController _bagCtrl = TextEditingController();
   final TextEditingController _driverCtrl = TextEditingController();
   final PublicTrackingService _trackingService = PublicTrackingService();
+  late final ContextualGuideService _guideService;
+  late final String _userRole;
   bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _guideService = widget.guideService ?? ContextualGuideService();
+    _userRole = widget.userRole ??
+        (Get.isRegistered<AuthService>()
+            ? (Get.find<AuthService>().user.value?.role ?? 'customer')
+            : 'customer');
+    _guideService.initAndSyncForRole(_userRole);
+  }
 
   @override
   void dispose() {
@@ -377,18 +396,27 @@ class _CollectorOrderScreenState extends State<CollectorOrderScreen> {
                               ),
                             ),
                             const SizedBox(height: 12),
-                            ElevatedButton.icon(
-                              onPressed: _saving
+                            GuidedActionButton(
+                              userRole: _userRole,
+                              actionKey: 'btn_close_bag',
+                              guideService: _guideService,
+                              onConfirmedAction: _saving
                                   ? null
                                   : () => _sealAndPublish(
                                         orderData: orderData,
                                         allScanned: allScanned,
                                       ),
-                              icon: const Icon(Icons.lock_outline),
-                              label: Text(
-                                _saving
-                                    ? 'جارٍ الختم...'
-                                    : 'ختم الكيس وإصدار التتبع العام الآمن',
+                              child: SizedBox(
+                                width: double.infinity,
+                                child: ElevatedButton.icon(
+                                  onPressed: _saving ? null : () {},
+                                  icon: const Icon(Icons.lock_outline),
+                                  label: Text(
+                                    _saving
+                                        ? 'جارٍ الختم...'
+                                        : 'ختم الكيس وإصدار التتبع العام الآمن',
+                                  ),
+                                ),
                               ),
                             ),
                           ],

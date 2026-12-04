@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yemen_seloo/features/v3/screens/smart_sorter_camera_screen.dart';
+import 'package:yemen_seloo/features/v3/services/contextual_guide_service.dart';
 import 'package:yemen_seloo/features/v3/services/coupon_screenshot_parser_service.dart';
 import 'package:yemen_seloo/features/v3/services/financial_calculator_service.dart';
 import 'package:yemen_seloo/features/v3/services/local_inventory_and_whatsapp.dart';
@@ -149,6 +150,38 @@ void main() {
       expect(masterMsg, contains('MST-10'));
       expect(masterMsg, contains('GSH111 , GSH222'));
       expect(masterMsg, contains('14'));
+    });
+
+    test('ContextualGuideService strictly hides guides from customers and inactive users', () {
+      final guideService = ContextualGuideService();
+
+      expect(guideService.isStaffRole('customer'), isFalse);
+      expect(guideService.isStaffRole(null), isFalse);
+      expect(guideService.isStaffRole(''), isFalse);
+      expect(guideService.isStaffRole('splitter', isActive: false), isFalse);
+
+      expect(guideService.getGuideForAction('customer', 'screen_splitter'), isNull);
+      expect(guideService.getGuideForAction('customer', 'btn_close_bag'), isNull);
+      expect(
+        guideService.getGuideForAction('splitter', 'btn_import_live_cart', isActive: false),
+        isNull,
+      );
+
+      expect(guideService.isStaffRole('splitter'), isTrue);
+      expect(guideService.isStaffRole('manager'), isTrue);
+      expect(guideService.isStaffRole('divider'), isTrue);
+
+      final syncGuide = guideService.getGuideForAction('sorter', 'btn_sync_offline');
+      expect(syncGuide, isNotNull);
+      expect(syncGuide!.alwaysConfirm, isTrue);
+
+      final bagGuide = guideService.getGuideForAction('collector', 'btn_close_bag');
+      expect(bagGuide, isNotNull);
+      expect(bagGuide!.alwaysConfirm, isTrue);
+
+      final adminMerged = guideService.getGuideForAction('manager', 'btn_settle_cash');
+      expect(adminMerged, isNotNull);
+      expect(adminMerged!.alwaysConfirm, isTrue);
     });
   });
 }

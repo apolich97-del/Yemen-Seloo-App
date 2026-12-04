@@ -12,6 +12,7 @@ import {
   Truck,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 import {
   getSparkFirebase,
   loadFirebaseWebConfig,
@@ -56,6 +57,12 @@ import {
   buildCustomerTrackingMessage,
   buildWhatsappChatUrl,
 } from './whatsappTemplates';
+import {
+  GuidedActionButton,
+  RoleGuideBanner,
+  getCoachModeEnabled,
+  syncWorkGuideForRole,
+} from './ContextualGuideBanner';
 
 interface V3OperationsHubProps {
   onBack: () => void;
@@ -147,6 +154,10 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
   const [retQty, setRetQty] = useState('1');
   const [retPriceYer, setRetPriceYer] = useState('8500');
 
+  const [staffRole, setStaffRole] = useState<string>('customer');
+  const [staffActive, setStaffActive] = useState<boolean>(true);
+  const [coachMode, setCoachMode] = useState<boolean>(() => getCoachModeEnabled());
+
   const initialWebCfg = loadFirebaseWebConfig();
   const [fbApiKey, setFbApiKey] = useState(initialWebCfg?.apiKey || '');
   const [fbProjectId, setFbProjectId] = useState(
@@ -155,7 +166,28 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
   const [fbAppId, setFbAppId] = useState(initialWebCfg?.appId || '');
 
   useEffect(() => {
-    const unsub = subscribeSparkAuth((u) => setSparkUser(u));
+    const unsub = subscribeSparkAuth((u) => {
+      setSparkUser(u);
+      if (!u) {
+        setStaffRole('customer');
+        setStaffActive(false);
+        return;
+      }
+      const ctx = getSparkFirebase();
+      if (!ctx) return;
+      void getDoc(doc(ctx.db, 'users', u.uid))
+        .then((snap) => {
+          const data = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+          const role = String(data.role ?? 'customer');
+          const active = data.isActive !== false;
+          setStaffRole(role);
+          setStaffActive(active);
+          return syncWorkGuideForRole(role, active);
+        })
+        .catch(() => {
+          setStaffRole('customer');
+        });
+    });
     void (async () => {
       const [c, bridge] = await Promise.all([
         fetchVirtualCouponsBounded(),
@@ -345,6 +377,23 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
         </aside>
 
         <main className="flex-1 min-w-0 space-y-6">
+          <RoleGuideBanner
+            userRole={staffRole}
+            isActiveUser={staffActive}
+            screenGuideKey={
+              section === 'splitter'
+                ? 'screen_splitter'
+                : section === 'sorting'
+                  ? 'screen_sorter_camera'
+                  : section === 'tracking'
+                    ? 'screen_collector'
+                    : section === 'finance'
+                      ? 'btn_settle_cash'
+                      : 'screen_dispatch_manager'
+            }
+            coachMode={coachMode}
+            onCoachModeChange={setCoachMode}
+          />
           {section === 'splitter' && (
             <div className="space-y-6">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
@@ -970,9 +1019,12 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
                     placeholder="سعر البيع ر.ي"
                     className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs font-mono tabular-nums"
                   />
-                  <button
-                    type="button"
-                    onClick={() => {
+                  <GuidedActionButton
+                    userRole={staffRole}
+                    isActiveUser={staffActive}
+                    actionKey="btn_move_local_inventory"
+                    coachMode={coachMode}
+                    onConfirmedAction={() => {
                       if (!retTitle.trim()) return;
                       void moveRejectedToLocalInventoryV3({
                         sourceOrderId: finOrderId || 'ORD-RET',
@@ -992,7 +1044,7 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
                     className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                   >
                     إضافة مرتجع للمخزون
-                  </button>
+                  </GuidedActionButton>
                 </div>
 
                 {localInventory.length === 0 ? (

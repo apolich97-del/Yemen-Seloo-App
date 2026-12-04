@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import '../services/contextual_guide_service.dart';
 import '../services/offline_shipment_sync_service.dart';
+import '../widgets/contextual_guide_widgets.dart';
 
 class MatchedShipmentItem {
   final String shipmentId;
@@ -19,11 +21,15 @@ class MatchedShipmentItem {
 class SmartSorterCameraScreen extends StatefulWidget {
   final String sorterUid;
   final OfflineShipmentSyncService syncService;
+  final String userRole;
+  final ContextualGuideService? guideService;
 
   const SmartSorterCameraScreen({
     super.key,
     required this.sorterUid,
     required this.syncService,
+    this.userRole = 'sorter',
+    this.guideService,
   });
 
   /// استخراج رقم الـ SKU أو آخر 4 أرقام من النص المقروء
@@ -58,6 +64,14 @@ class _SmartSorterCameraScreenState extends State<SmartSorterCameraScreen> {
   final ImagePicker _picker = ImagePicker();
   bool _isProcessing = false;
   String? _lastFeedback;
+  late final ContextualGuideService _guideService;
+
+  @override
+  void initState() {
+    super.initState();
+    _guideService = widget.guideService ?? ContextualGuideService();
+    _guideService.initAndSyncForRole(widget.userRole);
+  }
 
   @override
   void dispose() {
@@ -253,6 +267,14 @@ class _SmartSorterCameraScreenState extends State<SmartSorterCameraScreen> {
         appBar: AppBar(title: const Text('فرز الشحنة بالكاميرا الذكية')),
         body: Column(
           children: [
+            RoleGuideBanner(
+              userRole: widget.userRole,
+              screenGuideKey: 'screen_sorter_camera',
+              guideService: _guideService,
+              onCoachModeChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
             Expanded(
               flex: 3,
               child: MobileScanner(
@@ -279,11 +301,20 @@ class _SmartSorterCameraScreenState extends State<SmartSorterCameraScreen> {
               child: Row(
                 children: [
                   Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed:
+                    child: GuidedActionButton(
+                      userRole: widget.userRole,
+                      actionKey: 'btn_ocr_damaged',
+                      guideService: _guideService,
+                      onConfirmedAction:
                           _isProcessing ? null : _scanDamagedBarcodeWithOcr,
-                      icon: const Icon(Icons.document_scanner),
-                      label: const Text('باركود تالف (قراءة OCR)'),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          onPressed: _isProcessing ? null : () {},
+                          icon: const Icon(Icons.document_scanner),
+                          label: const Text('باركود تالف (قراءة OCR)'),
+                        ),
+                      ),
                     ),
                   ),
                 ],

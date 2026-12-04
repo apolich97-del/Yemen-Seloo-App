@@ -13,7 +13,9 @@ import '../services/public_tracking_service.dart';
 import '../services/r2_upload_service.dart';
 import '../services/smart_splitter_engine.dart';
 import 'collector_order_screen.dart';
+import '../services/contextual_guide_service.dart';
 import '../services/coupon_screenshot_parser_service.dart';
+import '../widgets/contextual_guide_widgets.dart';
 import '../services/local_inventory_and_whatsapp.dart';
 import 'smart_sorter_camera_screen.dart';
 import 'work_guide_screen.dart';
@@ -37,6 +39,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
       CouponScreenshotParserService();
   final LocalInventoryService _localInvService = LocalInventoryService();
   final ImagePicker _imagePicker = ImagePicker();
+  final ContextualGuideService _guideService = ContextualGuideService();
 
   int _tabIndex = 0;
 
@@ -100,7 +103,23 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
     super.dispose();
   }
 
+  String get _currentUserRole {
+    if (!Get.isRegistered<AuthService>()) return 'customer';
+    final appUser = Get.find<AuthService>().user.value;
+    if (appUser == null) return 'customer';
+    return appUser.role;
+  }
+
+  String get _activeTabGuideKey => switch (_tabIndex) {
+        0 => 'screen_splitter',
+        1 => 'screen_sorter_camera',
+        2 => 'screen_collector',
+        3 => 'btn_settle_cash',
+        _ => 'screen_dispatch_manager',
+      };
+
   Future<void> _bootstrapInitialData() async {
+    await _guideService.initAndSyncForRole(_currentUserRole);
     await Future.wait([
       _loadCachedCouponsAndCart(),
       _loadCachedShipmentsAndQueue(),
@@ -752,6 +771,14 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
               ),
             ),
           ),
+          RoleGuideBanner(
+            userRole: _currentUserRole,
+            screenGuideKey: _activeTabGuideKey,
+            guideService: _guideService,
+            onCoachModeChanged: () {
+              if (mounted) setState(() {});
+            },
+          ),
           Expanded(
             child: switch (_tabIndex) {
               0 => _buildSplitterTab(),
@@ -788,20 +815,33 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
               icon: const Icon(Icons.confirmation_number_outlined, size: 17),
               label: const Text('كوبون جديد'),
             ),
-            OutlinedButton.icon(
-              onPressed: _loadingCoupons ? null : _scanCouponScreenshotAi,
-              icon: const Icon(Icons.auto_awesome, size: 17),
-              label: const Text('استخراج كوبون (AI / OCR)'),
+            GuidedActionButton(
+              userRole: _currentUserRole,
+              actionKey: 'btn_scan_coupon_ocr',
+              guideService: _guideService,
+              onConfirmedAction:
+                  _loadingCoupons ? null : _scanCouponScreenshotAi,
+              child: OutlinedButton.icon(
+                onPressed: _loadingCoupons ? null : () {},
+                icon: const Icon(Icons.auto_awesome, size: 17),
+                label: const Text('استخراج كوبون (AI / OCR)'),
+              ),
             ),
             OutlinedButton.icon(
               onPressed: _addSampleItemDialog,
               icon: const Icon(Icons.add_shopping_cart, size: 17),
               label: const Text('إضافة قطعة'),
             ),
-            OutlinedButton.icon(
-              onPressed: _loadCachedCouponsAndCart,
-              icon: const Icon(Icons.download_for_offline_outlined, size: 17),
-              label: const Text('استيراد آخر سلة حية'),
+            GuidedActionButton(
+              userRole: _currentUserRole,
+              actionKey: 'btn_import_live_cart',
+              guideService: _guideService,
+              onConfirmedAction: _loadCachedCouponsAndCart,
+              child: OutlinedButton.icon(
+                onPressed: () {},
+                icon: const Icon(Icons.download_for_offline_outlined, size: 17),
+                label: const Text('استيراد آخر سلة حية'),
+              ),
             ),
             FilledButton.icon(
               onPressed: _recomputeSplitPlan,
@@ -952,11 +992,17 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                     ],
                   ),
                 ),
-                ElevatedButton.icon(
-                  onPressed:
+                GuidedActionButton(
+                  userRole: _currentUserRole,
+                  actionKey: 'btn_sync_offline',
+                  guideService: _guideService,
+                  onConfirmedAction:
                       _syncingShipments ? null : _syncShipmentsFromServer,
-                  icon: const Icon(Icons.cloud_sync_outlined, size: 17),
-                  label: Text(_syncingShipments ? 'جارٍ...' : 'مزامنة'),
+                  child: ElevatedButton.icon(
+                    onPressed: _syncingShipments ? null : () {},
+                    icon: const Icon(Icons.cloud_sync_outlined, size: 17),
+                    label: Text(_syncingShipments ? 'جارٍ...' : 'مزامنة'),
+                  ),
                 ),
               ],
             ),
@@ -988,6 +1034,8 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                     builder: (_) => SmartSorterCameraScreen(
                       sorterUid: Get.find<AuthService>().isManager ? '' : uid,
                       syncService: _shipmentSyncService,
+                      userRole: _currentUserRole,
+                      guideService: _guideService,
                     ),
                   ),
                 );
@@ -1167,7 +1215,11 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                 onPressed: () {
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) => CollectorOrderScreen(orderId: oid),
+                      builder: (_) => CollectorOrderScreen(
+                        orderId: oid,
+                        userRole: _currentUserRole,
+                        guideService: _guideService,
+                      ),
                     ),
                   );
                 },
