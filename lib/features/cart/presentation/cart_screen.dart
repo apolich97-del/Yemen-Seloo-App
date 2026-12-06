@@ -578,6 +578,23 @@ class _CartScreenState extends State<CartScreen> {
       }
     }
 
+    // توجيه رابط سلة شي إن (onelink.shein.com أو shc=) مباشرة إلى WebView متجر السعودية الحي
+    // بدون الاعتماد على أسعار الوسيط
+    if (SaudiSharedCartWebViewHelper.isSheinSharedCartLink(text)) {
+      try {
+        GetStorage().write('seloo_last_share_url', text);
+      } catch (_) {}
+      _shareCartController.clear();
+      _snack('جارٍ فتح السلة داخل متجر شي إن السعودي (ar.shein.com) لسحب الأسعار الحية…');
+      await Get.toNamed('/shein', arguments: <String, dynamic>{
+        'shareCartUrl': text,
+        'autoSaudiLiveCart': true,
+      });
+      await _cart.onItemAdded();
+      await _cart.refreshQuote();
+      return;
+    }
+
     setState(() => _importing = true);
 
     try {

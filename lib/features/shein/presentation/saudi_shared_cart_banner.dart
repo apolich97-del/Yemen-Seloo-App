@@ -31,8 +31,8 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Row(
-            children: const <Widget>[
+          const Row(
+            children: <Widget>[
               Icon(Icons.verified_outlined, size: 16, color: Color(0xFF047857)),
               SizedBox(width: 6),
               Expanded(

@@ -480,9 +480,9 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
       _resolvingLink = false;
       if (saudiResolved != null) _shareCartUrl = saudiResolved;
     });
-    if (resolved != null) {
+    if (saudiResolved != null) {
       try {
-        GetStorage().write('seloo_last_share_url', resolved);
+        GetStorage().write('seloo_last_share_url', saudiResolved);
       } catch (_) {}
     }
   }
