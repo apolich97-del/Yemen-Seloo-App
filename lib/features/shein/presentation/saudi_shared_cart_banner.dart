@@ -119,10 +119,10 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Row(
+                const Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.only(top: 1),
                       child: Icon(
                         Icons.warning_amber_rounded,
@@ -130,8 +130,8 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
                         color: Color(0xFFB45309),
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    const Expanded(
+                    SizedBox(width: 6),
+                    Expanded(
                       child: Text(
                         'يجب ضبط موقع شي إن على السعودية (SAR) لاحتساب الأسعار الصحيحة وإتمام الطلب',
                         style: TextStyle(

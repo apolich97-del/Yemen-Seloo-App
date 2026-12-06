@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
-import '../../../core/config/seloo_config.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/refund_policy.dart';
 import '../../cart/application/cart_counter.dart';
@@ -810,23 +809,24 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
       }
     }
     if (saudiTarget != null && saudiTarget != _lastRedirectedSaudiUrl) {
-      _lastRedirectedSaudiUrl = saudiTarget;
+      final String resolvedSaudi = saudiTarget;
+      _lastRedirectedSaudiUrl = resolvedSaudi;
       _cancelOneLinkCutoff();
       if (mounted) {
         setState(() {
-          _resolvedGroupId = gid ?? SheinLinkResolver.groupIdIn(saudiTarget);
-          _resolvedShc = shc ?? SheinLinkResolver.shcIn(saudiTarget);
-          _shareCartUrl = saudiTarget;
-          _currentShortUrl = _formatShortUrl(saudiTarget);
-              _resolveError = null;
+          _resolvedGroupId = gid ?? SheinLinkResolver.groupIdIn(resolvedSaudi);
+          _resolvedShc = shc ?? SheinLinkResolver.shcIn(resolvedSaudi);
+          _shareCartUrl = resolvedSaudi;
+          _currentShortUrl = _formatShortUrl(resolvedSaudi);
+          _resolveError = null;
         });
       }
       try {
-        GetStorage().write('seloo_last_share_url', saudiTarget);
+        GetStorage().write('seloo_last_share_url', resolvedSaudi);
       } catch (_) {}
       await controller.loadUrl(
         urlRequest: URLRequest(
-          url: WebUri(saudiTarget),
+          url: WebUri(resolvedSaudi),
           headers: SaudiSharedCartWebViewHelper.saudiHeaders,
         ),
       );
@@ -859,20 +859,21 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
         }
       }
       if (saudiTarget != null && saudiTarget != _lastRedirectedSaudiUrl) {
-        _lastRedirectedSaudiUrl = saudiTarget;
+        final String resolvedSaudi = saudiTarget;
+        _lastRedirectedSaudiUrl = resolvedSaudi;
         _cancelOneLinkCutoff();
         if (mounted) {
           setState(() {
-            _resolvedGroupId = gid ?? SheinLinkResolver.groupIdIn(saudiTarget);
-            _resolvedShc = shc ?? SheinLinkResolver.shcIn(saudiTarget);
-            _shareCartUrl = saudiTarget;
-            _currentShortUrl = _formatShortUrl(saudiTarget);
-                  _resolveError = null;
+            _resolvedGroupId = gid ?? SheinLinkResolver.groupIdIn(resolvedSaudi);
+            _resolvedShc = shc ?? SheinLinkResolver.shcIn(resolvedSaudi);
+            _shareCartUrl = resolvedSaudi;
+            _currentShortUrl = _formatShortUrl(resolvedSaudi);
+            _resolveError = null;
           });
         }
         await controller.loadUrl(
           urlRequest: URLRequest(
-            url: WebUri(saudiTarget),
+            url: WebUri(resolvedSaudi),
             headers: SaudiSharedCartWebViewHelper.saudiHeaders,
           ),
         );
