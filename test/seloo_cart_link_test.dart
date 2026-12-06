@@ -110,6 +110,21 @@ void main() {
       expect(normalized, contains('country=SA'));
       expect(normalized, contains('lang=ar'));
     });
+
+    test('يستخرج group_id بصيغ = و %3D و : من HTML أو الروابط', () {
+      expect(
+        SheinLinkResolver.groupIdIn('https://onelink.shein.com/58/x?af_dp=sheinlink%3A%2F%2Fapplink%3Fgroup_id%3D11223344%26shc%3Dabc'),
+        '11223344',
+      );
+      expect(
+        SheinLinkResolver.groupIdIn('{"group_id":99887766,"shc":"2_xyz"}'),
+        '99887766',
+      );
+      expect(
+        SheinLinkResolver.shcIn('{"group_id":99887766,"shc":"2_xyz"}'),
+        '2_xyz',
+      );
+    });
   });
 
 }

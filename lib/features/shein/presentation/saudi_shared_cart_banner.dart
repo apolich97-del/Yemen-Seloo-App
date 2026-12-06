@@ -2,47 +2,161 @@ import 'package:flutter/material.dart';
 import '../../cart/domain/cart_item.dart';
 
 /// شريط علوي فائق الاختصار بارتفاعه الطبيعي فقط (`MainAxisSize.min`)
-/// يؤكد تفعيل متجر السعودية (`ar.shein.com · SAR`) دون ضغط مساحة المتصفح.
+/// يؤكد تفعيل متجر السعودية (`ar.shein.com · SAR`) ويعرض عند الحاجة خطأ القراءة
+/// مع خيار الفتح المباشر أو الاستيراد البديل عبر الوسيط دون تغطية المتصفح.
 class SaudiSharedCartWebViewBanner extends StatelessWidget {
   const SaudiSharedCartWebViewBanner({
     super.key,
     this.isSaudiStore = true,
+    this.isResolving = false,
+    this.errorMessage,
+    this.isProxyBusy = false,
+    this.onOpenRawInBrowser,
+    this.onProxyFallbackImport,
+    this.onDismissError,
   });
 
   final bool isSaudiStore;
+  final bool isResolving;
+  final String? errorMessage;
+  final bool isProxyBusy;
+  final VoidCallback? onOpenRawInBrowser;
+  final VoidCallback? onProxyFallbackImport;
+  final VoidCallback? onDismissError;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: const Color(0xFFECFDF5),
-        border: Border(
-          bottom: BorderSide(color: const Color(0xFF10B981).withOpacity(0.35)),
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          const Icon(Icons.verified_outlined, size: 15, color: Color(0xFF047857)),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              isSaudiStore
-                  ? 'متجر السعودية مُفعّل (ar.shein.com · SAR)'
-                  : 'جارٍ فرض متجر السعودية (SA · SAR)…',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                color: Color(0xFF065F46),
-              ),
+    final String statusText = isResolving
+        ? 'جارٍ قراءة رابط السلة وتوجيهها لمتجر السعودية (SAR)…'
+        : (isSaudiStore
+            ? 'متجر السعودية مُفعّل (ar.shein.com · SAR)'
+            : 'جارٍ فرض متجر السعودية (SA · SAR)…');
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0xFFECFDF5),
+            border: Border(
+              bottom: BorderSide(color: const Color(0xFF10B981).withOpacity(0.35)),
             ),
           ),
-        ],
-      ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                isResolving ? Icons.sync : Icons.verified_outlined,
+                size: 15,
+                color: const Color(0xFF047857),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF065F46),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (errorMessage != null && errorMessage!.trim().isNotEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF2F2),
+              border: Border(
+                bottom: BorderSide(color: const Color(0xFFEF4444).withOpacity(0.35)),
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    const Icon(Icons.error_outline, size: 15, color: Color(0xFFB91C1C)),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        errorMessage!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF991B1B),
+                        ),
+                      ),
+                    ),
+                    if (onDismissError != null)
+                      InkWell(
+                        onTap: onDismissError,
+                        child: const Padding(
+                          padding: EdgeInsets.all(2),
+                          child: Icon(Icons.close, size: 15, color: Color(0xFF991B1B)),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: <Widget>[
+                    if (onProxyFallbackImport != null)
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: isProxyBusy ? null : onProxyFallbackImport,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFFD97706),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: isProxyBusy
+                              ? const SizedBox(
+                                  width: 12,
+                                  height: 12,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Icon(Icons.cloud_download_outlined, size: 14),
+                          label: const Text(
+                            'استيراد بديل عبر الوسيط',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ),
+                    if (onProxyFallbackImport != null && onOpenRawInBrowser != null)
+                      const SizedBox(width: 6),
+                    if (onOpenRawInBrowser != null)
+                      OutlinedButton(
+                        onPressed: onOpenRawInBrowser,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF7C3AED),
+                          side: const BorderSide(color: Color(0xFF7C3AED)),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text(
+                          'فتح بالمتصفح',
+                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }
@@ -54,11 +168,13 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
     super.key,
     required this.onTransferAndExtract,
     required this.onOpenSaudiCart,
+    this.onProxyFallbackImport,
     this.isBusy = false,
   });
 
   final VoidCallback onTransferAndExtract;
   final VoidCallback onOpenSaudiCart;
+  final VoidCallback? onProxyFallbackImport;
   final bool isBusy;
 
   @override

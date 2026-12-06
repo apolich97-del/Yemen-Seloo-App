@@ -592,6 +592,52 @@
     return JSON.stringify(result);
   };
 
+  window.ysFetchSharedCartLanding = async function (groupId, shc) {
+    try {
+      var sp = new URLSearchParams(window.location.search || '');
+      var gid = String(groupId || sp.get('group_id') || sp.get('groupId') || '').replace(/\D/g, '');
+      var shcVal = String(shc || sp.get('shc') || '').trim();
+      if (!gid) return 'NO_GROUP_ID';
+      if (window.location.hostname.indexOf('ar.shein.com') === -1) return 'WRONG_HOST';
+
+      var apiUrl = '/bff-api/order/cart/share/landing?group_id=' +
+        encodeURIComponent(gid) +
+        (shcVal ? '&shc=' + encodeURIComponent(shcVal) : '') +
+        '&_ver=1.1.8&_lang=ar';
+      try {
+        var resp = await fetch(apiUrl, { credentials: 'include' });
+        var text = await resp.text();
+        storeApiEntry(apiUrl, text);
+        var parsed = null;
+        try { parsed = JSON.parse(text); } catch (_) {}
+        if (!parsed || String(parsed.code) !== '0') {
+          var postResp = await fetch('/bff-api/order/cart/share/landing?_ver=1.1.8&_lang=ar', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'AppCurrency': 'SAR',
+              'AppLanguage': 'ar'
+            },
+            body: JSON.stringify({ groupId: gid, shc: shcVal, localCountry: 'SA' })
+          });
+          var postText = await postResp.text();
+          storeApiEntry('/bff-api/order/cart/share/landing', postText);
+        }
+      } catch (_) {}
+
+      var res = buildLiveCartResult();
+      if (res.items && res.items.length > 0 && window.__ysAutoExtractedUrl !== window.location.href) {
+        window.__ysAutoExtractedUrl = window.location.href;
+        postBridge('LIVE_CART_EXTRACTED', res);
+        return 'FETCHED_AND_EXTRACTED:' + res.items.length;
+      }
+      return 'FETCHED:' + (res.items ? res.items.length : 0);
+    } catch (e) {
+      return 'ERR:' + String(e);
+    }
+  };
+
   window.ysTransferSharedCartAndExtract = function () {
     try {
       var href = String(window.location.href || '').toLowerCase();

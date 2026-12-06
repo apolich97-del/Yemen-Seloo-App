@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+
+import 'package:http/http.dart' as http;
 
 /// يحوّل أي صيغة مشاركة من شي إن إلى رابط سلة صالح على متجر السعودية (`ar.shein.com`).
 ///
@@ -12,12 +13,16 @@ import 'dart:io';
 class SheinLinkResolver {
   SheinLinkResolver._();
 
+  static final RegExp _strictGroupIdPattern = RegExp(
+    r'''group_id(?:=|%3D|:|["']?\s*:\s*["']?)(\d+)''',
+    caseSensitive: false,
+  );
   static final RegExp _groupIdPattern = RegExp(
     r'(?:group_?[Ii]d|share_?[Ii]d)(?:%[0-9A-Fa-f]{2}|[^0-9A-Za-z_]){0,16}(\d{6,})',
     caseSensitive: false,
   );
   static final RegExp _shcPattern = RegExp(
-    r'shc(?:%[0-9A-Fa-f]{2}|[^0-9A-Za-z_]){0,16}([0-9A-Za-z_]{4,})',
+    r'''shc["']?(?:=|%3D|:|\s*:\s*)["']?([0-9A-Za-z_]{3,})''',
     caseSensitive: false,
   );
   static final RegExp _httpPattern = RegExp(r'https?://[^\s<>"\)]+');
@@ -31,6 +36,15 @@ class SheinLinkResolver {
       'Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
+  static const Map<String, String> _saudiRequestHeaders = <String, String>{
+    'User-Agent': chromeAndroidUserAgent,
+    'Accept':
+        'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'ar-SA,ar;q=0.9,en-US;q=0.7',
+    'Cookie':
+        'site_uid=andsa; language=ar; currency=SAR; cookie_currency=SAR; country=SA; cookie_country=SA; countryId=187; LocalSite=ar',
+  };
+
   static String? groupIdIn(String text) {
     if (text.trim().isEmpty) return null;
     final List<String> candidates = <String>[text];
@@ -41,6 +55,10 @@ class SheinLinkResolver {
       candidates.add(Uri.decodeComponent(candidates.last));
     } catch (_) {}
     for (final String cand in candidates) {
+      final RegExpMatch? strict = _strictGroupIdPattern.firstMatch(cand);
+      if (strict != null && (strict.group(1)?.length ?? 0) >= 5) {
+        return strict.group(1);
+      }
       final RegExpMatch? m = _groupIdPattern.firstMatch(cand);
       if (m != null) return m.group(1);
       final RegExpMatch? sharePath = RegExp(
@@ -67,10 +85,11 @@ class SheinLinkResolver {
   static String landingUrl(String groupId, {String? shc}) {
     final String base =
         'https://ar.shein.com/cart/share/landing'
-        '?group_id=${Uri.encodeQueryComponent(groupId)}&currency=SAR&lang=ar&country=SA';
-    return (shc == null || shc.isEmpty)
+        '?group_id=${Uri.encodeQueryComponent(groupId)}';
+    final String withShc = (shc == null || shc.isEmpty)
         ? base
         : '$base&shc=${Uri.encodeQueryComponent(shc)}';
+    return '$withShc&currency=SAR&lang=ar&country=SA';
   }
 
   /// يطبع أي رابط شي إن نحو متجر السعودية (`https://ar.shein.com`) بالريال السعودي (`SAR`).
@@ -119,11 +138,7 @@ class SheinLinkResolver {
     final Map<String, String> qp = Map<String, String>.from(parsed.queryParameters);
     qp['currency'] = 'SAR';
     qp['lang'] = 'ar';
-    if (qp['country'] != null && qp['country']!.toUpperCase() != 'SA') {
-      qp['country'] = 'SA';
-    } else {
-      qp.putIfAbsent('country', () => 'SA');
-    }
+    qp['country'] = 'SA';
 
     return parsed
         .replace(
@@ -228,95 +243,210 @@ class SheinLinkResolver {
     return null;
   }
 
+  /// يحل رابط `onelink.shein.com` أو رابط السلة عبر `http.get` مع مهلة قصوى (12 ثانية)
+  /// ويعيد تفاصيل المعرّف والرابط النهائي أو رسالة الخطأ الحقيقية دون تعليق.
+  static Future<({String? resolvedUrl, String? groupId, String? shc, String? error})>
+      resolveWithDetails(
+    String input, {
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final String text = input.trim();
+    if (text.isEmpty) {
+      return (
+        resolvedUrl: null,
+        groupId: null,
+        shc: null,
+        error: 'الرابط فارغ',
+      );
+    }
+
+    final String? initialShc = shcIn(text);
+    final String? direct = _extractFromTarget(text);
+    if (direct != null) {
+      return (
+        resolvedUrl: direct,
+        groupId: groupIdIn(direct),
+        shc: shcIn(direct) ?? initialShc,
+        error: null,
+      );
+    }
+
+    final RegExpMatch? linkMatch = _httpPattern.firstMatch(text);
+    if (linkMatch == null) {
+      return (
+        resolvedUrl: null,
+        groupId: null,
+        shc: initialShc,
+        error: 'الرابط لا يحتوي على عنوان ويب صالح',
+      );
+    }
+
+    String currentUrl = linkMatch.group(0)!;
+    if (!currentUrl.toLowerCase().contains('shein')) {
+      return (
+        resolvedUrl: null,
+        groupId: null,
+        shc: initialShc,
+        error: 'الرابط ليس تابعاً لشي إن',
+      );
+    }
+
+    final http.Client client = http.Client();
+    final DateTime deadline = DateTime.now().add(timeout);
+    String? fallbackSaudiShareUrl;
+    String? lastError;
+
+    Duration remaining() {
+      final Duration left = deadline.difference(DateTime.now());
+      return left.isNegative ? Duration.zero : left;
+    }
+
+    try {
+      // 1) تتبع التحويلات يدوياً لتفادي فشل http.get عند التحويل إلى intent:// أو sheinlink://
+      for (int hop = 0; hop < 6; hop++) {
+        final Duration left = remaining();
+        if (left.inMilliseconds <= 100) {
+          lastError = 'انتهت مهلة قراءة رابط شي إن (${timeout.inSeconds} ثوانٍ)';
+          break;
+        }
+        final Uri? uri = Uri.tryParse(currentUrl);
+        if (uri == null) break;
+
+        final http.Request req = http.Request('GET', uri)
+          ..followRedirects = false
+          ..headers.addAll(_saudiRequestHeaders);
+
+        final http.StreamedResponse streamed =
+            await client.send(req).timeout(left);
+        final String? loc = streamed.headers['location'];
+
+        if (loc != null && loc.isNotEmpty) {
+          await streamed.stream.drain<void>().catchError((_) {});
+          final String? fromLoc = _extractFromTarget(loc, fallbackText: text);
+          if (fromLoc != null) {
+            return (
+              resolvedUrl: fromLoc,
+              groupId: groupIdIn(fromLoc),
+              shc: shcIn(fromLoc) ?? initialShc,
+              error: null,
+            );
+          }
+          try {
+            final Uri nextUri = uri.resolve(loc);
+            final String nextStr = nextUri.toString();
+            final String? fromResolved =
+                _extractFromTarget(nextStr, fallbackText: text);
+            if (fromResolved != null) {
+              return (
+                resolvedUrl: fromResolved,
+                groupId: groupIdIn(fromResolved),
+                shc: shcIn(fromResolved) ?? initialShc,
+                error: null,
+              );
+            }
+            final String nextHost = nextUri.host.toLowerCase();
+            if (nextHost.endsWith('shein.com') && !nextHost.contains('onelink')) {
+              final String cand = normalizeToSaudiUrl(nextStr);
+              if (cand.contains('/cart/share') || cand.contains('shc=')) {
+                fallbackSaudiShareUrl = cand;
+              }
+            }
+            currentUrl = nextStr;
+            continue;
+          } catch (_) {
+            break;
+          }
+        }
+
+        final http.Response res =
+            await http.Response.fromStream(streamed).timeout(remaining());
+        final String finalUrl = res.request?.url.toString() ?? currentUrl;
+        final String? fromUrl =
+            _extractFromTarget(finalUrl, fallbackText: text);
+        if (fromUrl != null) {
+          return (
+            resolvedUrl: fromUrl,
+            groupId: groupIdIn(fromUrl),
+            shc: shcIn(fromUrl) ?? initialShc,
+            error: null,
+          );
+        }
+
+        final String? fromBody =
+            _extractFromTarget(res.body, fallbackText: text);
+        if (fromBody != null) {
+          return (
+            resolvedUrl: fromBody,
+            groupId: groupIdIn(fromBody),
+            shc: shcIn(fromBody) ?? initialShc,
+            error: null,
+          );
+        }
+        break;
+      }
+
+      // 2) محاولة مباشرة عبر http.get بالرابط الأصلي لاستخراج group_id من الـ HTML أو الرابط النهائي
+      final Duration left2 = remaining();
+      if (left2.inMilliseconds > 300) {
+        final http.Response directRes = await client
+            .get(Uri.parse(linkMatch.group(0)!), headers: _saudiRequestHeaders)
+            .timeout(left2);
+        final String? fromDirectUrl = _extractFromTarget(
+          directRes.request?.url.toString() ?? '',
+          fallbackText: text,
+        );
+        if (fromDirectUrl != null) {
+          return (
+            resolvedUrl: fromDirectUrl,
+            groupId: groupIdIn(fromDirectUrl),
+            shc: shcIn(fromDirectUrl) ?? initialShc,
+            error: null,
+          );
+        }
+        final String? fromDirectBody = _extractFromTarget(
+          directRes.body,
+          fallbackText: text,
+        );
+        if (fromDirectBody != null) {
+          return (
+            resolvedUrl: fromDirectBody,
+            groupId: groupIdIn(fromDirectBody),
+            shc: shcIn(fromDirectBody) ?? initialShc,
+            error: null,
+          );
+        }
+      }
+    } on TimeoutException {
+      lastError = 'انتهت مهلة الاتصال برابط شي إن (${timeout.inSeconds} ثوانٍ)';
+    } catch (e) {
+      lastError = 'تعذر قراءة رابط شي إن ($e)';
+    } finally {
+      client.close();
+    }
+
+    if (fallbackSaudiShareUrl != null) {
+      return (
+        resolvedUrl: fallbackSaudiShareUrl,
+        groupId: groupIdIn(fallbackSaudiShareUrl),
+        shc: shcIn(fallbackSaudiShareUrl) ?? initialShc,
+        error: null,
+      );
+    }
+
+    return (
+      resolvedUrl: null,
+      groupId: null,
+      shc: initialShc,
+      error: lastError ?? 'لم يُعثر على معرّف السلة (group_id) داخل صفحة شي إن',
+    );
+  }
+
   /// يعيد رابط سلة صالحاً على متجر السعودية أو null إن تعذّر الحل.
   static Future<String?> resolve(
     String input, {
-    Duration timeout = const Duration(seconds: 20),
+    Duration timeout = const Duration(seconds: 12),
   }) async {
-    final String text = input.trim();
-    if (text.isEmpty) return null;
-
-    final String? direct = _extractFromTarget(text);
-    if (direct != null) return direct;
-
-    final RegExpMatch? linkMatch = _httpPattern.firstMatch(text);
-    if (linkMatch == null) return null;
-    String currentUrl = linkMatch.group(0)!;
-    if (!currentUrl.toLowerCase().contains('shein')) return null;
-
-    final HttpClient client = HttpClient()
-      ..connectionTimeout = timeout
-      ..userAgent = chromeAndroidUserAgent;
-
-    String? fallbackSaudiShareUrl;
-    try {
-      for (int hop = 0; hop < 6; hop++) {
-        final Uri? uri = Uri.tryParse(currentUrl);
-        if (uri == null) break;
-        final HttpClientRequest req = await client.getUrl(uri);
-        req.followRedirects = false;
-        req.headers.set(
-          HttpHeaders.acceptLanguageHeader,
-          'ar-SA,ar;q=0.9,en-US;q=0.7',
-        );
-        req.headers.set(
-          HttpHeaders.acceptHeader,
-          'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        );
-        req.headers.set(
-          HttpHeaders.cookieHeader,
-          'site_uid=andsa; language=ar; currency=SAR; cookie_currency=SAR; country=SA; cookie_country=SA; countryId=187; LocalSite=ar',
-        );
-        final HttpClientResponse res = await req.close().timeout(timeout);
-
-        final String? loc = res.headers.value(HttpHeaders.locationHeader);
-        if (loc != null && loc.isNotEmpty) {
-          final String? fromLoc = _extractFromTarget(loc, fallbackText: text);
-          if (fromLoc != null) return fromLoc;
-          final Uri nextUri = uri.resolve(loc);
-          final String? fromResolved =
-              _extractFromTarget(nextUri.toString(), fallbackText: text);
-          if (fromResolved != null) return fromResolved;
-          final String nextHost = nextUri.host.toLowerCase();
-          if (nextHost.endsWith('shein.com') && !nextHost.contains('onelink')) {
-            final String cand = normalizeToSaudiUrl(nextUri.toString());
-            if (cand.contains('/cart/share') || cand.contains('shc=')) {
-              fallbackSaudiShareUrl = cand;
-            }
-          }
-          await res.drain<void>().catchError((_) {});
-          currentUrl = nextUri.toString();
-          continue;
-        }
-
-        final String body =
-            await res.transform(utf8.decoder).join().timeout(timeout);
-        final String? fromBody = _extractFromTarget(body, fallbackText: text);
-        if (fromBody != null) return fromBody;
-        break;
-      }
-    } catch (_) {
-      try {
-        final HttpClientRequest req =
-            await client.getUrl(Uri.parse(linkMatch.group(0)!));
-        req.headers.set(
-          HttpHeaders.acceptLanguageHeader,
-          'ar-SA,ar;q=0.9,en-US;q=0.7',
-        );
-        req.headers.set(
-          HttpHeaders.cookieHeader,
-          'site_uid=andsa; language=ar; currency=SAR; cookie_currency=SAR; country=SA; cookie_country=SA; countryId=187; LocalSite=ar',
-        );
-        final HttpClientResponse res = await req.close().timeout(timeout);
-        final String body =
-            await res.transform(utf8.decoder).join().timeout(timeout);
-        final String? fromBody = _extractFromTarget(body, fallbackText: text);
-        if (fromBody != null) return fromBody;
-      } catch (_) {}
-    } finally {
-      client.close(force: true);
-    }
-
-    return fallbackSaudiShareUrl;
+    final res = await resolveWithDetails(input, timeout: timeout);
+    return res.resolvedUrl;
   }
 }
