@@ -1,11 +1,56 @@
 import 'package:flutter/material.dart';
-
 import '../../cart/domain/cart_item.dart';
 
-/// شريط مستقل في أعلى متصفح شي إن عند فتح رابط سلة مشتركة (`onelink.shein.com` / `shc=`)
-/// يوضح تفعيل متجر السعودية (`ar.shein.com · SAR`) ويوفر زراً مباشراً لنقل القطع واستيراد الأسعار الحية.
+/// شريط علوي فائق الاختصار بارتفاعه الطبيعي فقط (`MainAxisSize.min`)
+/// يؤكد تفعيل متجر السعودية (`ar.shein.com · SAR`) دون ضغط مساحة المتصفح.
 class SaudiSharedCartWebViewBanner extends StatelessWidget {
   const SaudiSharedCartWebViewBanner({
+    super.key,
+    this.isSaudiStore = true,
+  });
+
+  final bool isSaudiStore;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFECFDF5),
+        border: Border(
+          bottom: BorderSide(color: const Color(0xFF10B981).withOpacity(0.35)),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const Icon(Icons.verified_outlined, size: 15, color: Color(0xFF047857)),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              isSaudiStore
+                  ? 'متجر السعودية مُفعّل (ar.shein.com · SAR)'
+                  : 'جارٍ فرض متجر السعودية (SA · SAR)…',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: Color(0xFF065F46),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// شريط إجراءات سفلي مدمج يوضع في `Scaffold.bottomNavigationBar`
+/// حتى لا يغطي صفحة شي إن أو يضغط مساحة العرض.
+class SaudiSharedCartBottomBar extends StatelessWidget {
+  const SaudiSharedCartBottomBar({
     super.key,
     required this.onTransferAndExtract,
     required this.onOpenSaudiCart,
@@ -18,44 +63,27 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: const Color(0xFFECFDF5),
-        border: Border(
-          bottom: BorderSide(color: const Color(0xFF10B981).withOpacity(0.35)),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          const Row(
-            children: <Widget>[
-              Icon(Icons.verified_outlined, size: 16, color: Color(0xFF047857)),
-              SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  'متجر السعودية مُفعّل (ar.shein.com · SAR) — الأسعار من هنا هي الحية الفعلية',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF065F46),
-                  ),
-                ),
-              ),
-            ],
+    return Material(
+      elevation: 4,
+      color: const Color(0xFFECFDF5),
+      child: SafeArea(
+        top: false,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(color: const Color(0xFF10B981).withOpacity(0.35)),
+            ),
           ),
-          const SizedBox(height: 6),
-          Row(
+          child: Row(
+            mainAxisSize: MainAxisSize.max,
             children: <Widget>[
               Expanded(
                 child: FilledButton.icon(
                   onPressed: isBusy ? null : onTransferAndExtract,
                   style: FilledButton.styleFrom(
                     backgroundColor: const Color(0xFF059669),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                     visualDensity: VisualDensity.compact,
                   ),
                   icon: isBusy
@@ -66,7 +94,9 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
                         )
                       : const Icon(Icons.shopping_cart_checkout, size: 16),
                   label: const Text(
-                    'نقل للسلة السعودية وسحب الأسعار الحية',
+                    'استيراد الأسعار السعودية الحية (SAR)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900),
                   ),
                 ),
@@ -77,7 +107,7 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
                 style: OutlinedButton.styleFrom(
                   foregroundColor: const Color(0xFF047857),
                   side: const BorderSide(color: Color(0xFF10B981)),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                   visualDensity: VisualDensity.compact,
                 ),
                 child: const Text(
@@ -87,7 +117,7 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }

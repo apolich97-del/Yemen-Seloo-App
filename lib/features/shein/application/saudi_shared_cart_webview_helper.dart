@@ -57,70 +57,42 @@ class SaudiSharedCartWebViewHelper {
     return false;
   }
 
-  /// يفرض نطاق متجر السعودية `https://ar.shein.com` ومعاملات العملة السعودية واللغة العربية.
-  static String normalizeToSaudiStoreUrl(String rawUrl) {
-    final String trimmed = rawUrl.trim();
-    if (trimmed.isEmpty) return '$saudiOrigin/';
-    final String? gid = SheinLinkResolver.groupIdIn(trimmed);
-    final String? shc = SheinLinkResolver.shcIn(trimmed);
-    if (gid != null) {
-      return SheinLinkResolver.landingUrl(gid, shc: shc);
-    }
-    final Uri? parsed = Uri.tryParse(trimmed);
-    if (parsed == null || !parsed.hasScheme) return trimmed;
-    final String host = parsed.host.toLowerCase();
-    // نترك روابط onelink المختصرة تُحل أولاً ثم يُفرض ar.shein.com على وجهتها
-    if (host.contains('onelink.shein.com')) {
-      return trimmed;
-    }
-    if (!host.endsWith('shein.com')) return trimmed;
-
-    String cleanPath = parsed.path;
-    if (cleanPath == '/ar' || cleanPath == '/ar/') {
-      cleanPath = '/';
-    } else if (cleanPath.startsWith('/ar/')) {
-      cleanPath = cleanPath.substring(3);
-    }
-    if (cleanPath.isEmpty) cleanPath = '/';
-
-    final Map<String, String> qp = Map<String, String>.from(parsed.queryParameters);
-    qp.putIfAbsent('currency', () => 'SAR');
-    qp.putIfAbsent('lang', () => 'ar');
-
-    return parsed
-        .replace(
-          scheme: 'https',
-          host: 'ar.shein.com',
-          path: cleanPath,
-          queryParameters: qp,
-        )
-        .toString();
+  /// يفك روابط `intent://` (بما فيها `S.browser_fallback_url`) و `sheinlink://` ويحولها لمتجر السعودية.
+  static String? parseIntentOrSheinLink(String rawUrl) {
+    return SheinLinkResolver.parseIntentOrSheinLink(rawUrl);
   }
 
-  /// يضبط كوكيز متجر السعودية (SAR / ar / SA) داخل WebView قبل تحميل أي صفحة شي إن.
+  /// يفرض نطاق متجر السعودية `https://ar.shein.com` ومعاملات العملة السعودية واللغة العربية.
+  static String normalizeToSaudiStoreUrl(String rawUrl) {
+    return SheinLinkResolver.normalizeToSaudiUrl(rawUrl);
+  }
+
+  /// يضبط كوكيز متجر السعودية (`country=SA` / `currency=SAR` / `site_uid=andsa`) على `.shein.com` و `.ar.shein.com`
+  /// قبل تحميل أي صفحة شي إن لمنع التحويل إلى متجر البحرين أو دول أخرى.
   static Future<void> enforceSaudiSessionCookies() async {
     try {
       final CookieManager cm = CookieManager.instance();
       const Map<String, String> saudiCookies = <String, String>{
-        'site_uid': 'ar',
-        'language': 'ar',
-        'currency': 'SAR',
-        'cookie_currency': 'SAR',
         'country': 'SA',
         'cookie_country': 'SA',
-        'countryId': '187',
+        'currency': 'SAR',
+        'cookie_currency': 'SAR',
+        'site_uid': 'andsa',
+        'language': 'ar',
         'LocalSite': 'ar',
+        'countryId': '187',
       };
-      final List<WebUri> domains = <WebUri>[
-        WebUri('https://ar.shein.com'),
-        WebUri('https://m.shein.com'),
-        WebUri('https://www.shein.com'),
+      final List<({WebUri url, String domain})> targets = <({WebUri url, String domain})>[
+        (url: WebUri('https://ar.shein.com'), domain: '.ar.shein.com'),
+        (url: WebUri('https://ar.shein.com'), domain: '.shein.com'),
+        (url: WebUri('https://m.shein.com'), domain: '.shein.com'),
+        (url: WebUri('https://www.shein.com'), domain: '.shein.com'),
       ];
-      for (final WebUri origin in domains) {
+      for (final target in targets) {
         for (final MapEntry<String, String> entry in saudiCookies.entries) {
           await cm.setCookie(
-            url: origin,
-            domain: '.shein.com',
+            url: target.url,
+            domain: target.domain,
             path: '/',
             name: entry.key,
             value: entry.value,

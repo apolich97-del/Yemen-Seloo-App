@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yemen_seloo/features/cart/data/seloo_cart_link.dart';
 import 'package:yemen_seloo/features/cart/domain/cart_item.dart';
+import 'package:yemen_seloo/features/shein/data/shein_link_resolver.dart';
 
 CartItem item({
   String lineId = 'l1',
@@ -73,4 +74,42 @@ void main() {
       expect(SelooCartLink.draftsFromLink('https://example.com/none'), isEmpty);
     });
   });
+
+  group('SheinLinkResolver — متجر السعودية وتحويل intent/sheinlink', () {
+    test('يفك رابط intent:// ويستخرج fallback نحو ar.shein.com بالريال السعودي', () {
+      const String intentUrl =
+          'intent://applink/share_receiver#Intent;scheme=sheinlink;package=com.zzkko;'
+          'S.browser_fallback_url=https%3A%2F%2Fbh.shein.com%2Fbh%2Fcart%2Fshare%2Flanding'
+          '%3Fgroup_id%3D98765432%26shc%3D2_sa123%26currency%3DBHD;end';
+      final String? resolved = SheinLinkResolver.parseIntentOrSheinLink(intentUrl);
+      expect(resolved, isNotNull);
+      expect(resolved, startsWith('https://ar.shein.com/cart/share/landing'));
+      expect(resolved, contains('group_id=98765432'));
+      expect(resolved, contains('shc=2_sa123'));
+      expect(resolved, contains('currency=SAR'));
+      expect(resolved, contains('country=SA'));
+    });
+
+    test('يفك رابط sheinlink://applink/share_receiver?data= JSON', () {
+      const String deep =
+          'sheinlink://applink/share_receiver?data=%7B%22group_id%22%3A%2255667788%22%2C%22shc%22%3A%22sh99%22%7D';
+      final String? resolved = SheinLinkResolver.parseIntentOrSheinLink(deep);
+      expect(resolved, isNotNull);
+      expect(resolved, startsWith('https://ar.shein.com/cart/share/landing'));
+      expect(resolved, contains('group_id=55667788'));
+      expect(resolved, contains('shc=sh99'));
+      expect(resolved, contains('currency=SAR'));
+    });
+
+    test('يحول روابط bh.shein.com أو عملة غير سعودية إلى ar.shein.com / SAR', () {
+      final String normalized = SheinLinkResolver.normalizeToSaudiUrl(
+        'https://bh.shein.com/bh/cart?currency=BHD&country=BH&lang=en',
+      );
+      expect(normalized, startsWith('https://ar.shein.com/cart'));
+      expect(normalized, contains('currency=SAR'));
+      expect(normalized, contains('country=SA'));
+      expect(normalized, contains('lang=ar'));
+    });
+  });
+
 }

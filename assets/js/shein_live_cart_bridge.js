@@ -1,14 +1,69 @@
 /**
  * Yemen Seloo V3.1/V3.2 — SHEIN Live Cart Bridge
  * - Intercepts/hides native checkout buttons via injected <style> + MutationObserver
- * - Reads selectors from window.__YS_BRIDGE_CONFIG__ (synced max 1x/24h from app_config/shein_bridge)
+ * - Captures /bff-api/order/cart/share/landing and cart API payloads (fetch + XHR + window.__selooApiEntries)
+ * - Extracts live Saudi SAR prices from BOTH /cart DOM and /cart/share (/bff-api/order/cart/share/landing)
  * - Exposes window.ysExtractLiveCart() -> LIVE_CART_EXTRACTED via YemenSelooBridge
- * - Exposes window.ysTransferSharedCartAndExtract() -> moves shared cart items into Saudi cart & extracts live SAR prices
+ * - Exposes window.ysTransferSharedCartAndExtract() -> transfers shared cart or extracts live SAR prices
  * - Exposes window.ysInjectCouponCode(code) via native HTMLInputElement setter
  */
 (function () {
   if (window.__ysLiveBridgeLoaded) return;
   window.__ysLiveBridgeLoaded = true;
+
+  window.__ysApiEntries = window.__ysApiEntries || [];
+
+  function storeApiEntry(url, text) {
+    try {
+      if (!text || typeof text !== 'string' || text.length > 5000000) return;
+      var uu = String(url || '');
+      var isRelevant =
+        /cart\/share\/landing|order\/cart\/share|bff-api.*cart|cart.*info|cart.*list|goods|product/i.test(uu) ||
+        text.indexOf('goods_id') !== -1 ||
+        text.indexOf('goodsId') !== -1;
+      if (!isRelevant) return;
+      window.__ysApiEntries.push({ url: uu, text: text });
+      if (window.__ysApiEntries.length > 28) window.__ysApiEntries.shift();
+    } catch (_) {}
+  }
+
+  try {
+    if (!window.__ysBridgeNetHooked) {
+      window.__ysBridgeNetHooked = true;
+      var origFetch = window.fetch;
+      if (origFetch) {
+        window.fetch = function () {
+          var arg = arguments[0];
+          var reqUrl = (arg && arg.url) ? arg.url : String(arg || '');
+          return origFetch.apply(this, arguments).then(function (resp) {
+            try {
+              if (resp && resp.clone) {
+                resp.clone().text().then(function (t) {
+                  storeApiEntry(reqUrl, t);
+                }).catch(function () {});
+              }
+            } catch (_) {}
+            return resp;
+          });
+        };
+      }
+      var origOpen = XMLHttpRequest.prototype.open;
+      var origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function (method, url) {
+        this.__ysReqUrl = url;
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function () {
+        var xhr = this;
+        try {
+          xhr.addEventListener('load', function () {
+            storeApiEntry(xhr.__ysReqUrl || '', xhr.responseText);
+          });
+        } catch (_) {}
+        return origSend.apply(this, arguments);
+      };
+    }
+  } catch (_) {}
 
   var DEFAULT_CFG = {
     hideSelectors: [
@@ -22,9 +77,13 @@
       '[class*="cart-item"]',
       '[class*="goods-item"]',
       '[class*="share-cart"] [class*="item"]',
+      '[class*="share-cart"] [class*="goods"]',
+      '[class*="cart-share"] [class*="item"]',
       '[class*="cart-share"] [class*="goods"]',
+      '[class*="share-goods"]',
       '[class*="bag-item"]',
       '[data-testid*="cart-item"]',
+      '[data-goods-id]',
       '.bsc-cart-item'
     ],
     otherItemsKeywords: ['عناصر أخرى', 'other items', 'غير مؤهل', 'excluded'],
@@ -96,12 +155,23 @@
   }
 
   function parseSarPrice(rawText) {
-    if (!rawText) return 0;
+    if (rawText === null || rawText === undefined) return 0;
+    if (typeof rawText === 'number') {
+      return isFinite(rawText) && rawText > 0 && rawText < 50000 ? Math.round(rawText * 100) / 100 : 0;
+    }
+    if (typeof rawText === 'object') {
+      var nested = rawText.amount !== undefined ? rawText.amount
+        : (rawText.price !== undefined ? rawText.price
+        : (rawText.value !== undefined ? rawText.value
+        : (rawText.amountWithSymbol !== undefined ? rawText.amountWithSymbol : '')));
+      return parseSarPrice(nested);
+    }
     var cleaned = String(rawText)
       .replace(/[\u0660-\u0669]/g, function (d) { return String(d.charCodeAt(0) - 1632); })
       .replace(/,/g, '');
     var m = cleaned.match(/(\d+(?:\.\d{1,2})?)/);
-    return m ? parseFloat(m[1]) || 0 : 0;
+    var val = m ? parseFloat(m[1]) || 0 : 0;
+    return val > 0 && val < 50000 ? Math.round(val * 100) / 100 : 0;
   }
 
   function extractGoodsIdAndSku(el) {
@@ -219,6 +289,233 @@
     return false;
   }
 
+  function normalizeImgUrl(src) {
+    var s = String(src || '').trim();
+    if (!s) return '';
+    if (s.indexOf('//') === 0) return 'https:' + s;
+    return s;
+  }
+
+  function pickJsonLiveAndRetailPrice(obj) {
+    if (!obj || typeof obj !== 'object') return { priceSar: 0, retailPriceSar: 0 };
+    var liveKeys = [
+      'salePrice', 'sale_price', 'promotionPrice', 'promotion_price',
+      'specialPrice', 'special_price', 'discountPrice', 'discount_price',
+      'unitPrice', 'unit_price', 'actualPrice', 'actual_price',
+      'sku_sale_price', 'skuSalePrice', 'goods_price', 'goodsPrice',
+      'priceData', 'priceInfo', 'price'
+    ];
+    var retailKeys = [
+      'retailPrice', 'retail_price', 'originPrice', 'origin_price',
+      'marketPrice', 'market_price', 'originalPrice', 'original_price'
+    ];
+    var live = 0;
+    for (var i = 0; i < liveKeys.length; i++) {
+      var val = obj[liveKeys[i]];
+      if (!val) continue;
+      if (typeof val === 'object') {
+        var nestedLive = parseSarPrice(val.unitPrice || val.salePrice || val.promotionPrice || val.specialPrice || val.amount || val.price || val.amountWithSymbol);
+        if (nestedLive > 0) { live = nestedLive; break; }
+      } else {
+        var directLive = parseSarPrice(val);
+        if (directLive > 0) { live = directLive; break; }
+      }
+    }
+    var retail = 0;
+    for (var j = 0; j < retailKeys.length; j++) {
+      var rval = obj[retailKeys[j]];
+      if (!rval) continue;
+      var parsedRetail = parseSarPrice(rval);
+      if (parsedRetail > retail) retail = parsedRetail;
+    }
+    if (live <= 0 && retail > 0) live = retail;
+    return {
+      priceSar: live,
+      retailPriceSar: retail > live ? retail : 0
+    };
+  }
+
+  function extractAttrColorSize(obj) {
+    var color = String(obj.color || obj.colorName || '').trim();
+    var size = String(obj.size || obj.sizeName || '').trim();
+    var attrs = obj.sku_sale_attr || obj.saleAttr || obj.sale_attr || obj.attrList || obj.props;
+    if (Array.isArray(attrs)) {
+      for (var i = 0; i < attrs.length; i++) {
+        var a = attrs[i];
+        if (!a || typeof a !== 'object') continue;
+        var k = String(a.attr_name || a.attrName || a.name || '').toLowerCase();
+        var v = String(a.attr_value_name || a.attrValueName || a.value || a.attr_value || '').trim();
+        if (!v) continue;
+        if (!color && (/color|لون/.test(k) || i === 0)) color = v;
+        else if (!size && (/size|مقاس/.test(k) || i === 1)) size = v;
+      }
+    } else if (typeof attrs === 'string' && attrs.trim()) {
+      var parts = attrs.trim().split(/\s*[\/|،]\s*/).filter(Boolean);
+      if (!color && parts.length >= 2) color = parts[0];
+      if (!size) size = parts.length >= 2 ? parts[1] : parts[0];
+    }
+    return { color: color.slice(0, 40), size: size.slice(0, 40) };
+  }
+
+  function extractItemsFromApiPayloads() {
+    var rawSources = [];
+    function pushEntry(url, text) {
+      if (!text) return;
+      var score = /cart\/share\/landing|order\/cart\/share/i.test(String(url || '')) ? 3
+        : (/bff-api.*cart|cart\/info|cart\/list/i.test(String(url || '')) ? 2 : 1);
+      rawSources.push({ score: score, data: text });
+    }
+
+    var ysList = window.__ysApiEntries || [];
+    for (var i = 0; i < ysList.length; i++) pushEntry(ysList[i].url, ysList[i].text);
+    var selooEntries = window.__selooApiEntries || [];
+    for (var j = 0; j < selooEntries.length; j++) pushEntry(selooEntries[j].url, selooEntries[j].text);
+    var selooLegacy = window.__selooApi || [];
+    for (var k = 0; k < selooLegacy.length; k++) pushEntry('', selooLegacy[k]);
+
+    try {
+      if (window.__INITIAL_STATE__) rawSources.push({ score: 2, data: window.__INITIAL_STATE__ });
+      if (window.__NEXT_DATA__) rawSources.push({ score: 2, data: window.__NEXT_DATA__ });
+      var nextScript = document.getElementById('__NEXT_DATA__');
+      if (nextScript && nextScript.textContent) rawSources.push({ score: 2, data: nextScript.textContent });
+    } catch (_) {}
+
+    // Prioritize /bff-api/order/cart/share/landing responses first
+    rawSources.sort(function (a, b) { return b.score - a.score; });
+
+    var extracted = [];
+    var seenKeys = {};
+
+    function walk(node, depth) {
+      if (!node || typeof node !== 'object' || depth > 11 || extracted.length > 250) return;
+      if (Array.isArray(node)) {
+        for (var idx = 0; idx < node.length; idx++) walk(node[idx], depth + 1);
+        return;
+      }
+
+      var rawGid = node.goods_id || node.goodsId || node.goodsID;
+      var gid = rawGid ? String(rawGid).replace(/\D/g, '') : '';
+      var title = String(node.goods_name || node.goodsName || node.goodsTitle || node.goods_title || node.title || '').trim();
+      var priceInfo = pickJsonLiveAndRetailPrice(node);
+
+      if (gid.length >= 5 && title && priceInfo.priceSar > 0) {
+        var sku = String(node.sku_code || node.skuCode || node.goods_sn || node.goodsSn || node.sku || gid).trim();
+        var qtyRaw = parseInt(node.quantity || node.buyCount || node.goods_num || node.qty || node.count || 1, 10);
+        var qty = (!isNaN(qtyRaw) && qtyRaw > 0 && qtyRaw < 100) ? qtyRaw : 1;
+        var cs = extractAttrColorSize(node);
+        var dedupeKey = gid + '|' + sku + '|' + cs.size;
+        if (!seenKeys[dedupeKey]) {
+          seenKeys[dedupeKey] = true;
+          var img = normalizeImgUrl(node.goods_img || node.goodsImg || node.goodsThumb || node.goods_thumb || node.imageUrl || node.img || '');
+          var pUrl = String(node.goods_url || node.goodsUrl || node.productUrl || '').trim();
+          if (pUrl && pUrl.indexOf('/') === 0) pUrl = 'https://ar.shein.com' + pUrl;
+          if (!pUrl) pUrl = 'https://ar.shein.com/pdsearch/' + gid + '/';
+          var eligible = node.isCouponEligible !== false && node.canUseCoupon !== false && node.couponDisabled !== true;
+          extracted.push({
+            goodsId: gid,
+            sku: sku,
+            skuLast4: sku.length > 4 ? sku.slice(-4) : sku,
+            title: title.slice(0, 180),
+            imageUrl: img,
+            productUrl: pUrl,
+            color: cs.color,
+            size: cs.size,
+            qty: qty,
+            cartPriceSar: priceInfo.priceSar,
+            retailPriceSar: priceInfo.retailPriceSar,
+            isCouponEligible: eligible
+          });
+        }
+      }
+
+      var keys = Object.keys(node);
+      for (var m = 0; m < keys.length; m++) {
+        var val = node[keys[m]];
+        if (val && typeof val === 'object') walk(val, depth + 1);
+      }
+    }
+
+    for (var s = 0; s < rawSources.length; s++) {
+      try {
+        var raw = rawSources[s].data;
+        var parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        walk(parsed, 0);
+      } catch (_) {}
+    }
+
+    return extracted;
+  }
+
+  function extractFromDom(cfg) {
+    var seen = {};
+    var items = [];
+
+    function inspectNode(node) {
+      if (!node || node.nodeType !== 1) return;
+      var titleEl = node.querySelector('[class*="title"], [class*="name"], a[title]');
+      var qtyEl = node.querySelector('input[type="number"], [class*="qty-num"], [class*="quantity"], [class*="count"]');
+      var sizeEl = node.querySelector('[class*="size"], [class*="attr"], [class*="spec"], [class*="sku"]');
+      var title = ((titleEl && (titleEl.getAttribute('title') || titleEl.innerText)) || '').trim();
+      if (!title) {
+        var linkTextEl = node.querySelector('a[href*="-p-"], a[href*="pdsearch/"]');
+        if (linkTextEl) title = (linkTextEl.innerText || linkTextEl.getAttribute('title') || '').trim();
+      }
+      var priceInfo = pickLiveAndRetailPrice(node);
+      var priceSar = priceInfo.priceSar;
+      if (!title || priceSar <= 0) return;
+
+      var idInfo = extractGoodsIdAndSku(node);
+      var sku = idInfo.sku || ('YS-' + (items.length + 1));
+      var goodsId = idInfo.goodsId || '';
+      var dedupeKey = (goodsId || sku) + '|' + title;
+      if (seen[dedupeKey]) return;
+      seen[dedupeKey] = true;
+
+      var qty = 1;
+      if (qtyEl) {
+        var qv = parseInt(qtyEl.value || qtyEl.innerText || '1', 10);
+        if (!isNaN(qv) && qv > 0 && qv < 100) qty = qv;
+      }
+
+      var attrText = sizeEl ? (sizeEl.innerText || '').trim().slice(0, 60) : '';
+      var attrParts = attrText.split(/\s*[\/|،]\s*/).filter(Boolean);
+      var color = attrParts.length >= 2 ? attrParts[0] : '';
+      var size = attrParts.length >= 2 ? attrParts[1] : attrText;
+
+      var eligible = !isExcludedSection(node, cfg.otherItemsKeywords);
+      items.push({
+        goodsId: goodsId,
+        sku: sku,
+        skuLast4: sku.length > 4 ? sku.slice(-4) : sku,
+        title: title.slice(0, 180),
+        imageUrl: extractNodeImage(node),
+        productUrl: idInfo.productUrl || '',
+        color: color.slice(0, 40),
+        size: size.slice(0, 40),
+        qty: qty,
+        cartPriceSar: priceSar,
+        retailPriceSar: priceInfo.retailPriceSar || 0,
+        isCouponEligible: eligible
+      });
+    }
+
+    for (var s = 0; s < cfg.cartItemSelectors.length; s++) {
+      var nodes = document.querySelectorAll(cfg.cartItemSelectors[s]);
+      for (var i = 0; i < nodes.length; i++) inspectNode(nodes[i]);
+    }
+
+    // Fallback for /cart/share/landing obfuscated React CSS modules
+    if (items.length === 0) {
+      var productLinks = document.querySelectorAll('a[href*="-p-"], a[href*="pdsearch/"]');
+      for (var k = 0; k < productLinks.length; k++) {
+        var card = productLinks[k].closest('li, article, [role="listitem"], div[class]');
+        if (card) inspectNode(card);
+      }
+    }
+
+    return items;
+  }
+
   function postBridge(action, payload) {
     try {
       if (window.flutter_inappwebview && typeof window.flutter_inappwebview.callHandler === 'function') {
@@ -230,63 +527,49 @@
     } catch (_) {}
   }
 
-  window.ysExtractLiveCart = function () {
+  function buildLiveCartResult() {
     var cfg = getCfg();
-    var seen = {};
+    var domItems = extractFromDom(cfg);
+    var apiItems = extractItemsFromApiPayloads();
     var items = [];
+
+    if (domItems.length > 0 && apiItems.length > 0) {
+      var apiByGid = {};
+      var usedGids = {};
+      for (var a = 0; a < apiItems.length; a++) {
+        if (apiItems[a].goodsId) apiByGid[apiItems[a].goodsId] = apiItems[a];
+      }
+      for (var d = 0; d < domItems.length; d++) {
+        var di = domItems[d];
+        var match = di.goodsId ? apiByGid[di.goodsId] : null;
+        if (match) {
+          usedGids[match.goodsId] = true;
+          if (!di.imageUrl) di.imageUrl = match.imageUrl;
+          if (!di.productUrl) di.productUrl = match.productUrl;
+          if (!di.sku || di.sku.indexOf('YS-') === 0) di.sku = match.sku;
+          if (!di.color) di.color = match.color;
+          if (!di.size) di.size = match.size;
+        }
+        items.push(di);
+      }
+      // On virtualized shared-cart pages, include remaining items captured in /bff-api/order/cart/share/landing
+      for (var r = 0; r < apiItems.length; r++) {
+        if (!usedGids[apiItems[r].goodsId]) {
+          items.push(apiItems[r]);
+        }
+      }
+    } else if (domItems.length > 0) {
+      items = domItems;
+    } else {
+      items = apiItems;
+    }
+
     var totalEligibleSar = 0;
     var totalExcludedSar = 0;
-
-    for (var s = 0; s < cfg.cartItemSelectors.length; s++) {
-      var nodes = document.querySelectorAll(cfg.cartItemSelectors[s]);
-      for (var i = 0; i < nodes.length; i++) {
-        var node = nodes[i];
-        var titleEl = node.querySelector('[class*="title"], [class*="name"], a[title]');
-        var qtyEl = node.querySelector('input[type="number"], [class*="qty-num"], [class*="quantity"]');
-        var sizeEl = node.querySelector('[class*="size"], [class*="attr"], [class*="spec"]');
-        var title = ((titleEl && (titleEl.getAttribute('title') || titleEl.innerText)) || '').trim();
-        var priceInfo = pickLiveAndRetailPrice(node);
-        var priceSar = priceInfo.priceSar;
-        if (!title || priceSar <= 0) continue;
-
-        var idInfo = extractGoodsIdAndSku(node);
-        var sku = idInfo.sku || ('YS-' + (items.length + 1));
-        var goodsId = idInfo.goodsId || '';
-        var dedupeKey = (goodsId || sku) + '|' + title;
-        if (seen[dedupeKey]) continue;
-        seen[dedupeKey] = true;
-
-        var qty = 1;
-        if (qtyEl) {
-          var qv = parseInt(qtyEl.value || qtyEl.innerText || '1', 10);
-          if (!isNaN(qv) && qv > 0 && qv < 100) qty = qv;
-        }
-
-        var attrText = sizeEl ? (sizeEl.innerText || '').trim().slice(0, 60) : '';
-        var attrParts = attrText.split(/\s*[\/|،]\s*/).filter(Boolean);
-        var color = attrParts.length >= 2 ? attrParts[0] : '';
-        var size = attrParts.length >= 2 ? attrParts[1] : attrText;
-
-        var eligible = !isExcludedSection(node, cfg.otherItemsKeywords);
-        var lineTotal = Math.round(priceSar * qty * 100) / 100;
-        if (eligible) totalEligibleSar += lineTotal;
-        else totalExcludedSar += lineTotal;
-
-        items.push({
-          goodsId: goodsId,
-          sku: sku,
-          skuLast4: sku.length > 4 ? sku.slice(-4) : sku,
-          title: title.slice(0, 180),
-          imageUrl: extractNodeImage(node),
-          productUrl: idInfo.productUrl || '',
-          color: color.slice(0, 40),
-          size: size.slice(0, 40),
-          qty: qty,
-          cartPriceSar: priceSar,
-          retailPriceSar: priceInfo.retailPriceSar || 0,
-          isCouponEligible: eligible
-        });
-      }
+    for (var i = 0; i < items.length; i++) {
+      var lt = Math.round(items[i].cartPriceSar * (items[i].qty || 1) * 100) / 100;
+      if (items[i].isCouponEligible !== false) totalEligibleSar += lt;
+      else totalExcludedSar += lt;
     }
 
     var result = {
@@ -294,12 +577,17 @@
       saudiStore: window.location.hostname.indexOf('ar.shein.com') !== -1,
       extractedAt: new Date().toISOString(),
       items: items,
-      eligibleCount: items.filter(function (x) { return x.isCouponEligible; }).length,
-      excludedCount: items.filter(function (x) { return !x.isCouponEligible; }).length,
+      eligibleCount: items.filter(function (x) { return x.isCouponEligible !== false; }).length,
+      excludedCount: items.filter(function (x) { return x.isCouponEligible === false; }).length,
       totalEligibleSar: Math.round(totalEligibleSar * 100) / 100,
       totalExcludedSar: Math.round(totalExcludedSar * 100) / 100
     };
 
+    return result;
+  }
+
+  window.ysExtractLiveCart = function () {
+    var result = buildLiveCartResult();
     postBridge('LIVE_CART_EXTRACTED', result);
     return JSON.stringify(result);
   };
@@ -310,11 +598,18 @@
       var isSharedLanding = href.indexOf('/cart/share') !== -1 || href.indexOf('shc=') !== -1 || href.indexOf('group_id=') !== -1;
 
       if (isSharedLanding) {
-        // ضمان تحديد جميع القطع في صفحة السلة المشتركة إن وجد مربع تحديد الكل غير محدد
         var selectAll = document.querySelector('input[type="checkbox"][class*="all" i], [class*="select-all"] input[type="checkbox"]');
         if (selectAll && !selectAll.checked) {
           selectAll.click();
         }
+
+        // First check if live Saudi items are already available directly on /cart/share via DOM or /bff-api/order/cart/share/landing
+        var preResult = buildLiveCartResult();
+        if (preResult.items && preResult.items.length > 0) {
+          postBridge('LIVE_CART_EXTRACTED', preResult);
+          return 'EXTRACTED_SHARED_DIRECT';
+        }
+
         var btns = document.querySelectorAll('button, a[role="button"], div[role="button"]');
         var addAllBtn = null;
         for (var i = 0; i < btns.length; i++) {
@@ -340,7 +635,6 @@
           addAllBtn.click();
           postBridge('SHARED_CART_TRANSFER_TRIGGERED', { url: window.location.href });
           setTimeout(function () {
-            // بعد الإضافة للسلة السعودية، إن توفر رابط عرض الحقيبة ننتقل للسلة الحية وإلا نستخرج مباشرة
             var goCart = document.querySelector('a[href*="/cart"]:not([href*="/cart/share"])');
             if (goCart) {
               goCart.click();

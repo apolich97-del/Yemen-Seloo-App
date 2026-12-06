@@ -6,8 +6,9 @@ import 'dart:io';
 ///
 /// الصيغ المدعومة:
 /// 1) `sheinlink://applink/share_receiver?data={...}`  (زر المشاركة داخل التطبيق)
-/// 2) `https://onelink.shein.com/58/xxxx?shc=...`        (زر النسخ / Copy link)
-/// 3) رابط فيه `group_id` أو `groupId` أو `shareId` أو `share_id`.
+/// 2) `intent://...#Intent;...;S.browser_fallback_url=...;end` (تحويلات أندرويد)
+/// 3) `https://onelink.shein.com/58/xxxx?shc=...`        (زر النسخ / Copy link)
+/// 4) رابط فيه `group_id` أو `groupId` أو `shareId` أو `share_id`.
 class SheinLinkResolver {
   SheinLinkResolver._();
 
@@ -21,21 +22,25 @@ class SheinLinkResolver {
   );
   static final RegExp _httpPattern = RegExp(r'https?://[^\s<>"\)]+');
   static final RegExp _appLinkPattern = RegExp(r'''sheinlink://[^"'\s<]+''');
+  static final RegExp _fallbackUrlPattern = RegExp(
+    r'S\.browser_fallback_url=([^;\s#<>"]+)',
+    caseSensitive: false,
+  );
 
-  static const String _userAgent =
-      'Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 '
+  static const String chromeAndroidUserAgent =
+      'Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
   static String? groupIdIn(String text) {
     if (text.trim().isEmpty) return null;
-    final candidates = <String>[text];
+    final List<String> candidates = <String>[text];
     try {
       candidates.add(Uri.decodeFull(text));
     } catch (_) {}
     try {
       candidates.add(Uri.decodeComponent(candidates.last));
     } catch (_) {}
-    for (final cand in candidates) {
+    for (final String cand in candidates) {
       final RegExpMatch? m = _groupIdPattern.firstMatch(cand);
       if (m != null) return m.group(1);
       final RegExpMatch? sharePath = RegExp(
@@ -62,13 +67,141 @@ class SheinLinkResolver {
   static String landingUrl(String groupId, {String? shc}) {
     final String base =
         'https://ar.shein.com/cart/share/landing'
-        '?group_id=${Uri.encodeQueryComponent(groupId)}&currency=SAR&lang=ar';
+        '?group_id=${Uri.encodeQueryComponent(groupId)}&currency=SAR&lang=ar&country=SA';
     return (shc == null || shc.isEmpty)
         ? base
         : '$base&shc=${Uri.encodeQueryComponent(shc)}';
   }
 
+  /// يطبع أي رابط شي إن نحو متجر السعودية (`https://ar.shein.com`) بالريال السعودي (`SAR`).
+  static String normalizeToSaudiUrl(String rawUrl) {
+    final String trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return 'https://ar.shein.com/';
+
+    if (trimmed.toLowerCase().startsWith('intent://') ||
+        trimmed.toLowerCase().startsWith('sheinlink://')) {
+      final String? parsedDeep = parseIntentOrSheinLink(trimmed);
+      if (parsedDeep != null) return parsedDeep;
+    }
+
+    final String? gid = groupIdIn(trimmed);
+    final String? shc = shcIn(trimmed);
+    if (gid != null) {
+      return landingUrl(gid, shc: shc);
+    }
+
+    final Uri? parsed = Uri.tryParse(trimmed);
+    if (parsed == null || !parsed.hasScheme) return trimmed;
+    final String host = parsed.host.toLowerCase();
+
+    // نترك روابط onelink المختصرة تُحل أولاً ثم يُفرض ar.shein.com على وجهتها
+    if (host.contains('onelink.shein.com')) {
+      return trimmed;
+    }
+    if (!host.endsWith('shein.com')) return trimmed;
+    if (host.startsWith('img.') ||
+        host.contains('ltwebstatic') ||
+        host.startsWith('passport.') ||
+        host.startsWith('login.') ||
+        host.startsWith('sso.')) {
+      return trimmed;
+    }
+
+    String cleanPath = parsed.path;
+    final RegExp countryPrefix = RegExp(
+      r'^/(?:ar|en|bh|ae|kw|om|qa|us|uk|fr|de)(?=/|$)',
+      caseSensitive: false,
+    );
+    cleanPath = cleanPath.replaceFirst(countryPrefix, '');
+    if (cleanPath.isEmpty) cleanPath = '/';
+    if (!cleanPath.startsWith('/')) cleanPath = '/$cleanPath';
+
+    final Map<String, String> qp = Map<String, String>.from(parsed.queryParameters);
+    qp['currency'] = 'SAR';
+    qp['lang'] = 'ar';
+    if (qp['country'] != null && qp['country']!.toUpperCase() != 'SA') {
+      qp['country'] = 'SA';
+    } else {
+      qp.putIfAbsent('country', () => 'SA');
+    }
+
+    return parsed
+        .replace(
+          scheme: 'https',
+          host: 'ar.shein.com',
+          path: cleanPath,
+          queryParameters: qp,
+        )
+        .toString();
+  }
+
+  /// يفك روابط Android `intent://` (بما فيها `S.browser_fallback_url`) وروابط `sheinlink://`
+  /// ويعيد رابط ويب صالحاً على متجر السعودية أو null.
+  static String? parseIntentOrSheinLink(String raw) {
+    final String s = raw.trim();
+    if (s.isEmpty) return null;
+
+    // 1) استخراج S.browser_fallback_url من روابط intent://
+    final RegExpMatch? fbMatch = _fallbackUrlPattern.firstMatch(s);
+    if (fbMatch != null) {
+      String fb = fbMatch.group(1)!.trim();
+      for (int i = 0; i < 2; i++) {
+        try {
+          final String dec = Uri.decodeComponent(fb);
+          if (dec == fb) break;
+          fb = dec;
+        } catch (_) {
+          break;
+        }
+      }
+      if (fb.startsWith('http://') || fb.startsWith('https://')) {
+        return normalizeToSaudiUrl(fb);
+      }
+      if (fb.toLowerCase().startsWith('sheinlink://')) {
+        final String? nested = parseIntentOrSheinLink(fb);
+        if (nested != null) return nested;
+      }
+    }
+
+    // 2) تحليل data={...} في sheinlink:// أو intent://
+    final RegExpMatch? dataMatch = RegExp(r'data=([^&\s#;]+)').firstMatch(s);
+    if (dataMatch != null) {
+      try {
+        final String decoded = Uri.decodeComponent(dataMatch.group(1)!);
+        final Object? obj = jsonDecode(decoded);
+        if (obj is Map && (obj['group_id'] != null || obj['groupId'] != null)) {
+          final String gid = '${obj['group_id'] ?? obj['groupId']}'.trim();
+          final Object? shc = obj['shc'];
+          if (gid.isNotEmpty) {
+            return landingUrl(gid, shc: shc?.toString());
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 3) استخراج group_id / shc مباشرة
+    final String? gid = groupIdIn(s);
+    if (gid != null) {
+      return landingUrl(gid, shc: shcIn(s));
+    }
+
+    // 4) أي رابط https مضمّن داخل intent://
+    final RegExpMatch? httpEmbedded = _httpPattern.firstMatch(s);
+    if (httpEmbedded != null) {
+      final String candidate = httpEmbedded.group(0)!;
+      if (candidate.toLowerCase().contains('shein.com')) {
+        return normalizeToSaudiUrl(candidate);
+      }
+    }
+
+    return null;
+  }
+
   static String? _extractFromTarget(String raw, {String? fallbackText}) {
+    if (raw.toLowerCase().startsWith('intent://')) {
+      final String? fromIntent = parseIntentOrSheinLink(raw);
+      if (fromIntent != null) return fromIntent;
+    }
     final String? gid = groupIdIn(raw);
     if (gid != null) {
       return landingUrl(
@@ -86,6 +219,11 @@ class SheinLinkResolver {
           shc: shcIn(dl) ?? (fallbackText != null ? shcIn(fallbackText) : null),
         );
       }
+    }
+    final RegExpMatch? fbMatch = _fallbackUrlPattern.firstMatch(raw);
+    if (fbMatch != null) {
+      final String? fromFb = parseIntentOrSheinLink(fbMatch.group(0)!);
+      if (fromFb != null) return fromFb;
     }
     return null;
   }
@@ -108,8 +246,9 @@ class SheinLinkResolver {
 
     final HttpClient client = HttpClient()
       ..connectionTimeout = timeout
-      ..userAgent = _userAgent;
+      ..userAgent = chromeAndroidUserAgent;
 
+    String? fallbackSaudiShareUrl;
     try {
       for (int hop = 0; hop < 6; hop++) {
         final Uri? uri = Uri.tryParse(currentUrl);
@@ -126,7 +265,7 @@ class SheinLinkResolver {
         );
         req.headers.set(
           HttpHeaders.cookieHeader,
-          'site_uid=ar; language=ar; currency=SAR; cookie_currency=SAR; country=SA; countryId=187',
+          'site_uid=andsa; language=ar; currency=SAR; cookie_currency=SAR; country=SA; cookie_country=SA; countryId=187; LocalSite=ar',
         );
         final HttpClientResponse res = await req.close().timeout(timeout);
 
@@ -138,6 +277,13 @@ class SheinLinkResolver {
           final String? fromResolved =
               _extractFromTarget(nextUri.toString(), fallbackText: text);
           if (fromResolved != null) return fromResolved;
+          final String nextHost = nextUri.host.toLowerCase();
+          if (nextHost.endsWith('shein.com') && !nextHost.contains('onelink')) {
+            final String cand = normalizeToSaudiUrl(nextUri.toString());
+            if (cand.contains('/cart/share') || cand.contains('shc=')) {
+              fallbackSaudiShareUrl = cand;
+            }
+          }
           await res.drain<void>().catchError((_) {});
           currentUrl = nextUri.toString();
           continue;
@@ -157,6 +303,10 @@ class SheinLinkResolver {
           HttpHeaders.acceptLanguageHeader,
           'ar-SA,ar;q=0.9,en-US;q=0.7',
         );
+        req.headers.set(
+          HttpHeaders.cookieHeader,
+          'site_uid=andsa; language=ar; currency=SAR; cookie_currency=SAR; country=SA; cookie_country=SA; countryId=187; LocalSite=ar',
+        );
         final HttpClientResponse res = await req.close().timeout(timeout);
         final String body =
             await res.transform(utf8.decoder).join().timeout(timeout);
@@ -167,6 +317,6 @@ class SheinLinkResolver {
       client.close(force: true);
     }
 
-    return null;
+    return fallbackSaudiShareUrl;
   }
 }
