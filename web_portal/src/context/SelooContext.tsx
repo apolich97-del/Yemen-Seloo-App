@@ -1685,8 +1685,9 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const isCartLikeUrl =
         trimmed.includes('d=') ||
         trimmed.includes('cart=') ||
+        /[?&#]shc=/i.test(trimmed) ||
         /^z[A-Za-z0-9\-_]{10,}$/.test(trimmed) ||
-        /tinyurl\.com|is\.gd|bit\.ly|t\.co|rb\.gy|surl\.li|onelink\.me|shein\.top|shein\.co/i.test(
+        /tinyurl\.com|is\.gd|bit\.ly|t\.co|rb\.gy|surl\.li|onelink\.me|onelink\.shein\.com|shein\.top|shein\.co/i.test(
           trimmed,
         ) ||
         (/shein\.com/i.test(trimmed) && /cart|share|bag|wishlist|collection/i.test(trimmed));
@@ -1961,6 +1962,12 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             title: nextTitle,
             imageUrl: nextImg,
             variantPrices: nextVariantPrices,
+            priceSource:
+              item.priceSource === 'app_live'
+                ? ('app_live' as const)
+                : liveProd
+                ? ('web_estimated' as const)
+                : item.priceSource,
             lastSyncedAt: now,
           };
         }),

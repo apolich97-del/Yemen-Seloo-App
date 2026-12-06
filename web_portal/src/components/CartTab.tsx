@@ -38,6 +38,10 @@ import {
 import type { AppCurrency, CartItem, CatalogProduct } from '../types/seloo';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { BrandHeader } from './BrandHeader';
+import {
+  CartItemPriceSourcePill,
+  CartPriceComparisonSummary,
+} from './CartPriceSourceBadge';
 
 const DEFAULT_COLORS = ['أسود', 'أبيض', 'بيج', 'أزرق', 'وردي', 'بني'];
 const DEFAULT_SIZES = ['S', 'M', 'L', 'XL', 'قياس موحّد'];
@@ -541,6 +545,11 @@ export const CartTab: React.FC = () => {
           </button>
         </div>
       )}
+
+      <CartPriceComparisonSummary
+        items={selectedItems.length > 0 ? selectedItems : cartItems}
+        lastSyncDiff={lastSyncDiff}
+      />
 
       {hasNonRefundable && (
         <div className="flex items-start gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/35 dark:text-amber-200">
@@ -1365,6 +1374,8 @@ const CartLineCard: React.FC<{
               </span>
             )}
           </div>
+
+          <CartItemPriceSourcePill item={item} />
 
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
             <div>

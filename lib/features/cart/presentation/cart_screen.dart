@@ -10,7 +10,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/config/seloo_config.dart';
 import '../../../core/services/connectivity_service.dart';
+import '../../shein/application/saudi_shared_cart_webview_helper.dart';
 import '../../shein/application/shein_cart_importer.dart';
+import '../../shein/presentation/saudi_shared_cart_banner.dart';
 import '../../shein/domain/shein_draft.dart';
 import '../../shein/data/shein_image_resolver.dart';
 import '../../shein/data/shein_share_api.dart';
@@ -344,10 +346,15 @@ class _CartScreenState extends State<CartScreen> {
     super.initState();
     _cart.onItemAdded();
     _cart.refreshQuote();
-    // تحديث صامت لأسعار شي إن عند فتح السلة لتفادي فروق الخصم
+    // لا نستبدل الأسعار الحية المؤكدة أو روابط onelink/shc بتقديرات الـ API
     final String link =
         (GetStorage().read<String>('seloo_last_share_url') ?? '').trim();
-    if (link.isNotEmpty) {
+    final bool hasLiveAppPrices = _cart.items.any(
+      (CartItem e) => e.options['_priceSource'] == 'app_live',
+    );
+    if (link.isNotEmpty &&
+        !hasLiveAppPrices &&
+        !SaudiSharedCartWebViewHelper.isSheinSharedCartLink(link)) {
       Future<void>.delayed(
         const Duration(seconds: 2),
         () => _refreshPrices(silent: true),
@@ -459,6 +466,15 @@ class _CartScreenState extends State<CartScreen> {
         (GetStorage().read<String>('seloo_last_share_url') ?? '').trim();
     if (link.isEmpty) {
       _snack('استورد رابط سلة شي إن أولاً لتحديث الأسعار');
+      return;
+    }
+    if (SaudiSharedCartWebViewHelper.isSheinSharedCartLink(link)) {
+      if (silent) return;
+      await Get.toNamed('/shein', arguments: <String, dynamic>{
+        'shareCartUrl': link,
+        'autoSaudiLiveCart': true,
+      });
+      await _cart.onItemAdded();
       return;
     }
     setState(() => _importing = true);
@@ -1950,6 +1966,7 @@ class _CartLineTile extends StatelessWidget {
                         height: 1.4,
                       ),
                     ),
+                    CartPriceSourceChip(item: item),
                     if (item.isNonRefundable)
                       Padding(
                         padding: const EdgeInsets.only(top: 5),

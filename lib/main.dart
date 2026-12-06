@@ -29,6 +29,8 @@ import 'features/cart/presentation/cart_screen.dart';
 import 'features/checkout/presentation/checkout_screen.dart';
 import 'features/home/presentation/main_shell.dart';
 import 'features/home/presentation/main_tab_controller.dart'; // ⭐ المسار الصحيح
+import 'features/shein/application/saudi_shared_cart_webview_helper.dart';
+import 'features/shein/data/shein_link_resolver.dart';
 import 'features/shein/presentation/shein_web_screen.dart';
 
 Future<void> main() async {
@@ -118,9 +120,7 @@ String _extractSheinUrl(String text) {
         final Object? gid = parsed['group_id'] ?? parsed['groupId'];
         final Object? shc = parsed['shc'];
         if (gid != null) {
-          final String base =
-              'https://m.shein.com/ar/cart/share/landing?group_id=$gid';
-          return shc != null ? '$base&shc=$shc' : base;
+          return SheinLinkResolver.landingUrl('$gid', shc: shc?.toString());
         }
       }
     } catch (e) {
@@ -131,7 +131,7 @@ String _extractSheinUrl(String text) {
   final RegExpMatch? gidMatch =
       RegExp(r'group_?id[^0-9]{0,3}(\d{5,})', caseSensitive: false).firstMatch(text);
   if (gidMatch != null) {
-    return 'https://m.shein.com/ar/cart/share/landing?group_id=${gidMatch.group(1)}';
+    return SheinLinkResolver.landingUrl(gidMatch.group(1)!);
   }
 
   return '';

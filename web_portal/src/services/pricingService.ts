@@ -37,6 +37,7 @@ export interface ShareableCartSourceItem {
   sourceUrl?: string;
   productUrl?: string;
   imageUrl?: string;
+  priceSource?: 'app_live' | 'web_estimated';
 }
 
 interface CompactCartShareItem {
@@ -95,7 +96,7 @@ export function buildFullCartShareUrl(items: ShareableCartSourceItem[]): string 
     const title = rawTitle.length > 88 ? `${rawTitle.slice(0, 86)}..` : rawTitle;
     const price = Number(item.sourcePrice ?? item.unitPriceSar ?? 0);
     const qty = Math.max(1, Number(item.quantity ?? item.qty ?? 1));
-    return [
+    const tuple: Array<string | number> = [
       goodsId,
       title,
       cleanImageForCartLink(item.imageUrl),
@@ -104,6 +105,9 @@ export function buildFullCartShareUrl(items: ShareableCartSourceItem[]): string 
       String(item.size || '').trim(),
       qty,
     ];
+    if (item.priceSource === 'app_live') tuple.push('l');
+    else if (item.priceSource === 'web_estimated') tuple.push('e');
+    return tuple;
   });
 
   try {
@@ -163,6 +167,7 @@ export function parseFullCartShareUrl(rawUrlOrToken: string): CartItem[] | null 
           let color = '';
           let size = '';
           let qty = 1;
+          let priceSource: 'app_live' | 'web_estimated' | undefined;
           if (Array.isArray(raw) && raw.length >= 7) {
             goodsId = String(raw[0] ?? '').trim();
             title = String(raw[1] ?? '').trim();
@@ -171,6 +176,9 @@ export function parseFullCartShareUrl(rawUrlOrToken: string): CartItem[] | null 
             color = String(raw[4] ?? '').trim();
             size = String(raw[5] ?? '').trim();
             qty = Math.max(1, Math.min(99, Number(raw[6] ?? 1) || 1));
+            const srcFlag = String(raw[7] ?? '').trim();
+            if (srcFlag === 'l') priceSource = 'app_live';
+            else if (srcFlag === 'e') priceSource = 'web_estimated';
           } else if (raw && typeof raw === 'object') {
             const obj = raw as Record<string, unknown>;
             goodsId = String(obj.i ?? obj.g ?? '').trim();
@@ -187,7 +195,7 @@ export function parseFullCartShareUrl(rawUrlOrToken: string): CartItem[] | null 
             goodsId,
             title,
             imageUrl,
-            sourceUrl: `https://m.shein.com/ar/pdsearch/${goodsId}/`,
+            sourceUrl: `https://ar.shein.com/pdsearch/${goodsId}/`,
             sourcePrice: Number.isFinite(price) && price > 0 ? price : 0,
             sourceCurrency: 'SAR',
             quantity: qty,
@@ -197,6 +205,7 @@ export function parseFullCartShareUrl(rawUrlOrToken: string): CartItem[] | null 
             sourceStore: 'SHEIN',
             sku: `SH-${goodsId}${size ? `-${size}` : ''}`,
             variantId: '',
+            priceSource,
           });
         });
         if (items.length > 0) return items;
@@ -305,6 +314,7 @@ export async function resolveSharedCartFromAnyUrl(rawInput: string): Promise<Car
         color?: string;
         size?: string;
         productUrl?: string;
+        priceSource?: 'app_live' | 'web_estimated';
       }>;
     };
     if (cartResp.ok && cartData.ok) {
@@ -323,7 +333,7 @@ export async function resolveSharedCartFromAnyUrl(rawInput: string): Promise<Car
           imageUrl: sanitizeImageUrl(it.imageUrl || ''),
           sourceUrl:
             sanitizeExternalUrl(it.productUrl || '') ||
-            `https://m.shein.com/ar/pdsearch/${it.goodsId}/`,
+            `https://ar.shein.com/pdsearch/${it.goodsId}/`,
           sourcePrice: it.priceSar && it.priceSar > 0 ? it.priceSar : 0,
           originalPriceSar:
             it.retailPriceSar && it.retailPriceSar > (it.priceSar || 0)
@@ -337,6 +347,7 @@ export async function resolveSharedCartFromAnyUrl(rawInput: string): Promise<Car
           sourceStore: 'SHEIN',
           sku: `SH-${it.goodsId}${it.size ? `-${it.size}` : ''}`,
           variantId: '',
+          priceSource: it.priceSource === 'app_live' ? 'app_live' : 'web_estimated',
         }));
       }
     }

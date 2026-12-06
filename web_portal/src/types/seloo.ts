@@ -39,6 +39,8 @@ export interface CartItem {
   nonRefundable?: boolean;
   variantPrices?: Record<string, number>;
   originalPriceSar?: number;
+  priceSource?: 'app_live' | 'web_estimated';
+  isCouponEligible?: boolean;
   lastSyncedAt?: string;
   addedAt?: string;
 }

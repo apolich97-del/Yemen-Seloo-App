@@ -5,6 +5,13 @@ import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  buildSaudiSheinHeaders,
+  extractGroupIdAndShc,
+  fetchSaudiSharedCartViaBff,
+  forceSaudiArSheinDomain,
+  isSheinSharedCartInput,
+} from './server/sheinSaudiCartFetcher.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -610,8 +617,7 @@ async function startServer() {
             redirect: 'manual',
             signal: AbortSignal.timeout(5500),
             headers: {
-              'User-Agent': ua,
-              'Accept-Language': 'ar-SA,ar;q=0.9,en;q=0.8',
+              ...buildSaudiSheinHeaders(),
               Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             },
           });
@@ -654,9 +660,9 @@ async function startServer() {
     const tryUrls = Array.from(
       new Set(
         [
+          goodsId ? `https://ar.shein.com/-p-${goodsId}.html?currency=SAR&lang=ar` : '',
           goodsId ? `https://m.shein.com/ar/product-itemv2-${goodsId}.html` : '',
-          goodsId ? `https://ar.shein.com/-p-${goodsId}.html` : '',
-          /^https?:\/\//i.test(targetUrl) ? targetUrl : '',
+          /^https?:\/\//i.test(targetUrl) ? forceSaudiArSheinDomain(targetUrl) : '',
         ].filter(Boolean),
       ),
     );
@@ -671,8 +677,7 @@ async function startServer() {
           redirect: 'manual',
           signal: AbortSignal.timeout(5500),
           headers: {
-            'User-Agent': ua,
-            'Accept-Language': 'ar-SA,ar;q=0.9,en-US;q=0.8',
+            ...buildSaudiSheinHeaders(),
             Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           },
         });
@@ -851,8 +856,8 @@ async function startServer() {
       const variantPrices: Record<string, number> = {};
 
       const candidateUrls = [
+        `https://ar.shein.com/-p-${gid}.html?currency=SAR&lang=ar`,
         `https://m.shein.com/ar/product-itemv2-${gid}.html`,
-        `https://ar.shein.com/-p-${gid}.html`,
       ];
 
       for (const cand of candidateUrls) {
@@ -865,8 +870,7 @@ async function startServer() {
             redirect: 'manual',
             signal: AbortSignal.timeout(4800),
             headers: {
-              'User-Agent': ua,
-              'Accept-Language': 'ar-SA,ar;q=0.9,en-US;q=0.8',
+              ...buildSaudiSheinHeaders(),
               Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
             },
           });
@@ -1161,13 +1165,20 @@ async function startServer() {
     }
 
     const ua =
-      'Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+      'Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+    const isShcOrShared = isSheinSharedCartInput(rawInput);
     let currentUrl = '';
     let collectedHtml = '';
     let lastStatus = 200;
+    let detectedGroupId = extractGroupIdAndShc(rawInput).groupId;
+    let detectedShc = extractGroupIdAndShc(rawInput).shc;
+    const sessionCookiePairs: string[] = [];
 
     try {
-      currentUrl = await assertSafePublicUrl(urlMatch[0], {
+      const initialTarget = isShcOrShared
+        ? forceSaudiArSheinDomain(urlMatch[0], rawInput)
+        : urlMatch[0];
+      currentUrl = await assertSafePublicUrl(initialTarget, {
         allowedHosts: SHEIN_AND_SHORTENER_HOSTS,
       });
 
@@ -1184,24 +1195,43 @@ async function startServer() {
             source: 'seloo_share',
           });
         }
+        const hopMeta = extractGroupIdAndShc(currentUrl);
+        if (hopMeta.groupId) detectedGroupId = hopMeta.groupId;
+        if (hopMeta.shc) detectedShc = hopMeta.shc;
+
         const resp = await fetch(currentUrl, {
           method: 'GET',
           redirect: 'manual',
-          signal: AbortSignal.timeout(5500),
+          signal: AbortSignal.timeout(6000),
           headers: {
+            ...buildSaudiSheinHeaders(sessionCookiePairs.join('; ')),
             'User-Agent': ua,
-            'Accept-Language': 'ar-SA,ar;q=0.9,en-US;q=0.8',
             Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
           },
         });
         lastStatus = resp.status;
+        const setCookieHeader = resp.headers.get('set-cookie');
+        if (setCookieHeader) {
+          for (const rawPair of setCookieHeader.split(/,(?=\s*[A-Za-z0-9_.-]+=)/)) {
+            const pair = rawPair.split(';')[0]?.trim();
+            if (pair && pair.includes('=')) sessionCookiePairs.push(pair);
+          }
+        }
         const loc = resp.headers.get('location');
         if (loc && resp.status >= 300 && resp.status < 400) {
           await resp.body?.cancel().catch(() => undefined);
-          currentUrl = new URL(loc, currentUrl).toString();
+          const nextRaw = new URL(loc, currentUrl).toString();
+          const locMeta = extractGroupIdAndShc(nextRaw);
+          if (locMeta.groupId) detectedGroupId = locMeta.groupId;
+          if (locMeta.shc) detectedShc = locMeta.shc;
+          currentUrl = isShcOrShared ? forceSaudiArSheinDomain(nextRaw, rawInput) : nextRaw;
           continue;
         }
         collectedHtml = await readBoundedText(resp, 3_500_000).catch(() => '');
+        const htmlMeta = extractGroupIdAndShc(collectedHtml);
+        if (htmlMeta.groupId && !detectedGroupId) detectedGroupId = htmlMeta.groupId;
+        if (htmlMeta.shc && !detectedShc) detectedShc = htmlMeta.shc;
+
         const selooTokenEarly = collectedHtml.match(/https?:\/\/seloo-cart\.vercel\.app\/[^\s"'<>]+/i)?.[0];
         if (selooTokenEarly) {
           return res.json({
@@ -1219,7 +1249,8 @@ async function startServer() {
           '';
         if (metaJump) {
           const nextU = new URL(decodeHtml(metaJump), currentUrl).toString();
-          const safeNext = await assertSafePublicUrl(nextU, {
+          const coerced = isShcOrShared ? forceSaudiArSheinDomain(nextU, rawInput) : nextU;
+          const safeNext = await assertSafePublicUrl(coerced, {
             allowedHosts: SHEIN_AND_SHORTENER_HOSTS,
           }).catch(() => '');
           if (safeNext && safeNext !== currentUrl) {
@@ -1245,24 +1276,53 @@ async function startServer() {
       });
     }
 
-    const items = parseJsonCartItems(collectedHtml || rawInput);
-    if (items.length === 0) {
-      return res.status(lastStatus === 404 ? 404 : 422).json({
-        ok: false,
-        finalUrl: currentUrl,
-        status: lastStatus,
-        error:
-          'لم تُعثر عناصر مقروءة مباشرة في صفحة السلة (قد يتطلب رابط المشاركة جلسة تطبيق SHEIN أو أن الروابط محمية). جرّب لصق رابط مشاركة السلة الكامل أو روابط القطع.',
+    // عند توفر group_id (أو رابط shc=)، نستدعي واجهة سلة السعودية الرسمية على ar.shein.com بعملة SAR مباشرة
+    const saudiLandingUrl = detectedGroupId
+      ? `https://ar.shein.com/cart/share/landing?group_id=${encodeURIComponent(detectedGroupId)}&currency=SAR&lang=ar${
+          detectedShc ? `&shc=${encodeURIComponent(detectedShc)}` : ''
+        }`
+      : forceSaudiArSheinDomain(currentUrl, rawInput);
+
+    let bffItems: Array<ExtractedCartRow & { priceSource?: 'web_estimated' }> = [];
+    if (detectedGroupId) {
+      bffItems = await fetchSaudiSharedCartViaBff({
+        groupId: detectedGroupId,
+        landingUrl: saudiLandingUrl,
+        sessionCookies: sessionCookiePairs.join('; '),
       });
     }
 
+    const htmlItems = parseJsonCartItems(collectedHtml || rawInput).map((row) => ({
+      ...row,
+      productUrl: row.goodsId ? `https://ar.shein.com/-p-${row.goodsId}.html` : row.productUrl,
+      priceSource: 'web_estimated' as const,
+    }));
+
+    const items = bffItems.length > 0 ? bffItems : htmlItems;
+    if (items.length === 0) {
+      return res.status(lastStatus === 404 ? 404 : 422).json({
+        ok: false,
+        finalUrl: saudiLandingUrl || currentUrl,
+        status: lastStatus,
+        error:
+          'لم تُعثر عناصر مقروءة مباشرة في صفحة السلة (قد يتطلب رابط المشاركة جلسة تطبيق SHEIN أو أن الروابط محمية). جرّب فتح الرابط عبر التطبيق أو لصق روابط القطع.',
+      });
+    }
+
+    const estimatedTotalSar = Number(
+      items.reduce((sum, it) => sum + (it.priceSar || 0) * (it.quantity || 1), 0).toFixed(2),
+    );
+
     return res.json({
       ok: true,
-      finalUrl: currentUrl,
+      finalUrl: saudiLandingUrl || currentUrl,
       items,
       totalItems: items.length,
+      estimatedTotalSar,
+      priceSource: 'web_estimated',
+      saudiDomainEnforced: true,
       truncatedTo99: items.length >= MAX_CART_ITEMS,
-      source: 'shein_cart',
+      source: bffItems.length > 0 ? 'shein_ar_saudi_bff' : 'shein_cart_ar',
     });
   });
 
