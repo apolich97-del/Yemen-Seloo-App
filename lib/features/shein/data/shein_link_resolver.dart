@@ -13,8 +13,8 @@ import 'package:http/http.dart' as http;
 class SheinLinkResolver {
   SheinLinkResolver._();
 
-  static final RegExp _strictGroupIdPattern = RegExp(
-    r'''group_id(?:=|%3D|:|["']?\s*:\s*["']?)(\d+)''',
+  static final RegExp _expandedGroupIdPattern = RegExp(
+    r'''(?:group_id|groupId)(?:\\"|["\s:=]|%3D)+(\d{6,})''',
     caseSensitive: false,
   );
   static final RegExp _groupIdPattern = RegExp(
@@ -22,15 +22,20 @@ class SheinLinkResolver {
     caseSensitive: false,
   );
   static final RegExp _shcPattern = RegExp(
-    r'''shc["']?(?:=|%3D|:|\s*:\s*)["']?([0-9A-Za-z_]{3,})''',
+    r'''shc(?:\\"|["\s:=]|%3D)+([0-9A-Za-z_]{3,})''',
     caseSensitive: false,
   );
   static final RegExp _httpPattern = RegExp(r'https?://[^\s<>"\)]+');
-  static final RegExp _appLinkPattern = RegExp(r'''sheinlink://[^"'\s<]+''');
+  static final RegExp _appLinkPattern = RegExp(r'''sheinlink://[^"'\s<>\\]+''');
+  static final RegExp _afDpPattern = RegExp(
+    r'''af_dp(?:=|%3D|:|["\s:=]+)(?:\\"|["'])?([^"'\s&<>]+)''',
+    caseSensitive: false,
+  );
   static final RegExp _fallbackUrlPattern = RegExp(
     r'S\.browser_fallback_url=([^;\s#<>"]+)',
     caseSensitive: false,
   );
+  static final RegExp _pctSeq = RegExp(r'%([0-9A-Fa-f]{2})');
 
   static const String chromeAndroidUserAgent =
       'Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 '
@@ -45,40 +50,80 @@ class SheinLinkResolver {
         'site_uid=andsa; language=ar; currency=SAR; cookie_currency=SAR; country=SA; cookie_country=SA; countryId=187; LocalSite=ar',
   };
 
+  /// يفك الترميز مرتين بأمان حتى داخل نصوص HTML التي قد تحوي `%` غير صالحة (مثل `width: 100%`).
+  static List<String> _decodeCandidates(String text) {
+    final List<String> candidates = <String>[text];
+
+    String decodeOnce(String s) {
+      try {
+        return Uri.decodeFull(s);
+      } catch (_) {
+        return s.replaceAllMapped(_pctSeq, (Match m) {
+          final int code = int.tryParse(m.group(1)!, radix: 16) ?? -1;
+          if (code >= 0x20 && code <= 0x7E) {
+            return String.fromCharCode(code);
+          }
+          return m.group(0)!;
+        });
+      }
+    }
+
+    final String once = decodeOnce(text);
+    if (once != text) candidates.add(once);
+    final String twice = decodeOnce(once);
+    if (twice != once) candidates.add(twice);
+    try {
+      final String comp = Uri.decodeComponent(twice);
+      if (comp != twice) candidates.add(comp);
+    } catch (_) {}
+    return candidates;
+  }
+
   static String? groupIdIn(String text) {
     if (text.trim().isEmpty) return null;
-    final List<String> candidates = <String>[text];
-    try {
-      candidates.add(Uri.decodeFull(text));
-    } catch (_) {}
-    try {
-      candidates.add(Uri.decodeComponent(candidates.last));
-    } catch (_) {}
-    for (final String cand in candidates) {
-      final RegExpMatch? strict = _strictGroupIdPattern.firstMatch(cand);
-      if (strict != null && (strict.group(1)?.length ?? 0) >= 5) {
-        return strict.group(1);
-      }
+    for (final String cand in _decodeCandidates(text)) {
+      final RegExpMatch? expanded = _expandedGroupIdPattern.firstMatch(cand);
+      if (expanded != null) return expanded.group(1);
+
       final RegExpMatch? m = _groupIdPattern.firstMatch(cand);
       if (m != null) return m.group(1);
+
       final RegExpMatch? sharePath = RegExp(
         r'/cart/share(?:/landing)?/(\d{6,})',
         caseSensitive: false,
       ).firstMatch(cand);
       if (sharePath != null) return sharePath.group(1);
+
+      for (final RegExpMatch dp in _afDpPattern.allMatches(cand)) {
+        final String inner = dp.group(1) ?? '';
+        for (final String innerCand in _decodeCandidates(inner)) {
+          final RegExpMatch? em = _expandedGroupIdPattern.firstMatch(innerCand);
+          if (em != null) return em.group(1);
+          final RegExpMatch? gm = _groupIdPattern.firstMatch(innerCand);
+          if (gm != null) return gm.group(1);
+        }
+      }
+
+      for (final RegExpMatch sl in _appLinkPattern.allMatches(cand)) {
+        final String link = sl.group(0) ?? '';
+        for (final String linkCand in _decodeCandidates(link)) {
+          final RegExpMatch? em = _expandedGroupIdPattern.firstMatch(linkCand);
+          if (em != null) return em.group(1);
+          final RegExpMatch? gm = _groupIdPattern.firstMatch(linkCand);
+          if (gm != null) return gm.group(1);
+        }
+      }
     }
     return null;
   }
 
   static String? shcIn(String text) {
     if (text.trim().isEmpty) return null;
-    final RegExpMatch? direct = _shcPattern.firstMatch(text);
-    if (direct != null) return direct.group(1);
-    try {
-      return _shcPattern.firstMatch(Uri.decodeFull(text))?.group(1);
-    } catch (_) {
-      return null;
+    for (final String cand in _decodeCandidates(text)) {
+      final RegExpMatch? m = _shcPattern.firstMatch(cand);
+      if (m != null) return m.group(1);
     }
+    return null;
   }
 
   /// رابط صفحة هبوط السلة المشتركة على متجر السعودية (`ar.shein.com`) بالريال السعودي.
@@ -159,16 +204,8 @@ class SheinLinkResolver {
     // 1) استخراج S.browser_fallback_url من روابط intent://
     final RegExpMatch? fbMatch = _fallbackUrlPattern.firstMatch(s);
     if (fbMatch != null) {
-      String fb = fbMatch.group(1)!.trim();
-      for (int i = 0; i < 2; i++) {
-        try {
-          final String dec = Uri.decodeComponent(fb);
-          if (dec == fb) break;
-          fb = dec;
-        } catch (_) {
-          break;
-        }
-      }
+      final List<String> fbCands = _decodeCandidates(fbMatch.group(1)!.trim());
+      final String fb = fbCands.last;
       if (fb.startsWith('http://') || fb.startsWith('https://')) {
         return normalizeToSaudiUrl(fb);
       }
@@ -181,20 +218,21 @@ class SheinLinkResolver {
     // 2) تحليل data={...} في sheinlink:// أو intent://
     final RegExpMatch? dataMatch = RegExp(r'data=([^&\s#;]+)').firstMatch(s);
     if (dataMatch != null) {
-      try {
-        final String decoded = Uri.decodeComponent(dataMatch.group(1)!);
-        final Object? obj = jsonDecode(decoded);
-        if (obj is Map && (obj['group_id'] != null || obj['groupId'] != null)) {
-          final String gid = '${obj['group_id'] ?? obj['groupId']}'.trim();
-          final Object? shc = obj['shc'];
-          if (gid.isNotEmpty) {
-            return landingUrl(gid, shc: shc?.toString());
+      for (final String decoded in _decodeCandidates(dataMatch.group(1)!)) {
+        try {
+          final Object? obj = jsonDecode(decoded);
+          if (obj is Map && (obj['group_id'] != null || obj['groupId'] != null)) {
+            final String gid = '${obj['group_id'] ?? obj['groupId']}'.trim();
+            final Object? shc = obj['shc'];
+            if (gid.isNotEmpty) {
+              return landingUrl(gid, shc: shc?.toString());
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
 
-    // 3) استخراج group_id / shc مباشرة
+    // 3) استخراج group_id / shc مباشرة (بما فيها %253D و af_dp=)
     final String? gid = groupIdIn(s);
     if (gid != null) {
       return landingUrl(gid, shc: shcIn(s));

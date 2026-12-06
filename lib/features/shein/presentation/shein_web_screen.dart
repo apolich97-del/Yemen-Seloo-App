@@ -48,6 +48,8 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
   String? _resolvedShc;
   String? _resolveError;
   bool _proxyFallbackBusy = false;
+  bool _openingRawOneLink = false;
+  String? _lastRedirectedSaudiUrl;
   bool _marketerMode = false;
   bool _autoSaudiLiveCart = false;
   bool _transferringSharedCart = false;
@@ -526,16 +528,34 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
           ),
         );
       } else {
+        // الحل الحاسم: إذا لم يعثر http.get على group_id، نوجّه InAppWebView مباشرة إلى رابط onelink نفسه
         setState(() {
-          _resolveError = res.error ??
-              'تعذر استخراج معرّف السلة (group_id) من الرابط — جرّب الفتح بالمتصفح أو الاستيراد عبر الوسيط';
+          _openingRawOneLink = true;
+          _resolveError = null;
         });
+        await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies()
+            .timeout(const Duration(seconds: 3), onTimeout: () {});
+        await _webViewController?.loadUrl(
+          urlRequest: URLRequest(
+            url: WebUri(raw),
+            headers: SaudiSharedCartWebViewHelper.saudiHeaders,
+          ),
+        );
       }
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
-        _resolveError = 'تعذر قراءة رابط شي إن: $e';
+        _openingRawOneLink = true;
+        _resolveError = null;
       });
+      await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies()
+          .timeout(const Duration(seconds: 3), onTimeout: () {});
+      await _webViewController?.loadUrl(
+        urlRequest: URLRequest(
+          url: WebUri(raw),
+          headers: SaudiSharedCartWebViewHelper.saudiHeaders,
+        ),
+      );
     } finally {
       if (mounted) {
         setState(() => _resolvingLink = false);
@@ -600,6 +620,181 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
         setState(() => _proxyFallbackBusy = false);
       }
     }
+  }
+
+  Future<bool> _handleSharedCartUrlCapture(
+    InAppWebViewController controller,
+    String target,
+  ) async {
+    if (target.isEmpty) return false;
+    final String lower = target.toLowerCase();
+    final bool hasMarker = lower.startsWith('sheinlink://') ||
+        lower.startsWith('intent://') ||
+        lower.contains('cart/share') ||
+        lower.contains('group_id') ||
+        lower.contains('groupid') ||
+        lower.contains('af_dp=');
+    if (!hasMarker) return false;
+
+    final String? gid = SheinLinkResolver.groupIdIn(target);
+    final String? shc = SheinLinkResolver.shcIn(target) ?? _resolvedShc;
+
+    if (lower.startsWith('sheinlink://') || lower.startsWith('intent://')) {
+      String? saudiTarget;
+      if (gid != null) {
+        saudiTarget = SheinLinkResolver.landingUrl(gid, shc: shc);
+      } else {
+        final String? parsed =
+            SaudiSharedCartWebViewHelper.parseIntentOrSheinLink(target) ??
+                _shareUrlFrom(target);
+        if (parsed != null) {
+          saudiTarget =
+              SaudiSharedCartWebViewHelper.normalizeToSaudiStoreUrl(parsed);
+        }
+      }
+      if (saudiTarget != null && saudiTarget != _lastRedirectedSaudiUrl) {
+        _lastRedirectedSaudiUrl = saudiTarget;
+        if (mounted) {
+          setState(() {
+            _resolvedGroupId = gid ?? SheinLinkResolver.groupIdIn(saudiTarget!);
+            _resolvedShc = shc ?? SheinLinkResolver.shcIn(saudiTarget!);
+            _shareCartUrl = saudiTarget;
+            _openingRawOneLink = false;
+            _resolveError = null;
+          });
+        }
+        try {
+          GetStorage().write('seloo_last_share_url', saudiTarget);
+        } catch (_) {}
+        await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies()
+            .timeout(const Duration(seconds: 3), onTimeout: () {});
+        await controller.loadUrl(
+          urlRequest: URLRequest(
+            url: WebUri(saudiTarget),
+            headers: SaudiSharedCartWebViewHelper.saudiHeaders,
+          ),
+        );
+      }
+      return true;
+    }
+
+    final Uri? parsedUri = Uri.tryParse(target);
+    final String host = parsedUri?.host.toLowerCase() ?? '';
+    if (host.contains('onelink.shein.com')) {
+      if (gid != null) {
+        final String saudiTarget = SheinLinkResolver.landingUrl(gid, shc: shc);
+        if (saudiTarget != _lastRedirectedSaudiUrl) {
+          _lastRedirectedSaudiUrl = saudiTarget;
+          if (mounted) {
+            setState(() {
+              _resolvedGroupId = gid;
+              _resolvedShc = shc;
+              _shareCartUrl = saudiTarget;
+              _openingRawOneLink = false;
+              _resolveError = null;
+            });
+          }
+          await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies()
+              .timeout(const Duration(seconds: 3), onTimeout: () {});
+          await controller.loadUrl(
+            urlRequest: URLRequest(
+              url: WebUri(saudiTarget),
+              headers: SaudiSharedCartWebViewHelper.saudiHeaders,
+            ),
+          );
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (host.endsWith('shein.com')) {
+      final bool needsSaudiRewrite =
+          !host.contains('ar.shein.com') ||
+          !target.contains('currency=SAR') ||
+          (gid != null && !target.contains('/cart/share/landing'));
+      if (needsSaudiRewrite) {
+        final String saudiTarget = gid != null
+            ? SheinLinkResolver.landingUrl(gid, shc: shc)
+            : SaudiSharedCartWebViewHelper.normalizeToSaudiStoreUrl(target);
+        if (saudiTarget != target && saudiTarget != _lastRedirectedSaudiUrl) {
+          _lastRedirectedSaudiUrl = saudiTarget;
+          if (mounted) {
+            setState(() {
+              _resolvedGroupId = gid ?? SheinLinkResolver.groupIdIn(saudiTarget);
+              _resolvedShc = shc ?? SheinLinkResolver.shcIn(saudiTarget);
+              _shareCartUrl = saudiTarget;
+              _openingRawOneLink = false;
+              _resolveError = null;
+            });
+          }
+          try {
+            GetStorage().write('seloo_last_share_url', saudiTarget);
+          } catch (_) {}
+          await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies()
+              .timeout(const Duration(seconds: 3), onTimeout: () {});
+          await controller.loadUrl(
+            urlRequest: URLRequest(
+              url: WebUri(saudiTarget),
+              headers: SaudiSharedCartWebViewHelper.saudiHeaders,
+            ),
+          );
+          return true;
+        }
+      } else if (mounted && gid != null) {
+        _resolvedGroupId ??= gid;
+        _resolvedShc ??= shc;
+        _openingRawOneLink = false;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _scanOneLinkDomForRedirect(InAppWebViewController controller) async {
+    try {
+      final Object? rawResult = await controller.evaluateJavascript(
+        source: '''(function(){
+          try {
+            var href = window.location ? window.location.href : '';
+            var html = document.documentElement ? document.documentElement.innerHTML : '';
+            return href + '\\n' + html.slice(0, 250000);
+          } catch (e) { return ''; }
+        })();''',
+      );
+      final String hay = '${rawResult ?? ''}';
+      if (hay.isEmpty) return;
+      final String? gid = SheinLinkResolver.groupIdIn(hay);
+      final String? shc = SheinLinkResolver.shcIn(hay) ?? _resolvedShc;
+      String? saudiTarget;
+      if (gid != null) {
+        saudiTarget = SheinLinkResolver.landingUrl(gid, shc: shc);
+      } else {
+        final String? parsed = SheinLinkResolver.parseIntentOrSheinLink(hay);
+        if (parsed != null) {
+          saudiTarget = SaudiSharedCartWebViewHelper.normalizeToSaudiStoreUrl(parsed);
+        }
+      }
+      if (saudiTarget != null && saudiTarget != _lastRedirectedSaudiUrl) {
+        _lastRedirectedSaudiUrl = saudiTarget;
+        if (mounted) {
+          setState(() {
+            _resolvedGroupId = gid ?? SheinLinkResolver.groupIdIn(saudiTarget!);
+            _resolvedShc = shc ?? SheinLinkResolver.shcIn(saudiTarget!);
+            _shareCartUrl = saudiTarget;
+            _openingRawOneLink = false;
+            _resolveError = null;
+          });
+        }
+        await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies()
+            .timeout(const Duration(seconds: 3), onTimeout: () {});
+        await controller.loadUrl(
+          urlRequest: URLRequest(
+            url: WebUri(saudiTarget),
+            headers: SaudiSharedCartWebViewHelper.saudiHeaders,
+          ),
+        );
+      }
+    } catch (_) {}
   }
 
   String get _initialUrl {
@@ -1094,7 +1289,14 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                 await _bridgeController.attach(controller);
                 await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies()
                     .timeout(const Duration(seconds: 3), onTimeout: () {});
-                if (_shareCartUrl != null &&
+                if (_openingRawOneLink && _rawIncomingUrl != null) {
+                  await controller.loadUrl(
+                    urlRequest: URLRequest(
+                      url: WebUri(_rawIncomingUrl!),
+                      headers: SaudiSharedCartWebViewHelper.saudiHeaders,
+                    ),
+                  );
+                } else if (_shareCartUrl != null &&
                     !_needsResolution(_shareCartUrl) &&
                     !_resolvingLink) {
                   final String target = SaudiSharedCartWebViewHelper.normalizeToSaudiStoreUrl(_shareCartUrl!);
@@ -1173,6 +1375,10 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
               onLoadStart: (c, u) {
                 if (!mounted) return;
                 setState(() { _isLoading = true; _progress = 0; });
+                final String urlStr = u?.toString() ?? '';
+                if (urlStr.isNotEmpty) {
+                  _handleSharedCartUrlCapture(c, urlStr);
+                }
               },
               onLoadStop: (controller, url) async {
                 if (!mounted) return;
@@ -1201,6 +1407,23 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                   final liveCartJs = await rootBundle.loadString('assets/js/shein_live_cart_bridge.js');
                   await controller.evaluateJavascript(source: liveCartJs);
                   final String currentUrlStr = url?.toString() ?? '';
+                  if (host.contains('onelink.shein.com')) {
+                    await _scanOneLinkDomForRedirect(controller);
+                    Future<void>.delayed(const Duration(milliseconds: 1600), () async {
+                      if (!mounted || _resolvedGroupId != null) return;
+                      await _scanOneLinkDomForRedirect(controller);
+                    });
+                    Future<void>.delayed(const Duration(seconds: 6), () {
+                      if (!mounted || _resolvedGroupId != null) return;
+                      final String cur = _shareCartUrl ?? '';
+                      if (cur.contains('onelink.shein.com') && _resolveError == null) {
+                        setState(() {
+                          _resolveError =
+                              'تعذر التحويل التلقائي من onelink — يمكنك الاستيراد البديل عبر الوسيط';
+                        });
+                      }
+                    });
+                  }
                   if (host.contains('ar.shein.com') &&
                       (currentUrlStr.contains('/cart/share') ||
                           currentUrlStr.contains('group_id='))) {
@@ -1210,14 +1433,16 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                     final String shcArg = jsonEncode(
                       _resolvedShc ?? SheinLinkResolver.shcIn(currentUrlStr) ?? '',
                     );
-                    Future<void>.delayed(const Duration(milliseconds: 700), () async {
-                      if (!mounted) return;
-                      try {
-                        await _webViewController?.evaluateJavascript(
-                          source: 'if (typeof window.ysFetchSharedCartLanding === "function") { window.ysFetchSharedCartLanding($gidArg, $shcArg); }',
-                        );
-                      } catch (_) {}
-                    });
+                    for (final int delayMs in const <int>[700, 2200]) {
+                      Future<void>.delayed(Duration(milliseconds: delayMs), () async {
+                        if (!mounted) return;
+                        try {
+                          await _webViewController?.evaluateJavascript(
+                            source: 'if (typeof window.ysFetchSharedCartLanding === "function") { window.ysFetchSharedCartLanding($gidArg, $shcArg); }',
+                          );
+                        } catch (_) {}
+                      });
+                    }
                   }
                 } catch (_) {}
                 await _syncMarketerModeJs(controller);
@@ -1241,38 +1466,25 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
               onUpdateVisitedHistory: (controller, url, isReload) {
                 if (!mounted) return;
                 setState(() {});
+                final String urlStr = url?.toString() ?? '';
+                if (urlStr.isNotEmpty) {
+                  _handleSharedCartUrlCapture(controller, urlStr);
+                }
               },
-              // اعتراض intent:// و sheinlink:// وتحويل onelink/المتاجر غير السعودية إلى ar.shein.com
+              // اعتراض intent:// و sheinlink:// و cart/share و group_id وتحويل onelink/المتاجر غير السعودية إلى ar.shein.com
               shouldOverrideUrlLoading: (controller, action) async {
                 final String target =
                     action.request.url?.toString() ?? '';
                 if (target.isEmpty) return NavigationActionPolicy.ALLOW;
                 final String lowerTarget = target.toLowerCase();
 
-                if (lowerTarget.startsWith('intent://') ||
-                    lowerTarget.startsWith('sheinlink://')) {
-                  await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies();
-                  String? resolved =
-                      SaudiSharedCartWebViewHelper.parseIntentOrSheinLink(target) ??
-                          _shareUrlFrom(target);
-                  if (resolved != null &&
-                      resolved.toLowerCase().contains('onelink.shein.com')) {
-                    resolved = await SheinLinkResolver.resolve(resolved) ?? resolved;
-                  }
-                  if (resolved != null) {
-                    final String saudiTarget =
-                        SaudiSharedCartWebViewHelper.normalizeToSaudiStoreUrl(resolved);
-                    await controller.loadUrl(
-                      urlRequest: URLRequest(
-                        url: WebUri(saudiTarget),
-                        headers: SaudiSharedCartWebViewHelper.saudiHeaders,
-                      ),
-                    );
-                  }
+                if (await _handleSharedCartUrlCapture(controller, target)) {
                   return NavigationActionPolicy.CANCEL;
                 }
 
-                if (lowerTarget.contains('onelink.shein.com') && !(_resolveError != null && target == _rawIncomingUrl)) {
+                if (lowerTarget.contains('onelink.shein.com') &&
+                    !_openingRawOneLink &&
+                    !(_resolveError != null && target == _rawIncomingUrl)) {
                   await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies();
                   final String? resolved =
                       await SheinLinkResolver.resolve(target);

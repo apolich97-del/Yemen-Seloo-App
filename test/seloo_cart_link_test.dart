@@ -125,6 +125,15 @@ void main() {
         '2_xyz',
       );
     });
+
+    test('يفك الترميز المزدوج %253D والاقتباس المهرب و af_dp داخل HTML مع وجود %', () {
+      const String htmlSample =
+          '<style>body{width:100%;}</style>'
+          '<script>var d={"af_dp":"sheinlink%253A%252F%252Fapplink%253Fgroup_id%253D77665544%2526shc%253D2_sa9",'
+          '"raw":"{\"group_id\":\"77665544\",\"shc\":\"2_sa9\"}"};</script>';
+      expect(SheinLinkResolver.groupIdIn(htmlSample), '77665544');
+      expect(SheinLinkResolver.shcIn(htmlSample), '2_sa9');
+    });
   });
 
 }
