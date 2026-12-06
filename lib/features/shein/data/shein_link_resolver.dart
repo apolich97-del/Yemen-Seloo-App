@@ -46,8 +46,6 @@ class SheinLinkResolver {
     'Accept':
         'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'ar-SA,ar;q=0.9,en-US;q=0.7',
-    'Cookie':
-        'site_uid=andsa; language=ar; currency=SAR; cookie_currency=SAR; country=SA; cookie_country=SA; countryId=187; LocalSite=ar',
   };
 
   /// يفك الترميز مرتين بأمان حتى داخل نصوص HTML التي قد تحوي `%` غير صالحة (مثل `width: 100%`).
@@ -286,7 +284,7 @@ class SheinLinkResolver {
   static Future<({String? resolvedUrl, String? groupId, String? shc, String? error})>
       resolveWithDetails(
     String input, {
-    Duration timeout = const Duration(seconds: 12),
+    Duration timeout = const Duration(seconds: 5),
   }) async {
     final String text = input.trim();
     if (text.isEmpty) {
@@ -482,7 +480,7 @@ class SheinLinkResolver {
   /// يعيد رابط سلة صالحاً على متجر السعودية أو null إن تعذّر الحل.
   static Future<String?> resolve(
     String input, {
-    Duration timeout = const Duration(seconds: 12),
+    Duration timeout = const Duration(seconds: 5),
   }) async {
     final res = await resolveWithDetails(input, timeout: timeout);
     return res.resolvedUrl;

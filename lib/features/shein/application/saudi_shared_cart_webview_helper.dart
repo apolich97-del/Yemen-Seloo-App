@@ -67,41 +67,9 @@ class SaudiSharedCartWebViewHelper {
     return SheinLinkResolver.normalizeToSaudiUrl(rawUrl);
   }
 
-  /// يضبط كوكيز متجر السعودية (`country=SA` / `currency=SAR` / `site_uid=andsa`) على `.shein.com` و `.ar.shein.com`
-  /// قبل تحميل أي صفحة شي إن لمنع التحويل إلى متجر البحرين أو دول أخرى.
-  static Future<void> enforceSaudiSessionCookies() async {
-    try {
-      final CookieManager cm = CookieManager.instance();
-      const Map<String, String> saudiCookies = <String, String>{
-        'country': 'SA',
-        'cookie_country': 'SA',
-        'currency': 'SAR',
-        'cookie_currency': 'SAR',
-        'site_uid': 'andsa',
-        'language': 'ar',
-        'LocalSite': 'ar',
-        'countryId': '187',
-      };
-      final List<({WebUri url, String domain})> targets = <({WebUri url, String domain})>[
-        (url: WebUri('https://ar.shein.com'), domain: '.ar.shein.com'),
-        (url: WebUri('https://ar.shein.com'), domain: '.shein.com'),
-        (url: WebUri('https://m.shein.com'), domain: '.shein.com'),
-        (url: WebUri('https://www.shein.com'), domain: '.shein.com'),
-      ];
-      for (final target in targets) {
-        for (final MapEntry<String, String> entry in saudiCookies.entries) {
-          await cm.setCookie(
-            url: target.url,
-            domain: target.domain,
-            path: '/',
-            name: entry.key,
-            value: entry.value,
-            isSecure: true,
-          );
-        }
-      }
-    } catch (_) {}
-  }
+  /// تم إيقاف الحقن القسري لـ site_uid=andsa لمنع حلقة الشاشة البيضاء في WebView.
+  /// يُترك المتصفح ليتعامل مع الجلسة بشكل طبيعي ويتم التحقق من الدولة/العملة من الصفحة نفسها.
+  static Future<void> enforceSaudiSessionCookies() async {}
 
   /// يحفّز نقل القطع من صفحة السلة المشتركة إلى سلة السعودية وتشغيل `ysExtractLiveCart()`.
   static Future<String> triggerTransferAndExtract(

@@ -527,6 +527,210 @@
     } catch (_) {}
   }
 
+  function readCookieValue(name) {
+    try {
+      var m = String(document.cookie || '').match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'));
+      return m ? decodeURIComponent(m[1]).trim() : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function detectCurrencyFromText(txt) {
+    var s = String(txt || '').toUpperCase();
+    if (/\bBHD\b|د\.ب/.test(s)) return 'BHD';
+    if (/\bAED\b|د\.إ/.test(s)) return 'AED';
+    if (/\bKWD\b|د\.ك/.test(s)) return 'KWD';
+    if (/\bOMR\b|ر\.ع/.test(s)) return 'OMR';
+    if (/\bQAR\b|ر\.ق/.test(s)) return 'QAR';
+    if (/\bUSD\b|\bUS\$/.test(s) || /(?:^|\s)\$\s*\d/.test(s)) return 'USD';
+    if (/\bEUR\b|€/.test(s)) return 'EUR';
+    if (/\bGBP\b|£/.test(s)) return 'GBP';
+    if (/\bSAR\b|\bSR\b|ر\.س|ريال\s*سعودي/.test(s)) return 'SAR';
+    return '';
+  }
+
+  function detectCountryFromText(txt) {
+    var s = String(txt || '').toLowerCase();
+    if (!s) return '';
+    if (/bahrain|البحرين|\bbh\b/.test(s)) return 'Bahrain';
+    if (/united\s*states|\busa\b|أمريكا|الولايات المتحدة/.test(s)) return 'United States';
+    if (/united\s*arab\s*emirates|\buae\b|الإمارات/.test(s)) return 'UAE';
+    if (/kuwait|الكويت/.test(s)) return 'Kuwait';
+    if (/oman|عُمان|عمان/.test(s)) return 'Oman';
+    if (/qatar|قطر/.test(s)) return 'Qatar';
+    if (/egypt|مصر/.test(s)) return 'Egypt';
+    if (/jordan|الأردن/.test(s)) return 'Jordan';
+    if (/saudi|السعودية|المملكة العربية السعودية|\bksa\b/.test(s)) return 'السعودية';
+    return '';
+  }
+
+  window.ysDetectStoreRegion = function () {
+    try {
+      var host = String(window.location.hostname || '').toLowerCase();
+      var href = String(window.location.href || '');
+      var path = String(window.location.pathname || '').toLowerCase();
+      var sp = new URLSearchParams(window.location.search || '');
+      var gb = window.gbCommonInfo || window.gbRawData || {};
+
+      var cookieCurrency = (readCookieValue('currency') || readCookieValue('app_currency') || '').toUpperCase();
+      var cookieCountry = readCookieValue('country') || readCookieValue('local_country') || readCookieValue('geo_country') || '';
+      var siteUid = (readCookieValue('site_uid') || '').toLowerCase();
+      var paramCurrency = String(sp.get('currency') || '').toUpperCase();
+      var paramCountry = String(sp.get('country') || '').toUpperCase();
+
+      var gbCurrency = String(gb.currency || gb.currencyCode || '').toUpperCase();
+      var gbCountry = String(gb.countryName || gb.countryCode || gb.siteCode || '');
+
+      var switcherTexts = [];
+      var switcherNodes = document.querySelectorAll(
+        'header, footer, [class*="country" i], [class*="currency" i], [class*="region" i], ' +
+        '[class*="site-switch" i], [class*="locale" i], [data-testid*="country" i], [data-testid*="currency" i]'
+      );
+      for (var i = 0; i < switcherNodes.length && i < 20; i++) {
+        var t = (switcherNodes[i].innerText || switcherNodes[i].getAttribute('aria-label') || '').trim();
+        if (t && t.length <= 160) switcherTexts.push(t);
+      }
+      var switcherBlob = switcherTexts.join(' | ');
+
+      var priceTexts = [];
+      var priceNodes = document.querySelectorAll('[class*="price" i], [data-testid*="price" i]');
+      for (var p = 0; p < priceNodes.length && p < 12; p++) {
+        var pt = (priceNodes[p].innerText || priceNodes[p].textContent || '').trim();
+        if (pt && pt.length <= 40) priceTexts.push(pt);
+      }
+      var priceCurrency = detectCurrencyFromText(priceTexts.join(' '));
+
+      var detectedCurrency = priceCurrency || gbCurrency || detectCurrencyFromText(switcherBlob) || cookieCurrency || paramCurrency || '';
+      var hostCountry = '';
+      if (host.indexOf('bh.') === 0 || path.indexOf('/bh/') === 0) hostCountry = 'Bahrain';
+      else if (host.indexOf('us.') === 0 || path.indexOf('/en-us/') === 0) hostCountry = 'United States';
+      else if (host.indexOf('ae.') === 0 || path.indexOf('/ae/') === 0) hostCountry = 'UAE';
+      else if (host.indexOf('kw.') === 0 || path.indexOf('/kw/') === 0) hostCountry = 'Kuwait';
+      else if (host.indexOf('om.') === 0 || path.indexOf('/om/') === 0) hostCountry = 'Oman';
+      else if (host.indexOf('qa.') === 0 || path.indexOf('/qa/') === 0) hostCountry = 'Qatar';
+      else if (host.indexOf('uk.') === 0) hostCountry = 'UK';
+      else if (host.indexOf('eur.') === 0) hostCountry = 'Europe';
+
+      var detectedCountry = hostCountry ||
+        detectCountryFromText(switcherBlob) ||
+        detectCountryFromText(gbCountry) ||
+        detectCountryFromText(cookieCountry) ||
+        (paramCountry === 'SA' ? 'السعودية' : (paramCountry || ''));
+
+      if (!detectedCurrency && host.indexOf('ar.shein.com') !== -1 && (!detectedCountry || detectedCountry === 'السعودية')) {
+        detectedCurrency = 'SAR';
+      }
+      if (!detectedCountry && host.indexOf('ar.shein.com') !== -1 && (!detectedCurrency || detectedCurrency === 'SAR')) {
+        detectedCountry = 'السعودية';
+      }
+
+      var foreignHost = host.indexOf('shein.com') !== -1 &&
+        host.indexOf('ar.shein.com') === -1 &&
+        host.indexOf('m.shein.com') === -1 &&
+        host.indexOf('www.shein.com') === -1;
+
+      var hasForeignCurrency = Boolean(detectedCurrency && detectedCurrency !== 'SAR');
+      var hasForeignCountry = Boolean(detectedCountry && detectedCountry !== 'السعودية' && detectedCountry !== 'SA');
+      var isOnArShein = host.indexOf('ar.shein.com') !== -1;
+      var isConfirmedSaudi = (detectedCurrency === 'SAR' && (!detectedCountry || detectedCountry === 'السعودية'));
+
+      var isSaudi = !foreignHost && !hasForeignCurrency && !hasForeignCountry &&
+        (isOnArShein || isConfirmedSaudi || siteUid.indexOf('sa') !== -1);
+
+      return JSON.stringify({
+        host: host,
+        url: href,
+        isSaudi: Boolean(isSaudi),
+        detectedCountry: detectedCountry,
+        detectedCurrency: detectedCurrency
+      });
+    } catch (e) {
+      return JSON.stringify({
+        host: String(window.location.hostname || '').toLowerCase(),
+        url: String(window.location.href || ''),
+        isSaudi: String(window.location.hostname || '').toLowerCase().indexOf('ar.shein.com') !== -1,
+        detectedCountry: '',
+        detectedCurrency: ''
+      });
+    }
+  };
+
+  window.ysOpenCountrySettings = function () {
+    try {
+      var selectors = [
+        '[class*="country-switch" i]',
+        '[class*="site-switch" i]',
+        '[class*="region-switch" i]',
+        '[class*="currency-switch" i]',
+        '[class*="country-select" i]',
+        '[data-testid*="country" i]',
+        '[data-testid*="region" i]',
+        '[data-testid*="currency" i]',
+        '.j-header-country',
+        '.header-country',
+        '.footer-country',
+        'a[href*="country"]',
+        'button[aria-label*="country" i]',
+        'button[aria-label*="region" i]',
+        'button[aria-label*="الدولة"]',
+        'button[aria-label*="العملة"]'
+      ];
+      for (var i = 0; i < selectors.length; i++) {
+        var el = document.querySelector(selectors[i]);
+        if (el && el.offsetParent !== null) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.click();
+          return 'CLICKED_SWITCHER';
+        }
+      }
+
+      var regionPattern = /(bahrain|البحرين|saudi|السعودية|united states|country|region|currency|ship to|الدولة|البلد|العملة|الشحن إلى|bhd|sar|usd)/i;
+      var candidates = document.querySelectorAll('header a, header button, footer a, footer button, nav a, nav button, [role="button"]');
+      for (var j = 0; j < candidates.length; j++) {
+        var c = candidates[j];
+        var txt = (c.innerText || c.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        if (!txt || txt.length > 60) continue;
+        if (regionPattern.test(txt)) {
+          c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          c.click();
+          return 'CLICKED_TEXT';
+        }
+      }
+
+      var menuBtn = document.querySelector(
+        '[aria-label*="menu" i], [aria-label*="القائمة"], [data-testid*="menu" i], [class*="menu-icon" i], [class*="hamburger" i]'
+      );
+      if (menuBtn) {
+        menuBtn.click();
+        setTimeout(function () {
+          try {
+            var drawerBtns = document.querySelectorAll('a, button, div[role="button"], li');
+            for (var k = 0; k < drawerBtns.length; k++) {
+              var dt = (drawerBtns[k].innerText || '').trim();
+              if (dt && dt.length <= 50 && /(country|region|currency|الدولة|البلد|العملة|bahrain|البحرين|saudi|السعودية|usd|bhd|sar)/i.test(dt)) {
+                drawerBtns[k].scrollIntoView({ behavior: 'smooth', block: 'center' });
+                drawerBtns[k].click();
+                break;
+              }
+            }
+          } catch (_) {}
+        }, 450);
+        return 'OPENED_MENU';
+      }
+
+      var footer = document.querySelector('footer');
+      if (footer) {
+        footer.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        return 'SCROLLED_FOOTER';
+      }
+      return 'FALLBACK';
+    } catch (e) {
+      return 'FALLBACK';
+    }
+  };
+
+
   function buildLiveCartResult() {
     var cfg = getCfg();
     var domItems = extractFromDom(cfg);
@@ -572,9 +776,16 @@
       else totalExcludedSar += lt;
     }
 
+    var regionInfo = { isSaudi: window.location.hostname.indexOf('ar.shein.com') !== -1, detectedCountry: '', detectedCurrency: '' };
+    try {
+      regionInfo = JSON.parse(window.ysDetectStoreRegion());
+    } catch (_) {}
+
     var result = {
       url: window.location.href,
-      saudiStore: window.location.hostname.indexOf('ar.shein.com') !== -1,
+      saudiStore: Boolean(regionInfo.isSaudi),
+      detectedCountry: regionInfo.detectedCountry || '',
+      detectedCurrency: regionInfo.detectedCurrency || '',
       extractedAt: new Date().toISOString(),
       items: items,
       eligibleCount: items.filter(function (x) { return x.isCouponEligible !== false; }).length,
