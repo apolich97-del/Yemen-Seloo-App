@@ -170,13 +170,17 @@ void _openLink(String raw) {
     return;
   }
 
-  if (!lower.contains('shein')) return;
+  final bool isSharedCart = SaudiSharedCartWebViewHelper.isSheinSharedCartLink(raw);
+  if (!lower.contains('shein') && !isSharedCart) return;
 
   debugPrint('[Seloo] link: $raw');
   WidgetsBinding.instance.addPostFrameCallback((_) async {
     await Future<void>.delayed(const Duration(milliseconds: 400));
     try {
-      Get.toNamed('/shein', arguments: <String, dynamic>{'shareCartUrl': raw});
+      Get.toNamed('/shein', arguments: <String, dynamic>{
+        'shareCartUrl': raw,
+        'autoSaudiLiveCart': isSharedCart,
+      });
     } catch (e) {
       debugPrint('[Seloo] link navigate failed: $e');
     }
