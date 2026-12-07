@@ -92,7 +92,11 @@ class SaudiSharedCartWebViewHelper {
       final CookieManager cm = CookieManager.instance();
       const Map<String, String> saudiCookies = <String, String>{
         'currency': 'SAR',
+        'app_currency': 'SAR',
         'country': 'SA',
+        'localcountry': 'SA',
+        'local_country': 'SA',
+        'language': 'ar',
       };
       final List<({WebUri url, String domain})> targets =
           <({WebUri url, String domain})>[
@@ -195,10 +199,28 @@ class SaudiSharedCartWebViewHelper {
 
   /// يستورد الحمولة الحية الصادرة من `ysExtractLiveCart()` مباشرة إلى سلة يمن سيلو (تحديث أو إضافة بدون تكرار)
   /// مع حفظ نسخة V3.1 في Hive وتوسيم القطع كمؤكدة بالسعر الحي (`app_live`) وحالة الكوبون.
+  static bool isSaudiCountryLabel(String raw) {
+    final String s = raw.trim().toLowerCase();
+    if (s.isEmpty) return true;
+    return s == 'sa' ||
+        s == 'ksa' ||
+        s.contains('السعودية') ||
+        s.contains('saudi');
+  }
+
   static Future<({int importedCount, double totalSar})>
       importLiveCartPayloadToAppCart(
     Map<String, dynamic> payload,
   ) async {
+    final String detectedCur =
+        '${payload['detectedCurrency'] ?? ''}'.trim().toUpperCase();
+    final String detectedCountry = '${payload['detectedCountry'] ?? ''}'.trim();
+    if (payload['saudiStore'] == false ||
+        (detectedCur.isNotEmpty && detectedCur != 'SAR') ||
+        !isSaudiCountryLabel(detectedCountry)) {
+      return (importedCount: 0, totalSar: 0.0);
+    }
+
     try {
       final box = await Hive.openBox<dynamic>('ys_v3_config');
       await box.put('last_live_cart', payload);
@@ -211,6 +233,7 @@ class SaudiSharedCartWebViewHelper {
     }
 
     final List<SheinDraft> drafts = <SheinDraft>[];
+    final Set<String> seenDraftKeys = <String>{};
     double totalSar = 0.0;
     final String pageUrl = '${payload['url'] ?? saudiCartUrl}'.trim();
 
@@ -247,6 +270,12 @@ class SaudiSharedCartWebViewHelper {
       final bool isCouponEligible = m['isCouponEligible'] != false;
       final double retailPrice =
           (m['retailPriceSar'] as num?)?.toDouble() ?? 0.0;
+
+      final String variantSig = (sku.isNotEmpty && sku != goodsId && !sku.startsWith('YS-'))
+          ? sku
+          : '${color.toLowerCase()}|${size.toLowerCase()}';
+      final String draftKey = '$goodsId|$variantSig';
+      if (!seenDraftKeys.add(draftKey)) continue;
 
       totalSar += price * qty;
       drafts.add(
@@ -288,7 +317,7 @@ class SaudiSharedCartWebViewHelper {
     int upserted = 0;
     for (int idx = 0; idx < drafts.length; idx++) {
       final SheinDraft draft = drafts[idx];
-      final int existingIndex = currentItems.indexWhere(
+      int existingIndex = currentItems.indexWhere(
         (CartItem item) =>
             item.goodsId == draft.goodsId &&
             (draft.color.isEmpty ||
@@ -298,6 +327,23 @@ class SaudiSharedCartWebViewHelper {
                 item.size.trim() == draft.size.trim() ||
                 item.size.trim().isEmpty),
       );
+      if (existingIndex == -1 &&
+          draft.sku.isNotEmpty &&
+          !draft.sku.startsWith('SH-') &&
+          !draft.sku.startsWith('YS-')) {
+        existingIndex = currentItems.indexWhere(
+          (CartItem item) =>
+              item.goodsId == draft.goodsId &&
+              item.sku.trim() == draft.sku.trim(),
+        );
+      }
+      if (existingIndex == -1 &&
+          drafts.where((SheinDraft d) => d.goodsId == draft.goodsId).length == 1 &&
+          currentItems.where((CartItem c) => c.goodsId == draft.goodsId).length == 1) {
+        existingIndex = currentItems.indexWhere(
+          (CartItem item) => item.goodsId == draft.goodsId,
+        );
+      }
       if (existingIndex != -1) {
         final CartItem old = currentItems[existingIndex];
         final Map<String, String> mergedOpts =

@@ -1176,19 +1176,69 @@
   /// يقرأ منتجات السلة المعروضة على الشاشة (تعمل بلا معرّف سلة مشتركة)
   /// سلة SHEIN الحديثة تبني البطاقات من div بلا href.
   /// هنا نلتقط أي بطاقة تحمل زر حذف/تحديد ثم نستخرج المعرّف من داخل HTML البطاقة.
+  function isOverlayRecSection(el) {
+    var cur = el;
+    var depth = 0;
+    var recAttrRe = /recommend|recommand|guess|similar|related|also[-_]?like|you[-_]?may|hot[-_]?sale|history|recent|browse|discover|feed|rec[-_]?list|rec[-_]?wrap|swiper|carousel|like[-_]?list/i;
+    var recTextRe = /قد يعجبك|توصيات|مقترح|مقترحات|منتجات مشابهة|شاهدت مؤخراً|وصل حديثاً|الأكثر مبيعاً|you may also like|guess you like|recommend|similar|related|recently viewed|frequently bought/i;
+    while (cur && depth < 8) {
+      var cls = (cur.className || '').toString();
+      var cid = (cur.id || '').toString();
+      var sec = (cur.getAttribute && (cur.getAttribute('data-section') || cur.getAttribute('aria-label') || cur.getAttribute('data-testid'))) || '';
+      if (recAttrRe.test(cls + ' ' + cid + ' ' + sec)) return true;
+      var heading = cur.querySelector ? cur.querySelector('h1, h2, h3, h4, [class*="section-title" i], [class*="group-title" i]') : null;
+      if (heading) {
+        var ht = (heading.innerText || '').trim();
+        if (ht && ht.length < 120 && recTextRe.test(ht)) return true;
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    return false;
+  }
+
+  function hasMultiOverlayGoods(card) {
+    if (!card || !card.querySelectorAll) return false;
+    var els = card.querySelectorAll('[data-goods-id], a[href*="-p-"], a[href*="pdsearch/"]');
+    var ids = {};
+    var c = 0;
+    for (var i = 0; i < els.length; i++) {
+      var g = els[i].getAttribute('data-goods-id') || '';
+      if (!g && els[i].href) {
+        var gm = els[i].href.match(/(?:-p-|pdsearch\/)(\d{5,})/);
+        if (gm) g = gm[1];
+      }
+      g = String(g || '').replace(/\D/g, '');
+      if (g.length >= 5 && !ids[g]) {
+        ids[g] = true;
+        c++;
+        if (c > 2) return true;
+      }
+    }
+    return false;
+  }
+
   function scrapeCartCards() {
     var out = [];
     var seen = {};
+    var capturedNodes = [];
     var isSharedPage = /cart\/share|group_?[Ii]d=/i.test(window.location.href) || (txt(document.body).indexOf('التي تمت مشاركتها') !== -1);
-    var marks = qa('[class*="delete"],[class*="Delete"],[class*="remove"],[class*="trash"],[aria-label*="حذف"],[aria-label*="delete"],[class*="checkbox"],[class*="j-checkbox"]' + (isSharedPage ? ',[class*="cart"],[class*="bag"],[class*="goods"],[data-goods-id]' : ''));
+    var marks = qa('[class*="delete"],[class*="Delete"],[class*="remove"],[class*="trash"],[aria-label*="حذف"],[aria-label*="delete"],[class*="checkbox"],[class*="j-checkbox"]' + (isSharedPage ? ',[class*="cart-item"],[class*="goods-item"],[data-goods-id]' : ''));
     for (var m = 0; m < marks.length && out.length < 150; m++) {
       var card = marks[m];
       for (var up = 0; up < 6 && card && card.parentNode; up++) {
         var t = txt(card);
-        if (t && t.length > 25 && /(?:SAR|ر\.س|ريال|\$)/.test(t)) break;
+        if (t && t.length > 25 && /(?:SAR|ر\.س|ريال|\$|﷼)/.test(t)) break;
         card = card.parentNode;
       }
       if (!card || !card.innerHTML) continue;
+      if (isOverlayRecSection(card) || hasMultiOverlayGoods(card)) continue;
+      var overlaps = false;
+      for (var cn = 0; cn < capturedNodes.length; cn++) {
+        var prev = capturedNodes[cn];
+        if (prev === card || prev.contains(card) || card.contains(prev)) { overlaps = true; break; }
+      }
+      if (overlaps) continue;
 
       // outerHTML ليشمل سمات البطاقة نفسها (data-goods-id قد تكون عليها)
       var html = card.outerHTML || card.innerHTML || '';
@@ -1221,6 +1271,7 @@
       }
 
       seen[id] = true;
+      capturedNodes.push(card);
       out.push({
         goodsId: id,
         productUrl: productUrlFor(card, id),
@@ -1259,6 +1310,7 @@
       if (seen[id]) continue;
 
       var card = cardOf(a);
+      if (!card || isOverlayRecSection(card) || hasMultiOverlayGoods(card)) continue;
       var text = txt(card);
       if (!text || text.length < 15) continue;
 
@@ -1298,6 +1350,7 @@
       }
 
       seen[id] = true;
+      capturedNodes.push(card);
       out.push({
         goodsId: id,
         productUrl: productUrlFor(card, id),
@@ -1470,6 +1523,12 @@
   /// بالريال اليمني أو الدولار وصل الرقم للتطبيق بعملة خاطئة وظهر فرق في السعر.
   function detectCurrency(text) {
     var s = String(text == null ? '' : text);
+    if (s.indexOf('\uFDFC') !== -1 || /ر\.س|ريال\s*سعودي|\bSAR\b/i.test(s)) return 'SAR';
+    if (/\bBHD\b|د\.ب|\bBD\s*\d/i.test(s)) return 'BHD';
+    if (/\bAED\b|د\.إ/i.test(s)) return 'AED';
+    if (/\bKWD\b|د\.ك/i.test(s)) return 'KWD';
+    if (/\bOMR\b|ر\.ع/i.test(s)) return 'OMR';
+    if (/\bQAR\b|ر\.ق/i.test(s)) return 'QAR';
     if (/ر\.ي|ريال\s*يمني|YER/i.test(s)) return 'YER';
     if (/\$|USD|دولار/i.test(s)) return 'USD';
     return 'SAR';
@@ -1497,7 +1556,7 @@
 
   /// يقرأ ما التقطه الخطّاف من استجابات الشبكة (بيانات سلة SHEIN الحقيقية)
   // مفاتيح أقسام ليست سلة: منتجات مقترحة أو مشابهة أو شوهدت حديثاً
-  var NOT_CART = /recommend|similar|guess|like|interest|history|browse|recent|suggest|ranking|feed|discover/i;
+  var NOT_CART = /recommend|similar|guess|like|interest|history|browse|recent|suggest|ranking|feed|discover|hot|banner|invalid|soldout|outofstock/i;
   // مفاتيح السلة الفعلية
   var IS_CART = /cart|shareinfo|share_info|sharegoods|share_goods|groupgoods|group_goods|cartshare|cart_share|goodslist|goods_list|productlist|product_list|normalproducts|normal_products|sku|orderitem/i;
 
@@ -1536,7 +1595,6 @@
               ' ' + txt(document.body)
             ),
             retailPriceSar: (deepRetail(node) > price + 0.01) ? deepRetail(node) : 0,
-            sourceCurrency: 'SAR',
             quantity: pickQty(node),
             color: vvNode.color,
             size: vvNode.size,
@@ -1549,7 +1607,9 @@
         }
       }
 
+      if (inCart && /^\d{5,}$/.test(sid) && seen[sid]) return;
       for (var k in node) {
+        if (NOT_CART.test(k)) continue;
         if (Object.prototype.hasOwnProperty.call(node, k)) walk(node[k], depth + 1, pth + '/' + k);
       }
     }
@@ -1814,12 +1874,16 @@
   }
 
   function buildBulkButton() {
+    if (window.__ysNativeBottomBarActive || window.flutter_inappwebview) {
+      removeBulkButton();
+      return;
+    }
     if (document.getElementById('seloo-bulk-btn')) return;
     var b = document.createElement('button');
     b.id = 'seloo-bulk-btn';
     b.type = 'button';
-    b.textContent = '📥 حفظ الطلب في يمن سيلو';
-    b.style.cssText = 'position:fixed;bottom:16px;left:12px;right:12px;z-index:2147483000;background:#10b981;color:#fff;border:0;border-radius:12px;min-height:50px;font-size:15px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.25);cursor:pointer';
+    b.textContent = '📥 حفظ الطلب';
+    b.style.cssText = 'position:fixed;bottom:84px;left:12px;z-index:2147483000;background:#10b981;color:#fff;border:0;border-radius:999px;padding:10px 14px;font-size:13px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,.25);cursor:pointer';
     b.addEventListener('click', function (e) {
       e.preventDefault();
       e.stopPropagation();

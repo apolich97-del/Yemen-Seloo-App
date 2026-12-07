@@ -127,8 +127,8 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
                 Expanded(
                   child: Text(
                     region.isNotEmpty
-                        ? 'عملة مختلفة مرصودة ($region) — جارٍ تطبيق SAR على نفس المسار'
-                        : 'التحقق من العملة السعودية (SAR)…',
+                        ? 'المتجر مضبوط على ($region) وليس السعودية — حوّل للسعودية (SA · SAR)'
+                        : 'التحقق من متجر السعودية (SA · SAR)…',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -152,7 +152,7 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     child: const Text(
-                      'تطبيق SAR',
+                      'ضبط السعودية',
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w900,
@@ -333,9 +333,15 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
             children: <Widget>[
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: isBusy ? null : onTransferAndExtract,
+                  onPressed: isBusy
+                      ? null
+                      : (!isSaudiStore && onOpenCountrySettings != null
+                          ? onOpenCountrySettings
+                          : onTransferAndExtract),
                   style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF059669),
+                    backgroundColor: isSaudiStore
+                        ? const Color(0xFF059669)
+                        : const Color(0xFFD97706),
                     foregroundColor: Colors.white,
                     minimumSize: const Size(0, 38),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -354,12 +360,16 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
                             color: Colors.white,
                           ),
                         )
-                      : const Icon(
-                          Icons.shopping_cart_checkout,
+                      : Icon(
+                          isSaudiStore
+                              ? Icons.shopping_cart_checkout
+                              : Icons.public,
                           size: 16,
                         ),
-                  label: const Text(
-                    'استيراد الأسعار السعودية الحية (SAR)',
+                  label: Text(
+                    isSaudiStore
+                        ? 'استيراد الأسعار السعودية الحية (SAR)'
+                        : 'ضبط السعودية أولاً (SA · SAR)',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

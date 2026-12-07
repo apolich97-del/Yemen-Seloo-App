@@ -59,6 +59,7 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
   String? _liveExtractedForUrl;
   final Set<String> _silentSarFixedPaths = <String>{};
   int _silentSarFixCount = 0;
+  bool _autoCountrySwitchTried = false;
   bool _marketerMode = false;
   bool _autoSaudiLiveCart = false;
   bool _transferringSharedCart = false;
@@ -474,6 +475,13 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
     return SaudiSharedCartWebViewHelper.isSaudiStoreUrl(urlStr);
   }
 
+  static bool _isCartOrShareUrl(String urlStr) {
+    final String lower = urlStr.toLowerCase();
+    return lower.contains('/cart') ||
+        lower.contains('group_id=') ||
+        lower.contains('shc=');
+  }
+
   void _armOneLinkCutoffTimer(InAppWebViewController controller) {
     _cancelOneLinkCutoff();
     _oneLinkCutoffTimer = Timer(const Duration(seconds: 15), () async {
@@ -588,8 +596,13 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
       if (host.contains('onelink.shein.com')) return;
       final String country = '${m['detectedCountry'] ?? ''}'.trim();
       final String currency = '${m['detectedCurrency'] ?? ''}'.trim().toUpperCase();
-      final bool isSaudi = m['isSaudi'] == true ||
-          (_isOfficialSaudiUrl(url) && (currency.isEmpty || currency == 'SAR'));
+      final bool foreignCountry = country.isNotEmpty &&
+          !SaudiSharedCartWebViewHelper.isSaudiCountryLabel(country);
+      final bool foreignCurrency =
+          currency.isNotEmpty && currency != 'SAR';
+      final bool isSaudi = m['isSaudi'] == true &&
+          !foreignCountry &&
+          !foreignCurrency;
       if (!mounted) return;
       setState(() {
         if (url.isNotEmpty) _currentShortUrl = _formatShortUrl(url);
@@ -598,10 +611,23 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
         _detectedCurrency = currency;
       });
 
+      // إذا فتح شي إن على دولة غير السعودية (مثل البحرين) رغم m.shein.com/ar، نفتح محدد الدولة لاختيار السعودية تلقائياً مرة واحدة
+      if (foreignCountry && !_autoCountrySwitchTried) {
+        _autoCountrySwitchTried = true;
+        await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies(force: true);
+        try {
+          await controller.evaluateJavascript(
+            source:
+                'if (typeof window.ysForceSaudiCurrencyCookies === "function") { window.ysForceSaudiCurrencyCookies(); } if (typeof window.ysOpenCountrySettings === "function") { window.ysOpenCountrySettings(); }',
+          );
+        } catch (_) {}
+        Future<void>.delayed(const Duration(milliseconds: 2200), () async {
+          if (mounted) await _detectStoreRegionInPage(controller);
+        });
+      }
+
       // إذا فتح شي إن فعلياً بعملة أجنبية (مثل BHD أو USD)، نحدّث الكوكيز والرابط بصمت على نفس المسار
-      final bool explicitForeignCurrency =
-          currency.isNotEmpty && currency != 'SAR';
-      if (explicitForeignCurrency && url.isNotEmpty && _silentSarFixCount < 2) {
+      if (foreignCurrency && url.isNotEmpty && _silentSarFixCount < 2) {
         final String pathKey = Uri.tryParse(url)?.path ?? url;
         if (_silentSarFixedPaths.add(pathKey)) {
           _silentSarFixCount++;
@@ -617,14 +643,23 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
   Future<void> _openCountrySettingsInPage() async {
     final InAppWebViewController? c = _webViewController;
     if (c == null) return;
+    await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies(force: true);
     try {
       final String curUrl = (await c.getUrl())?.toString() ?? '';
       if (curUrl.isNotEmpty && !_isJumpHostUrl(curUrl)) {
-        await SaudiSharedCartWebViewHelper.forceSaudiCurrencyOnCurrentPath(
-          c,
-          curUrl,
-        );
-        return;
+        final String samePathSaudi =
+            SheinLinkResolver.forceCurrencySarOnSamePath(curUrl);
+        if (samePathSaudi.isNotEmpty &&
+            samePathSaudi != curUrl &&
+            (!_isOfficialSaudiUrl(curUrl) ||
+                (_detectedCurrency.trim().isNotEmpty &&
+                    _detectedCurrency.trim().toUpperCase() != 'SAR'))) {
+          await SaudiSharedCartWebViewHelper.forceSaudiCurrencyOnCurrentPath(
+            c,
+            curUrl,
+          );
+          return;
+        }
       }
     } catch (_) {}
     try {
@@ -632,6 +667,9 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
         source:
             'typeof window.ysOpenCountrySettings === "function" ? window.ysOpenCountrySettings() : "FALLBACK";',
       );
+      Future<void>.delayed(const Duration(milliseconds: 2200), () async {
+        if (mounted) await _detectStoreRegionInPage(c);
+      });
       final String res = '${raw ?? ''}'.trim();
       if (res == 'FALLBACK' || res.isEmpty) {
         Get.snackbar(
@@ -1378,7 +1416,7 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
               icon: const Icon(Icons.shopping_bag_outlined, color: Colors.white, size: 20),
               onPressed: () async {
                 final String curUp = _detectedCurrency.trim().toUpperCase();
-                if (curUp.isNotEmpty && curUp != 'SAR') {
+                if (!_isCurrentPageSaudi || (curUp.isNotEmpty && curUp != 'SAR')) {
                   await _openCountrySettingsInPage();
                   return;
                 }
@@ -1638,30 +1676,34 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                           : <String, dynamic>{};
                       final String payloadCur =
                           '${payload['detectedCurrency'] ?? ''}'.trim().toUpperCase();
+                      final String payloadCountry =
+                          '${payload['detectedCountry'] ?? ''}'.trim();
                       final String payloadUrl = '${payload['url'] ?? ''}'.trim();
                       final bool explicitForeignCur =
                           payloadCur.isNotEmpty && payloadCur != 'SAR';
-                      final bool payloadSaudi = !explicitForeignCur &&
-                          (payload['saudiStore'] != false ||
-                              _isCurrentPageSaudi ||
-                              _isOfficialSaudiUrl(payloadUrl));
+                      final bool explicitForeignCountry = payloadCountry.isNotEmpty &&
+                          !SaudiSharedCartWebViewHelper.isSaudiCountryLabel(payloadCountry);
+                      final bool payloadSaudi = payload['saudiStore'] == true &&
+                          !explicitForeignCur &&
+                          !explicitForeignCountry;
                       if (!payloadSaudi) {
-                        final String country = '${payload['detectedCountry'] ?? ''}'.trim();
-                        final String currency = '${payload['detectedCurrency'] ?? ''}'.trim();
                         if (mounted) {
                           setState(() {
                             _isCurrentPageSaudi = false;
-                            if (country.isNotEmpty) _detectedCountry = country;
-                            if (currency.isNotEmpty) _detectedCurrency = currency;
+                            if (payloadCountry.isNotEmpty) _detectedCountry = payloadCountry;
+                            if (payloadCur.isNotEmpty) _detectedCurrency = payloadCur;
                           });
                         }
-                        if (payloadUrl.isNotEmpty) {
-                          await SaudiSharedCartWebViewHelper.forceSaudiCurrencyOnCurrentPath(
-                            controller,
-                            payloadUrl,
-                          );
-                        }
-                        return <String, dynamic>{'status': 'forced_saudi_currency'};
+                        final String regionDesc = payloadCountry.isNotEmpty
+                            ? payloadCountry
+                            : (payloadCur.isNotEmpty ? payloadCur : 'دولة أخرى');
+                        Get.snackbar(
+                          'المتجر ليس على السعودية ($regionDesc)',
+                          'اضغط "ضبط السعودية" واختر المملكة العربية السعودية (SAR) قبل استيراد السلة',
+                          duration: const Duration(seconds: 4),
+                        );
+                        await _openCountrySettingsInPage();
+                        return <String, dynamic>{'status': 'blocked_non_saudi'};
                       }
                       final imported =
                           await SaudiSharedCartWebViewHelper.importLiveCartPayloadToAppCart(payload);
@@ -1776,6 +1818,13 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                     source: 'window.__selooUrls = [$list];',
                   );
                 }
+                final bool showNativeBarNow = _autoSaudiLiveCart ||
+                    _shareCartUrl != null ||
+                    !_isCurrentPageSaudi ||
+                    _isCartOrShareUrl(currentUrlStr);
+                await controller.evaluateJavascript(
+                  source: 'window.__ysNativeBottomBarActive = $showNativeBarNow;',
+                );
                 final script = await _bridgeController.loadOverlayScript();
                 await controller.evaluateJavascript(source: script);
                 try {
@@ -1964,7 +2013,10 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
           ),
         ],
       ),
-      bottomNavigationBar: (_autoSaudiLiveCart || _shareCartUrl != null || !_isCurrentPageSaudi)
+      bottomNavigationBar: (_autoSaudiLiveCart ||
+              _shareCartUrl != null ||
+              !_isCurrentPageSaudi ||
+              _isCartOrShareUrl(_currentShortUrl))
           ? SaudiSharedCartBottomBar(
               isSaudiStore: _isCurrentPageSaudi,
               isBusy: _transferringSharedCart,
@@ -1973,7 +2025,7 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                 final c = _webViewController;
                 if (c == null) return;
                 final String curUp = _detectedCurrency.trim().toUpperCase();
-                if (curUp.isNotEmpty && curUp != 'SAR') {
+                if (!_isCurrentPageSaudi || (curUp.isNotEmpty && curUp != 'SAR')) {
                   await _openCountrySettingsInPage();
                   return;
                 }

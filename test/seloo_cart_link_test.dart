@@ -256,6 +256,66 @@ void main() {
       expect(find.text('استيراد الأسعار السعودية الحية (SAR)'), findsOneWidget);
       expect(find.text('السلة 🛒'), findsOneWidget);
     });
+
+    testWidgets('يعرض تحذير البحرين وزر ضبط السعودية عندما يكون isSaudiStore=false',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: Column(
+                children: <Widget>[
+                  SaudiSharedCartWebViewBanner(
+                    isSaudiStore: false,
+                    currentShortUrl: 'm.shein.com/ar/cart/share/landing',
+                    detectedRegionLabel: 'Bahrain · SAR',
+                    onOpenCountrySettings: () {},
+                  ),
+                ],
+              ),
+              bottomNavigationBar: SaudiSharedCartBottomBar(
+                isSaudiStore: false,
+                onOpenCountrySettings: () {},
+                onTransferAndExtract: () {},
+                onOpenSaudiCart: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('ضبط السعودية'), findsOneWidget);
+      expect(find.text('ضبط السعودية أولاً (SA · SAR)'), findsOneWidget);
+      expect(find.text('السلة 🛒'), findsOneWidget);
+    });
+
+    test('يرفض استيراد السلة إذا كانت الدولة البحرين أو غير السعودية', () async {
+      expect(SaudiSharedCartWebViewHelper.isSaudiCountryLabel('Bahrain'), isFalse);
+      expect(SaudiSharedCartWebViewHelper.isSaudiCountryLabel('البحرين'), isFalse);
+      expect(SaudiSharedCartWebViewHelper.isSaudiCountryLabel('السعودية'), isTrue);
+      expect(SaudiSharedCartWebViewHelper.isSaudiCountryLabel('SA'), isTrue);
+
+      final res = await SaudiSharedCartWebViewHelper.importLiveCartPayloadToAppCart(
+        <String, dynamic>{
+          'saudiStore': false,
+          'detectedCountry': 'Bahrain',
+          'detectedCurrency': 'SAR',
+          'items': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'goodsId': '123456',
+              'title': 'فستان اختبار',
+              'cartPriceSar': 78.58,
+              'qty': 1,
+            },
+          ],
+        },
+      );
+      expect(res.importedCount, 0);
+      expect(res.totalSar, 0.0);
+    });
   });
 
 }

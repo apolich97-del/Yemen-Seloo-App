@@ -17,10 +17,12 @@
     try {
       if (!text || typeof text !== 'string' || text.length > 5000000) return;
       var uu = String(url || '');
+      if (/recommend|guess|similar|related|also[_-]?like|history|recent|browse|discover|feed|hot[_-]?sale|banner|track|metrics|rec[_-]?list/i.test(uu)) {
+        return;
+      }
       var isRelevant =
-        /cart\/share\/landing|order\/cart\/share|bff-api.*cart|cart.*info|cart.*list|goods|product/i.test(uu) ||
-        text.indexOf('goods_id') !== -1 ||
-        text.indexOf('goodsId') !== -1;
+        /cart\/share\/landing|order\/cart\/share|bff-api.*(?:cart|bag)|cart.*(?:info|list|detail|get)/i.test(uu);
+      if (!isRelevant) return;
       if (!isRelevant) return;
       window.__ysApiEntries.push({ url: uu, text: text });
       if (window.__ysApiEntries.length > 28) window.__ysApiEntries.shift();
@@ -166,7 +168,9 @@
         : (rawText.amountWithSymbol !== undefined ? rawText.amountWithSymbol : '')));
       return parseSarPrice(nested);
     }
-    var cleaned = String(rawText)
+    var rawStr = String(rawText);
+    if (/%|٪/.test(rawStr)) return 0;
+    var cleaned = rawStr
       .replace(/[\u0660-\u0669]/g, function (d) { return String(d.charCodeAt(0) - 1632); })
       .replace(/,/g, '');
     var m = cleaned.match(/(\d+(?:\.\d{1,2})?)/);
@@ -237,14 +241,18 @@
         var el = els[j];
         var cls = (el.className || '').toString().toLowerCase();
         var tag = (el.tagName || '').toLowerCase();
-        if (tag === 'del' || tag === 's' || cls.indexOf('origin') !== -1 || cls.indexOf('retail') !== -1 || cls.indexOf('line-through') !== -1) {
+        if (tag === 'del' || tag === 's' || cls.indexOf('origin') !== -1 || cls.indexOf('retail') !== -1 || cls.indexOf('line-through') !== -1 || cls.indexOf('save') !== -1) {
           continue;
         }
         var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
         if (cs && cs.textDecorationLine && cs.textDecorationLine.indexOf('line-through') !== -1) {
           continue;
         }
-        var p = parseSarPrice(el.innerText || el.textContent);
+        var elTxt = String(el.innerText || el.textContent || '').trim();
+        if (!elTxt || /%|٪|وفّر|وفر|توفير|خصم|كوبون|قسيم|save|saving|\boff\b|coupon/i.test(elTxt)) {
+          continue;
+        }
+        var p = parseSarPrice(elTxt);
         if (p > 0 && p < 50000) candidates.push(p);
       }
     }
@@ -299,9 +307,11 @@
   function pickJsonLiveAndRetailPrice(obj) {
     if (!obj || typeof obj !== 'object') return { priceSar: 0, retailPriceSar: 0 };
     var liveKeys = [
+      'estimatedPrice', 'estimated_price', 'estimatePrice', 'finalPrice', 'final_price',
+      'actualPrice', 'actual_price', 'cartPrice', 'cart_price',
       'salePrice', 'sale_price', 'showUnitPriceInfo', 'priceData',
       'promotionPrice', 'promotion_price', 'specialPrice', 'special_price',
-      'unitPrice', 'unit_price', 'actualPrice', 'actual_price',
+      'unitPrice', 'unit_price',
       'sku_sale_price', 'skuSalePrice', 'goods_price', 'goodsPrice',
       'priceInfo', 'price', 'discountPrice', 'discount_price'
     ];
@@ -314,7 +324,7 @@
       var val = obj[liveKeys[i]];
       if (!val) continue;
       if (typeof val === 'object') {
-        var nestedLive = parseSarPrice(val.unitPrice || val.salePrice || val.promotionPrice || val.specialPrice || val.amount || val.price || val.amountWithSymbol);
+        var nestedLive = parseSarPrice(val.estimatedPrice || val.estimatePrice || val.finalPrice || val.actualPrice || val.unitPrice || val.salePrice || val.promotionPrice || val.specialPrice || val.amount || val.price || val.amountWithSymbol);
         if (nestedLive > 0) { live = nestedLive; break; }
       } else {
         var directLive = parseSarPrice(val);
@@ -359,42 +369,57 @@
 
   function extractItemsFromApiPayloads() {
     var rawSources = [];
-    function pushEntry(url, text) {
+    function pushEntry(url, text, fallbackScore) {
       if (!text) return;
-      var score = /cart\/share\/landing|order\/cart\/share/i.test(String(url || '')) ? 3
-        : (/bff-api.*cart|cart\/info|cart\/list/i.test(String(url || '')) ? 2 : 1);
-      rawSources.push({ score: score, data: text });
+      var uStr = String(url || '');
+      if (/recommend|guess|similar|related|also[_-]?like|history|recent|browse|discover|feed|hot[_-]?sale|banner|track|rec[_-]?list/i.test(uStr)) {
+        return;
+      }
+      var isShareCart = /cart\/share\/landing|order\/cart\/share/i.test(uStr);
+      var isCartApi = /bff-api.*(?:cart|bag)|cart\/(?:info|list|detail|get)/i.test(uStr);
+      var score = isShareCart ? 4 : (isCartApi ? 3 : (fallbackScore || 1));
+      rawSources.push({ score: score, isAuthoritative: isShareCart || isCartApi, data: text });
     }
 
     var ysList = window.__ysApiEntries || [];
-    for (var i = 0; i < ysList.length; i++) pushEntry(ysList[i].url, ysList[i].text);
+    for (var i = 0; i < ysList.length; i++) pushEntry(ysList[i].url, ysList[i].text, 1);
     var selooEntries = window.__selooApiEntries || [];
-    for (var j = 0; j < selooEntries.length; j++) pushEntry(selooEntries[j].url, selooEntries[j].text);
+    for (var j = 0; j < selooEntries.length; j++) pushEntry(selooEntries[j].url, selooEntries[j].text, 1);
     var selooLegacy = window.__selooApi || [];
-    for (var k = 0; k < selooLegacy.length; k++) pushEntry('', selooLegacy[k]);
+    for (var k = 0; k < selooLegacy.length; k++) pushEntry('', selooLegacy[k], 1);
 
     try {
-      if (window.__INITIAL_STATE__) rawSources.push({ score: 2, data: window.__INITIAL_STATE__ });
-      if (window.__NEXT_DATA__) rawSources.push({ score: 2, data: window.__NEXT_DATA__ });
+      if (window.__INITIAL_STATE__) rawSources.push({ score: 2, isAuthoritative: false, data: window.__INITIAL_STATE__ });
+      if (window.__NEXT_DATA__) rawSources.push({ score: 2, isAuthoritative: false, data: window.__NEXT_DATA__ });
       var nextScript = document.getElementById('__NEXT_DATA__');
-      if (nextScript && nextScript.textContent) rawSources.push({ score: 2, data: nextScript.textContent });
+      if (nextScript && nextScript.textContent) rawSources.push({ score: 2, isAuthoritative: false, data: nextScript.textContent });
     } catch (_) {}
 
-    // Prioritize /bff-api/order/cart/share/landing responses first
+    // Prioritize /bff-api/order/cart/share/landing and /bff-api/.../cart responses first
     rawSources.sort(function (a, b) { return b.score - a.score; });
 
     var extracted = [];
     var seenKeys = {};
+
+    function isNonCartKeyName(keyName) {
+      if (!keyName) return false;
+      return /(?:recommend|guess[_-]?you|guess|also[_-]?like|you[_-]?may|similar|related|history|browse|recent|suggest|ranking|feed|discover|hot[_-]?(?:goods|products|sale)|flash|banner|rec[_-]?list|may[_-]?like|wishlist|favorite|collect|cross[_-]?sell|upsell|add[_-]?on|outofstock|soldout|invalid[_-]?(?:goods|list|products|items))/i.test(String(keyName));
+    }
+
+    function isCartBranchKeyName(keyName) {
+      if (!keyName) return false;
+      return /(?:normalProducts|normal_products|otherProducts|other_products|cartList|cart_list|validList|valid_list|goodsList|goods_list|productList|product_list|shareGoods|share_goods|groupGoods|group_goods|cartGoods|cart_goods|bagList|bag_list|skuList|sku_list|orderItems|order_items|shareInfo|cartInfo|cart_info|groupList|group_list|storeList|store_list|shopList|shop_list|packageList|package_list|cartItems|cart_items|selectedGoods|cartData)/i.test(String(keyName));
+    }
 
     function isExcludedKeyName(keyName) {
       if (!keyName) return false;
       return /(?:^|_)(?:other_?(?:products|goods|items|list)|ineligible|invalid_?(?:products|goods|items)|un_?coupon|no_?coupon|cant_?coupon|excluded_?(?:products|goods|items)|coupon_?excluded)(?:$|_)/i.test(String(keyName));
     }
 
-    function walk(node, depth, inExcludedBranch) {
-      if (!node || typeof node !== 'object' || depth > 11 || extracted.length > 250) return;
+    function walk(node, depth, inExcludedBranch, inCartBranch) {
+      if (!node || typeof node !== 'object' || depth > 11 || extracted.length > 200) return;
       if (Array.isArray(node)) {
-        for (var idx = 0; idx < node.length; idx++) walk(node[idx], depth + 1, Boolean(inExcludedBranch));
+        for (var idx = 0; idx < node.length; idx++) walk(node[idx], depth + 1, Boolean(inExcludedBranch), Boolean(inCartBranch));
         return;
       }
 
@@ -403,12 +428,13 @@
       var title = String(node.goods_name || node.goodsName || node.goodsTitle || node.goods_title || node.title || '').trim();
       var priceInfo = pickJsonLiveAndRetailPrice(node);
 
-      if (gid.length >= 5 && title && priceInfo.priceSar > 0) {
+      if (inCartBranch && gid.length >= 5 && title && priceInfo.priceSar > 0) {
         var sku = String(node.sku_code || node.skuCode || node.goods_sn || node.goodsSn || node.sku || gid).trim();
         var qtyRaw = parseInt(node.quantity || node.buyCount || node.goods_num || node.qty || node.count || 1, 10);
         var qty = (!isNaN(qtyRaw) && qtyRaw > 0 && qtyRaw < 100) ? qtyRaw : 1;
         var cs = extractAttrColorSize(node);
-        var dedupeKey = gid + '|' + sku + '|' + cs.size;
+        var variantSig = (sku && sku !== gid) ? sku : (cs.color.toLowerCase() + '|' + cs.size.toLowerCase());
+        var dedupeKey = gid + '|' + variantSig;
         if (!seenKeys[dedupeKey]) {
           seenKeys[dedupeKey] = true;
           var img = normalizeImgUrl(node.goods_img || node.goodsImg || node.goodsThumb || node.goods_thumb || node.imageUrl || node.img || '');
@@ -447,35 +473,110 @@
             isCouponEligible: eligible
           });
         }
+        // Do not recurse into child sub-objects of an extracted product item
+        return;
       }
 
       var keys = Object.keys(node);
       for (var m = 0; m < keys.length; m++) {
         var kName = keys[m];
+        if (isNonCartKeyName(kName)) continue;
         var val = node[kName];
         if (val && typeof val === 'object') {
-          walk(val, depth + 1, Boolean(inExcludedBranch || isExcludedKeyName(kName)));
+          walk(
+            val,
+            depth + 1,
+            Boolean(inExcludedBranch || isExcludedKeyName(kName)),
+            Boolean(inCartBranch || isCartBranchKeyName(kName))
+          );
         }
       }
     }
 
+    var gotAuthoritative = false;
     for (var s = 0; s < rawSources.length; s++) {
+      if (gotAuthoritative && !rawSources[s].isAuthoritative) break;
       try {
         var raw = rawSources[s].data;
         var parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        walk(parsed, 0, false);
+        var beforeLen = extracted.length;
+        walk(parsed, 0, false, false);
+        if (rawSources[s].isAuthoritative && extracted.length > beforeLen) {
+          gotAuthoritative = true;
+        }
       } catch (_) {}
     }
 
     return extracted;
   }
 
+  function isRecommendationSection(el) {
+    var cur = el;
+    var depth = 0;
+    var recAttrRe = /recommend|recommand|guess|similar|related|also[-_]?like|you[-_]?may|hot[-_]?sale|history|recent|browse|discover|feed|rec[-_]?list|rec[-_]?wrap|swiper|carousel|like[-_]?list/i;
+    var recTextRe = /قد يعجبك|توصيات|مقترح|مقترحات|منتجات مشابهة|شاهدت مؤخراً|وصل حديثاً|الأكثر مبيعاً|you may also like|guess you like|recommend|similar|related|recently viewed|frequently bought/i;
+    while (cur && depth < 8) {
+      var cls = (cur.className || '').toString();
+      var cid = (cur.id || '').toString();
+      var sec = (cur.getAttribute && (cur.getAttribute('data-section') || cur.getAttribute('aria-label') || cur.getAttribute('data-testid'))) || '';
+      if (recAttrRe.test(cls + ' ' + cid + ' ' + sec)) return true;
+      var heading = cur.querySelector ? cur.querySelector('h1, h2, h3, h4, [class*="section-title" i], [class*="group-title" i], [class*="module-title" i]') : null;
+      if (heading) {
+        var ht = (heading.innerText || '').trim();
+        if (ht && ht.length < 120 && recTextRe.test(ht)) return true;
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    return false;
+  }
+
+  function countDistinctGoodsIdsInside(node) {
+    if (!node || !node.querySelectorAll) return 0;
+    var ids = {};
+    var count = 0;
+    var els = node.querySelectorAll('[data-goods-id], [data-goodsid], a[href*="-p-"], a[href*="pdsearch/"]');
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var g = el.getAttribute('data-goods-id') || el.getAttribute('data-goodsid') || '';
+      if (!g && el.href) {
+        var m = el.href.match(/(?:-p-|pdsearch\/)(\d{5,})/);
+        if (m) g = m[1];
+      }
+      g = String(g || '').replace(/\D/g, '');
+      if (g.length >= 5 && !ids[g]) {
+        ids[g] = true;
+        count++;
+        if (count > 2) return count;
+      }
+    }
+    return count;
+  }
+
   function extractFromDom(cfg) {
     var seen = {};
+    var seenTitlePrice = {};
+    var capturedNodes = [];
     var items = [];
+
+    function overlapsCaptured(node) {
+      for (var i = 0; i < capturedNodes.length; i++) {
+        var prev = capturedNodes[i];
+        if (prev === node || prev.contains(node) || node.contains(prev)) return true;
+      }
+      return false;
+    }
 
     function inspectNode(node) {
       if (!node || node.nodeType !== 1) return;
+      if (overlapsCaptured(node)) return;
+      if (isRecommendationSection(node)) return;
+      if (countDistinctGoodsIdsInside(node) > 2) return;
+      try {
+        var rect = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+        if (rect && (rect.width < 40 || rect.height < 40)) return;
+      } catch (_) {}
+
       var titleEl = node.querySelector('[class*="title"], [class*="name"], a[title]');
       var qtyEl = node.querySelector('input[type="number"], [class*="qty-num"], [class*="quantity"], [class*="count"]');
       var sizeEl = node.querySelector('[class*="size"], [class*="attr"], [class*="spec"], [class*="sku"]');
@@ -486,14 +587,12 @@
       }
       var priceInfo = pickLiveAndRetailPrice(node);
       var priceSar = priceInfo.priceSar;
-      if (!title || priceSar <= 0) return;
+      if (!title || title.length < 4 || priceSar <= 0) return;
 
       var idInfo = extractGoodsIdAndSku(node);
       var sku = idInfo.sku || ('YS-' + (items.length + 1));
       var goodsId = idInfo.goodsId || '';
-      var dedupeKey = (goodsId || sku) + '|' + title;
-      if (seen[dedupeKey]) return;
-      seen[dedupeKey] = true;
+      var normTitle = title.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 60);
 
       var qty = 1;
       if (qtyEl) {
@@ -505,6 +604,16 @@
       var attrParts = attrText.split(/\s*[\/|،]\s*/).filter(Boolean);
       var color = attrParts.length >= 2 ? attrParts[0] : '';
       var size = attrParts.length >= 2 ? attrParts[1] : attrText;
+
+      var variantSig = (sku && sku !== goodsId && sku.indexOf('YS-') !== 0)
+        ? sku
+        : (color.toLowerCase() + '|' + size.toLowerCase());
+      var dedupeKey = (goodsId || normTitle) + '|' + variantSig;
+      var tpKey = normTitle + '|' + priceSar;
+      if (seen[dedupeKey] || seenTitlePrice[tpKey]) return;
+      seen[dedupeKey] = true;
+      seenTitlePrice[tpKey] = true;
+      capturedNodes.push(node);
 
       var eligible = !isExcludedSection(node, cfg.otherItemsKeywords);
       items.push({
@@ -576,7 +685,7 @@
     if (!raw) return '';
     if (raw.indexOf('\uFDFC') !== -1) return 'SAR';
     var s = raw.toUpperCase();
-    if (/\bBHD\b|د\.ب/.test(s)) return 'BHD';
+    if (/\bBHD\b|\bBD\s*\d|\d\s*BD\b|د\.ب/.test(s)) return 'BHD';
     if (/\bAED\b|د\.إ/.test(s)) return 'AED';
     if (/\bKWD\b|د\.ك/.test(s)) return 'KWD';
     if (/\bOMR\b|ر\.ع/.test(s)) return 'OMR';
@@ -607,10 +716,18 @@
   window.ysForceSaudiCurrencyCookies = function () {
     try {
       var opts = '; path=/; max-age=2592000; SameSite=Lax';
-      document.cookie = 'currency=SAR' + opts + '; domain=.shein.com';
-      document.cookie = 'country=SA' + opts + '; domain=.shein.com';
-      document.cookie = 'currency=SAR' + opts;
-      document.cookie = 'country=SA' + opts;
+      var pairs = [
+        'currency=SAR',
+        'app_currency=SAR',
+        'country=SA',
+        'localcountry=SA',
+        'local_country=SA',
+        'language=ar'
+      ];
+      for (var i = 0; i < pairs.length; i++) {
+        document.cookie = pairs[i] + opts + '; domain=.shein.com';
+        document.cookie = pairs[i] + opts;
+      }
       return JSON.stringify({ ok: true, href: String(window.location.href || '') });
     } catch (e) {
       return JSON.stringify({ ok: false, error: String(e) });
@@ -624,6 +741,10 @@
       var path = String(window.location.pathname || '').toLowerCase();
       var sp = new URLSearchParams(window.location.search || '');
       var gb = window.gbCommonInfo || window.gbRawData || {};
+      var addrInfo = (gb.contextForSSR && gb.contextForSSR.userAddressInfo) ||
+        gb.userAddressInfo ||
+        (gb.commonInfo && gb.commonInfo.userAddressInfo) ||
+        {};
 
       var cookieCurrency = (readCookieValue('currency') || readCookieValue('app_currency') || '').toUpperCase();
       var cookieCountry = readCookieValue('country') || readCookieValue('local_country') || readCookieValue('geo_country') || '';
@@ -632,7 +753,26 @@
       var paramCountry = String(sp.get('country') || '').toUpperCase();
 
       var gbCurrency = String(gb.currency || gb.currencyCode || '').toUpperCase();
-      var gbCountry = String(gb.countryName || gb.countryCode || gb.siteCode || '');
+      var gbCountryId = String(addrInfo.countryId || gb.countryId || '').trim();
+      var gbCountry = String(
+        addrInfo.countryName ||
+        addrInfo.displayAddress ||
+        addrInfo.value ||
+        gb.countryName ||
+        gb.countryCode ||
+        gb.siteCode ||
+        (gbCountryId === '17' ? 'Bahrain' : '')
+      );
+
+      var headerAddrTexts = [];
+      var addrNodes = document.querySelectorAll(
+        '.area-selector-entrance, .header-address, .header-address__text, [aria-label="موقعك"], [class*="area-selector" i]'
+      );
+      for (var a = 0; a < addrNodes.length && a < 8; a++) {
+        var at = (addrNodes[a].innerText || addrNodes[a].getAttribute('aria-label') || '').trim();
+        if (at && at.length <= 120) headerAddrTexts.push(at);
+      }
+      var headerAddrBlob = headerAddrTexts.join(' | ');
 
       var switcherTexts = [];
       var switcherNodes = document.querySelectorAll(
@@ -668,15 +808,23 @@
       else if (host.indexOf('uk.') === 0) hostCountry = 'UK';
       else if (host.indexOf('eur.') === 0) hostCountry = 'Europe';
 
+      var headerCountry = detectCountryFromText(headerAddrBlob);
+      var gbDetectedCountry = detectCountryFromText(gbCountry);
       var detectedCountry = hostCountry ||
+        headerCountry ||
+        gbDetectedCountry ||
         detectCountryFromText(switcherBlob) ||
-        detectCountryFromText(gbCountry) ||
         detectCountryFromText(cookieCountry) ||
         (paramCountry === 'SA' ? 'السعودية' : (paramCountry || ''));
 
       var isOfficialSaudiHost = isSaudiHostOrMobileAr(host, path);
+      var isForeignDetectedCountry = Boolean(
+        detectedCountry &&
+        detectedCountry !== 'السعودية' &&
+        detectedCountry !== 'SA'
+      );
 
-      if (!detectedCurrency && (isOfficialSaudiHost || cookieCurrency === 'SAR') && (!detectedCountry || detectedCountry === 'السعودية' || detectedCountry === 'SA')) {
+      if (!detectedCurrency && (isOfficialSaudiHost || cookieCurrency === 'SAR') && !isForeignDetectedCountry) {
         detectedCurrency = 'SAR';
       }
       if (!detectedCountry && (isOfficialSaudiHost || detectedCurrency === 'SAR' || cookieCurrency === 'SAR') && !hostCountry) {
@@ -716,9 +864,58 @@
     }
   };
 
+  function tryAutoSelectSaudiInDrawer() {
+    try {
+      var containers = document.querySelectorAll(
+        '[role="dialog"], [class*="drawer" i], [class*="sheet" i], [class*="popup" i], [class*="modal" i], [class*="area" i], [class*="country" i]'
+      );
+      var scopeList = containers.length ? containers : [document.body];
+      var saudiPattern = /^(?:السعودية|المملكة العربية السعودية|saudi arabia|ksa)(?:\s*.*)?$/i;
+      var clicked = false;
+      for (var c = 0; c < scopeList.length && !clicked; c++) {
+        var root = scopeList[c];
+        if (!root || !root.querySelectorAll) continue;
+        var opts = root.querySelectorAll('li, [role="option"], [role="button"], button, a, div, span, p');
+        for (var i = 0; i < opts.length; i++) {
+          var el = opts[i];
+          var txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+          if (!txt || txt.length > 60) continue;
+          if (/bahrain|البحرين/i.test(txt)) continue;
+          if (saudiPattern.test(txt)) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            el.click();
+            clicked = true;
+            break;
+          }
+        }
+      }
+      if (clicked) {
+        setTimeout(function () {
+          try {
+            var confirms = document.querySelectorAll('button, [role="button"]');
+            for (var j = 0; j < confirms.length; j++) {
+              var bt = (confirms[j].innerText || '').replace(/\s+/g, ' ').trim();
+              if (/^(?:تأكيد|حفظ|موافق|تم|confirm|save|apply|done)$/i.test(bt)) {
+                confirms[j].click();
+                break;
+              }
+            }
+          } catch (_) {}
+        }, 350);
+      }
+      return clicked;
+    } catch (_) {
+      return false;
+    }
+  }
+
   window.ysOpenCountrySettings = function () {
     try {
       var selectors = [
+        '.area-selector-entrance',
+        '.header-address',
+        '[aria-label="موقعك"]',
+        '[class*="area-selector" i]',
         '[class*="country-switch" i]',
         '[class*="site-switch" i]',
         '[class*="region-switch" i]',
@@ -738,9 +935,11 @@
       ];
       for (var i = 0; i < selectors.length; i++) {
         var el = document.querySelector(selectors[i]);
-        if (el && el.offsetParent !== null) {
+        if (el && (el.offsetParent !== null || el.getBoundingClientRect().height > 0)) {
           el.scrollIntoView({ behavior: 'smooth', block: 'center' });
           el.click();
+          setTimeout(tryAutoSelectSaudiInDrawer, 450);
+          setTimeout(tryAutoSelectSaudiInDrawer, 950);
           return 'CLICKED_SWITCHER';
         }
       }
@@ -791,35 +990,69 @@
   };
 
 
+  function normTitleKey(t) {
+    return String(t || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40);
+  }
+
   function buildLiveCartResult() {
     var cfg = getCfg();
     var domItems = extractFromDom(cfg);
     var apiItems = extractItemsFromApiPayloads();
+    var curHref = String(window.location.href || '').toLowerCase();
+    var isSharedLanding = curHref.indexOf('/cart/share') !== -1 || curHref.indexOf('group_id=') !== -1;
     var items = [];
 
-    if (domItems.length > 0 && apiItems.length > 0) {
-      var apiByGid = {};
-      var usedGids = {};
-      for (var a = 0; a < apiItems.length; a++) {
-        if (apiItems[a].goodsId) apiByGid[apiItems[a].goodsId] = apiItems[a];
-      }
+    if (isSharedLanding && apiItems.length > 0) {
+      // On /cart/share/landing, /bff-api/order/cart/share/landing normalProducts is the exact ground-truth item list
+      var domByGid = {};
+      var domByTitle = {};
       for (var d = 0; d < domItems.length; d++) {
-        var di = domItems[d];
-        var match = di.goodsId ? apiByGid[di.goodsId] : null;
+        if (domItems[d].goodsId) domByGid[domItems[d].goodsId] = domItems[d];
+        var dt = normTitleKey(domItems[d].title);
+        if (dt) domByTitle[dt] = domItems[d];
+      }
+      for (var a = 0; a < apiItems.length; a++) {
+        var ai = Object.assign({}, apiItems[a]);
+        var dm = (ai.goodsId && domByGid[ai.goodsId]) || domByTitle[normTitleKey(ai.title)];
+        if (dm) {
+          if (!ai.imageUrl && dm.imageUrl) ai.imageUrl = dm.imageUrl;
+          if (!ai.productUrl && dm.productUrl) ai.productUrl = dm.productUrl;
+        }
+        items.push(ai);
+      }
+    } else if (domItems.length > 0 && apiItems.length > 0) {
+      // On /ar/cart, DOM reflects live guest cart discounts (-12%, -19%, etc.) while API enriches SKU/goodsId/image
+      var apiByGid = {};
+      var apiByTitle = {};
+      var matchedApiKeys = {};
+      for (var a2 = 0; a2 < apiItems.length; a2++) {
+        var apiItem = apiItems[a2];
+        if (apiItem.goodsId && !apiByGid[apiItem.goodsId]) apiByGid[apiItem.goodsId] = apiItem;
+        var at = normTitleKey(apiItem.title);
+        if (at && !apiByTitle[at]) apiByTitle[at] = apiItem;
+      }
+      for (var d2 = 0; d2 < domItems.length; d2++) {
+        var di = Object.assign({}, domItems[d2]);
+        var match = (di.goodsId && apiByGid[di.goodsId]) || apiByTitle[normTitleKey(di.title)] || null;
         if (match) {
-          usedGids[match.goodsId] = true;
-          if (!di.imageUrl) di.imageUrl = match.imageUrl;
-          if (!di.productUrl) di.productUrl = match.productUrl;
+          matchedApiKeys[(match.goodsId || '') + '|' + normTitleKey(match.title)] = true;
+          if (!di.goodsId && match.goodsId) di.goodsId = match.goodsId;
+          if (!di.imageUrl && match.imageUrl) di.imageUrl = match.imageUrl;
+          if (!di.productUrl && match.productUrl) di.productUrl = match.productUrl;
           if (!di.sku || di.sku.indexOf('YS-') === 0) di.sku = match.sku;
-          if (!di.color) di.color = match.color;
-          if (!di.size) di.size = match.size;
+          if (!di.color && match.color) di.color = match.color;
+          if (!di.size && match.size) di.size = match.size;
+          if (match.cartPriceSar > 0 && match.cartPriceSar < di.cartPriceSar) {
+            di.cartPriceSar = match.cartPriceSar;
+          }
         }
         items.push(di);
       }
-      // On virtualized shared-cart pages, include remaining items captured in /bff-api/order/cart/share/landing
       for (var r = 0; r < apiItems.length; r++) {
-        if (!usedGids[apiItems[r].goodsId]) {
-          items.push(apiItems[r]);
+        var rem = apiItems[r];
+        var rk = (rem.goodsId || '') + '|' + normTitleKey(rem.title);
+        if (!matchedApiKeys[rk]) {
+          items.push(rem);
         }
       }
     } else if (domItems.length > 0) {
