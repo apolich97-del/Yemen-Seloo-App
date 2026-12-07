@@ -171,6 +171,24 @@ void main() {
       expect(forcedSamePath, contains('currency=SAR'));
       expect(forcedSamePath, contains('country=SA'));
     });
+
+    test('يفك group_id المشفّر الأبجدي من HTML رابط onelink الحقيقي و sheinlink://', () {
+      const String tokenGid =
+          'gIzU1fCUxMnwqMnwwNXwzMXwwMDEwMDAxIzR8MTk3NjAwMjEwMDIjNHwxOTc2IzEwfDdlZDMwY2MzNWQjNTV8ZUU5dFlUVlNXSFpPV2xseGIwTlVib1dxQ0p2bHJxSmxBVGVDYnlFTGxJTT0';
+      const String onelinkHtml =
+          '<input id="url" value="https://api-shein.shein.com/h5/sharejump/appjump?onelink=62/69ra83e0wsi7&amp;shc=2_RFzhZK5IMzB&amp;localcountry=SA"/>'
+          '<input id="deeplink" value="sheinlink://applink/share_receiver?data=%7B%22group_id%22%3A%22'
+          '$tokenGid'
+          '%22%2C%22local_country%22%3A%22SA%22%2C%22cart_share%22%3A%221%22%2C%22shc%22%3A%222_RFzhZK5IMzB%22%7D"/>';
+      expect(SheinLinkResolver.groupIdIn(onelinkHtml), tokenGid);
+      expect(SheinLinkResolver.shcIn(onelinkHtml), '2_RFzhZK5IMzB');
+      final String? parsed = SheinLinkResolver.parseIntentOrSheinLink(
+        'sheinlink://applink/share_receiver?data=%7B%22group_id%22%3A%22$tokenGid%22%2C%22shc%22%3A%222_RFzhZK5IMzB%22%7D',
+      );
+      expect(parsed, isNotNull);
+      expect(parsed, contains('group_id=$tokenGid'));
+      expect(parsed, contains('shc=2_RFzhZK5IMzB'));
+    });
   });
 
 }

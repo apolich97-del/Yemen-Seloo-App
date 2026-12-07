@@ -761,11 +761,16 @@
 
   // ════════════════ السلة المشتركة: زر لكل منتج ════════════════
   function readGroupId() {
+    try {
+      var qp = new URLSearchParams(window.location.search || '');
+      var qGid = (qp.get('group_id') || qp.get('groupId') || '').trim();
+      if (qGid && qGid.length >= 6) return qGid;
+    } catch (_) {}
     var hay = window.location.href + ' ' + (document.documentElement ? document.documentElement.innerHTML.slice(0, 200000) : '');
-    var m = hay.match(/group_?[Ii]d[^0-9]{0,3}(\d{5,})/);
-    if (m) return m[1];
-    m = hay.match(/\/share\/(\d{5,})/);
-    return m ? m[1] : null;
+    var m = hay.match(/group_?[Ii]d(?:["'\s:=]|%3D)+([0-9A-Za-z_+=/-]{6,})/);
+    if (m && /\d/.test(m[1])) return m[1];
+    m = hay.match(/\/share\/([0-9A-Za-z_=-]{6,})/);
+    return (m && /\d/.test(m[1])) ? m[1] : null;
   }
 
   function mapProduct(it) {

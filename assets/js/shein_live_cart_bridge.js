@@ -872,13 +872,20 @@
   window.ysFetchSharedCartLanding = async function (groupId, shc) {
     try {
       var sp = new URLSearchParams(window.location.search || '');
-      var gid = String(groupId || sp.get('group_id') || sp.get('groupId') || '').replace(/\D/g, '');
+      var gid = String(groupId || sp.get('group_id') || sp.get('groupId') || '').trim();
       var shcVal = String(shc || sp.get('shc') || '').trim();
       if (!gid) return 'NO_GROUP_ID';
       var host = String(window.location.hostname || '').toLowerCase();
       var path = String(window.location.pathname || '').toLowerCase();
       if (host.indexOf('ar.shein.com') === -1 && host.indexOf('m.shein.com') === -1 && host.indexOf('www.shein.com') === -1) {
         return 'WRONG_HOST';
+      }
+
+      function hasShareProducts(obj) {
+        if (!obj || String(obj.code) !== '0' || !obj.info) return false;
+        var info = obj.info;
+        var arr = info.normalProducts || info.goodsList || info.productList || info.shareGoods || info.items || info.otherProducts;
+        return Array.isArray(arr) && arr.length > 0;
       }
 
       var endpoints = (host.indexOf('m.shein.com') !== -1 || path.indexOf('/ar') === 0)
@@ -888,26 +895,7 @@
       var fetchedOk = false;
       for (var epIdx = 0; epIdx < endpoints.length && !fetchedOk; epIdx++) {
         var baseEp = endpoints[epIdx];
-        var apiUrl = baseEp + '?group_id=' +
-          encodeURIComponent(gid) +
-          (shcVal ? '&shc=' + encodeURIComponent(shcVal) : '') +
-          '&_ver=1.1.8&_lang=ar';
         try {
-          var resp = await fetch(apiUrl, {
-            credentials: 'include',
-            headers: {
-              'AppCurrency': 'SAR',
-              'AppLanguage': 'ar'
-            }
-          });
-          var text = await resp.text();
-          storeApiEntry(apiUrl, text);
-          var parsed = null;
-          try { parsed = JSON.parse(text); } catch (_) {}
-          if (parsed && String(parsed.code) === '0') {
-            fetchedOk = true;
-            break;
-          }
           var postResp = await fetch(baseEp + '?_ver=1.1.8&_lang=ar', {
             method: 'POST',
             credentials: 'include',
@@ -922,7 +910,26 @@
           storeApiEntry(baseEp, postText);
           var postParsed = null;
           try { postParsed = JSON.parse(postText); } catch (_) {}
-          if (postParsed && String(postParsed.code) === '0') {
+          if (hasShareProducts(postParsed)) {
+            fetchedOk = true;
+            break;
+          }
+          var apiUrl = baseEp + '?group_id=' +
+            encodeURIComponent(gid) +
+            (shcVal ? '&shc=' + encodeURIComponent(shcVal) : '') +
+            '&_ver=1.1.8&_lang=ar';
+          var resp = await fetch(apiUrl, {
+            credentials: 'include',
+            headers: {
+              'AppCurrency': 'SAR',
+              'AppLanguage': 'ar'
+            }
+          });
+          var text = await resp.text();
+          storeApiEntry(apiUrl, text);
+          var parsed = null;
+          try { parsed = JSON.parse(text); } catch (_) {}
+          if (hasShareProducts(parsed)) {
             fetchedOk = true;
             break;
           }

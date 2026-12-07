@@ -283,12 +283,9 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
         } catch (_) {}
       }
 
-      final RegExpMatch? gid = RegExp(
-        r'group_?id[^0-9]{0,3}(\d{5,})',
-        caseSensitive: false,
-      ).firstMatch(s);
+      final String? gid = SheinLinkResolver.groupIdIn(s);
       if (gid != null) {
-        return SheinLinkResolver.landingUrl(gid.group(1)!);
+        return SheinLinkResolver.mobileLandingUrl(gid, shc: SheinLinkResolver.shcIn(s));
       }
     }
 
@@ -777,10 +774,24 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
         final bool synced =
             await _syncViaProxyAndWebView(raw, silentIfEmpty: true);
         if (!synced && mounted) {
-          setState(() {
-            _resolveError = res.error ??
-                'لم يُعثر على معرّف السلة داخل رابط onelink — يمكنك الاستيراد البديل عبر الوسيط';
-          });
+          final String? rawHttp =
+              RegExp(r'https?://[^\s<>")]+').firstMatch(raw)?.group(0);
+          if (rawHttp != null &&
+              rawHttp.toLowerCase().contains('onelink.shein.com') &&
+              _webViewController != null) {
+            _armOneLinkCutoffTimer(_webViewController!);
+            await _webViewController!.loadUrl(
+              urlRequest: URLRequest(
+                url: WebUri(rawHttp),
+                headers: SaudiSharedCartWebViewHelper.saudiHeaders,
+              ),
+            );
+          } else {
+            setState(() {
+              _resolveError = res.error ??
+                  'لم يُعثر على معرّف السلة داخل رابط onelink — يمكنك الاستيراد البديل عبر الوسيط';
+            });
+          }
         }
       }
     } catch (e) {
@@ -1743,7 +1754,9 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                   }
 
                   if (isSaudiHostOrMobileAr &&
-                      _isCurrentPageSaudi &&
+                      (_isCurrentPageSaudi ||
+                          _detectedCurrency.isEmpty ||
+                          _detectedCurrency.toUpperCase() == 'SAR') &&
                       (currentUrlStr.contains('/cart/share') ||
                           currentUrlStr.contains('group_id='))) {
                     final String gidArg = jsonEncode(

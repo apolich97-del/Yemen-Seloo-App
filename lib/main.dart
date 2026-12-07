@@ -128,10 +128,9 @@ String _extractSheinUrl(String text) {
     }
   }
 
-  final RegExpMatch? gidMatch =
-      RegExp(r'group_?id[^0-9]{0,3}(\d{5,})', caseSensitive: false).firstMatch(text);
-  if (gidMatch != null) {
-    return SheinLinkResolver.landingUrl(gidMatch.group(1)!);
+  final String? gid = SheinLinkResolver.groupIdIn(text);
+  if (gid != null) {
+    return SheinLinkResolver.mobileLandingUrl(gid, shc: SheinLinkResolver.shcIn(text));
   }
 
   return '';

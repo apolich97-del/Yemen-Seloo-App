@@ -14,13 +14,31 @@ class SheinLinkResolver {
   SheinLinkResolver._();
 
   static final RegExp _expandedGroupIdPattern = RegExp(
-    r'''(?:group_id|groupId)(?:\\"|["\s:=]|%3D)+(\d{6,})''',
+    r'''(?:group_id|groupId)(?:\\"|["\s:=]|%3D)+([0-9A-Za-z_+=/-]{6,})''',
     caseSensitive: false,
   );
   static final RegExp _groupIdPattern = RegExp(
-    r'(?:group_?[Ii]d|share_?[Ii]d)(?:%[0-9A-Fa-f]{2}|[^0-9A-Za-z_]){0,16}(\d{6,})',
+    r'(?:group_?[Ii]d|share_?[Ii]d)(?:%[0-9A-Fa-f]{2}|[^0-9A-Za-z_+=/-]){0,16}([0-9A-Za-z_+=/-]{6,})',
     caseSensitive: false,
   );
+
+  static bool _isValidGroupId(String val) {
+    final String v = val.trim();
+    if (v.length < 6) return false;
+    final String lower = v.toLowerCase();
+    if (lower == 'group_id' ||
+        lower == 'groupid' ||
+        lower == 'share_id' ||
+        lower == 'shareid' ||
+        lower == 'local_country' ||
+        lower == 'undefined' ||
+        lower == 'function' ||
+        lower == 'object') {
+      return false;
+    }
+    if (!RegExp(r'^[0-9A-Za-z_+=/-]+$').hasMatch(v)) return false;
+    return RegExp(r'\d').hasMatch(v);
+  }
   static final RegExp _shcPattern = RegExp(
     r'''shc(?:\\"|["\s:=]|%3D)+([0-9A-Za-z_]{3,})''',
     caseSensitive: false,
@@ -77,38 +95,57 @@ class SheinLinkResolver {
     return candidates;
   }
 
+  static String? _scanGroupIdInCandidate(String cand) {
+    final Uri? parsedUri = Uri.tryParse(cand.trim());
+    if (parsedUri != null && parsedUri.queryParameters.isNotEmpty) {
+      final String? qGid =
+          parsedUri.queryParameters['group_id'] ??
+          parsedUri.queryParameters['groupId'] ??
+          parsedUri.queryParameters['share_id'] ??
+          parsedUri.queryParameters['shareId'];
+      if (qGid != null && _isValidGroupId(qGid)) return qGid.trim();
+    }
+
+    for (final RegExpMatch em in _expandedGroupIdPattern.allMatches(cand)) {
+      final String val = em.group(1) ?? '';
+      if (_isValidGroupId(val)) return val.trim();
+    }
+
+    for (final RegExpMatch m in _groupIdPattern.allMatches(cand)) {
+      final String val = m.group(1) ?? '';
+      if (_isValidGroupId(val)) return val.trim();
+    }
+
+    final RegExpMatch? sharePath = RegExp(
+      r'/cart/share(?:/landing)?/([0-9A-Za-z_=-]{6,})',
+      caseSensitive: false,
+    ).firstMatch(cand);
+    if (sharePath != null) {
+      final String val = sharePath.group(1) ?? '';
+      if (_isValidGroupId(val)) return val.trim();
+    }
+    return null;
+  }
+
   static String? groupIdIn(String text) {
     if (text.trim().isEmpty) return null;
     for (final String cand in _decodeCandidates(text)) {
-      final RegExpMatch? expanded = _expandedGroupIdPattern.firstMatch(cand);
-      if (expanded != null) return expanded.group(1);
-
-      final RegExpMatch? m = _groupIdPattern.firstMatch(cand);
-      if (m != null) return m.group(1);
-
-      final RegExpMatch? sharePath = RegExp(
-        r'/cart/share(?:/landing)?/(\d{6,})',
-        caseSensitive: false,
-      ).firstMatch(cand);
-      if (sharePath != null) return sharePath.group(1);
+      final String? directMatch = _scanGroupIdInCandidate(cand);
+      if (directMatch != null) return directMatch;
 
       for (final RegExpMatch dp in _afDpPattern.allMatches(cand)) {
         final String inner = dp.group(1) ?? '';
         for (final String innerCand in _decodeCandidates(inner)) {
-          final RegExpMatch? em = _expandedGroupIdPattern.firstMatch(innerCand);
-          if (em != null) return em.group(1);
-          final RegExpMatch? gm = _groupIdPattern.firstMatch(innerCand);
-          if (gm != null) return gm.group(1);
+          final String? matched = _scanGroupIdInCandidate(innerCand);
+          if (matched != null) return matched;
         }
       }
 
       for (final RegExpMatch sl in _appLinkPattern.allMatches(cand)) {
         final String link = sl.group(0) ?? '';
         for (final String linkCand in _decodeCandidates(link)) {
-          final RegExpMatch? em = _expandedGroupIdPattern.firstMatch(linkCand);
-          if (em != null) return em.group(1);
-          final RegExpMatch? gm = _groupIdPattern.firstMatch(linkCand);
-          if (gm != null) return gm.group(1);
+          final String? matched = _scanGroupIdInCandidate(linkCand);
+          if (matched != null) return matched;
         }
       }
     }
@@ -374,20 +411,16 @@ class SheinLinkResolver {
   }
 
   static String? _extractFromTarget(String raw, {String? fallbackText}) {
-    if (raw.toLowerCase().startsWith('intent://')) {
+    final String lower = raw.toLowerCase();
+    if (lower.startsWith('intent://') || lower.startsWith('sheinlink://')) {
       final String? fromIntent = parseIntentOrSheinLink(raw);
       if (fromIntent != null) return fromIntent;
-    }
-    final String? gid = groupIdIn(raw);
-    if (gid != null) {
-      return landingUrl(
-        gid,
-        shc: shcIn(raw) ?? (fallbackText != null ? shcIn(fallbackText) : null),
-      );
     }
     final RegExpMatch? deeplink = _appLinkPattern.firstMatch(raw);
     if (deeplink != null) {
       final String dl = deeplink.group(0)!;
+      final String? fromDeep = parseIntentOrSheinLink(dl);
+      if (fromDeep != null) return fromDeep;
       final String? gid2 = groupIdIn(dl);
       if (gid2 != null) {
         return landingUrl(
@@ -395,6 +428,13 @@ class SheinLinkResolver {
           shc: shcIn(dl) ?? (fallbackText != null ? shcIn(fallbackText) : null),
         );
       }
+    }
+    final String? gid = groupIdIn(raw);
+    if (gid != null) {
+      return landingUrl(
+        gid,
+        shc: shcIn(raw) ?? (fallbackText != null ? shcIn(fallbackText) : null),
+      );
     }
     final RegExpMatch? fbMatch = _fallbackUrlPattern.firstMatch(raw);
     if (fbMatch != null) {
@@ -542,6 +582,19 @@ class SheinLinkResolver {
             shc: shcIn(fromBody) ?? initialShc,
             error: null,
           );
+        }
+        final RegExpMatch? hiddenJump = RegExp(
+          r'''<input[^>]+id=["']url["'][^>]+value=["']([^"']+)["']''',
+          caseSensitive: false,
+        ).firstMatch(res.body);
+        if (hiddenJump != null) {
+          final String jumpUrl = (hiddenJump.group(1) ?? '')
+              .replaceAll('&amp;', '&')
+              .trim();
+          if (jumpUrl.startsWith('http') && jumpUrl != currentUrl) {
+            currentUrl = jumpUrl;
+            continue;
+          }
         }
         break;
       }

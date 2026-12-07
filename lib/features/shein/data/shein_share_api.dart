@@ -76,7 +76,7 @@ class SheinShareApi {
 
     for (int attempt = 1; attempt <= _attempts; attempt++) {
       try {
-        return await _tryFetch(landingUrl, groupId);
+        return await _tryFetch(landingUrl, groupId, shc: shc);
       } catch (e) {
         lastError = e is SheinShareException
             ? e
@@ -96,8 +96,9 @@ class SheinShareApi {
   /// زيارة صفحة الهبوط ثم طلب بيانات السلة المشتركة.
   Future<List<Map<String, dynamic>>> _tryFetch(
     String landingUrl,
-    String groupId,
-  ) async {
+    String groupId, {
+    String? shc,
+  }) async {
     // الخطوة الأولى: محاولة الحصول على كوكيز الجلسة مع فرض العملة والدولة السعودية.
     String cookieHeader = 'currency=SAR; country=SA; language=ar';
 
@@ -125,14 +126,18 @@ class SheinShareApi {
           'language=ar',
         ];
 
-        for (final String raw in setCookie.split(', ')) {
+        const Set<String> cookieAttrs = <String>{
+          'expires', 'max-age', 'path', 'domain', 'samesite', 'secure', 'httponly', 'priority',
+        };
+        for (final String raw in setCookie.split(RegExp(r',(?=\s*[A-Za-z0-9_.-]+=)'))) {
           final String pair = raw.split(';').first.trim();
-          final String lowerPair = pair.toLowerCase();
-          if (pair.contains('=') &&
-              !lowerPair.startsWith('currency=') &&
-              !lowerPair.startsWith('country=')) {
-            pairs.add(pair);
+          final int eq = pair.indexOf('=');
+          if (eq <= 0) continue;
+          final String name = pair.substring(0, eq).trim().toLowerCase();
+          if (cookieAttrs.contains(name) || name == 'currency' || name == 'country') {
+            continue;
           }
+          pairs.add(pair);
         }
 
         cookieHeader = pairs.join('; ');
@@ -163,6 +168,7 @@ class SheinShareApi {
             },
             body: jsonEncode(<String, dynamic>{
               'groupId': groupId,
+              if (shc != null && shc.isNotEmpty) 'shc': shc,
               'localCountry': 'SA',
               'userLocalSizeCountry': '',
             }),
@@ -341,49 +347,13 @@ class SheinShareApi {
 
   /// استخراج group_id من الرابط أو النص أو بعض صيغ الترميز.
   static String? _extractGroupId(String text) {
-    final RegExp pattern = RegExp(
-      r'(?:group_?[Ii]d|share_?[Ii]d)[^0-9]{0,6}(\d{5,})',
-      caseSensitive: false,
-    );
-
-    RegExpMatch? match = pattern.firstMatch(text);
-
-    if (match != null) {
-      return match.group(1);
-    }
-
-    // فك الترميز مرة أولى.
-    String decoded = text;
-
-    try {
-      decoded = Uri.decodeFull(text);
-    } catch (_) {
-      // نتابع باستخدام النص الأصلي.
-    }
-
-    match = pattern.firstMatch(decoded);
-
-    if (match != null) {
-      return match.group(1);
-    }
-
-    // بعض روابط المشاركة تحتوي على ترميز متداخل.
-    try {
-      final String decodedAgain =
-          Uri.decodeComponent(decoded);
-
-      match = pattern.firstMatch(decodedAgain);
-
-      if (match != null) {
-        return match.group(1);
-      }
-    } catch (_) {
-      // نتابع التحقق من المعرّف المباشر.
-    }
+    final String? viaResolver = SheinLinkResolver.groupIdIn(text);
+    if (viaResolver != null) return viaResolver;
 
     final String trimmed = text.trim();
-
-    if (RegExp(r'^\d{5,}$').hasMatch(trimmed)) {
+    if (RegExp(r'^[0-9A-Za-z_+=/-]{6,}$').hasMatch(trimmed) &&
+        RegExp(r'\d').hasMatch(trimmed) &&
+        !trimmed.startsWith('http')) {
       return trimmed;
     }
 
