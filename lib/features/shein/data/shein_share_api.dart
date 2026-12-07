@@ -50,9 +50,12 @@ class SheinShareApi {
     String? shc = SheinLinkResolver.shcIn(text);
 
     // صيغة "نسخ الرابط" من شي إن تكون رابط onelink قصيراً بلا معرّف،
-    // فنفتحه ونقرأ معرّف السلة من داخله.
+    // فنفتحه ونقرأ معرّف السلة من داخله (مهلة 18 ثانية).
     if (groupId == null) {
-      final String? resolved = await SheinLinkResolver.resolve(text);
+      final String? resolved = await SheinLinkResolver.resolve(
+        text,
+        timeout: const Duration(seconds: 18),
+      );
       if (resolved != null) {
         groupId = SheinLinkResolver.groupIdIn(resolved) ?? _extractGroupId(resolved);
         shc ??= SheinLinkResolver.shcIn(resolved);
@@ -65,8 +68,8 @@ class SheinShareApi {
       );
     }
 
-    // بناء رابط صفحة الهبوط من معرّف السلة.
-    final String landingUrl = SheinLinkResolver.landingUrl(groupId, shc: shc);
+    // بناء رابط صفحة الهبوط من معرّف السلة على النطاق السعودي المتطابق مع واجهة الجوال.
+    final String landingUrl = SheinLinkResolver.mobileLandingUrl(groupId, shc: shc);
 
     Object lastError =
         const SheinShareException('فشل غير متوقع');
@@ -95,8 +98,8 @@ class SheinShareApi {
     String landingUrl,
     String groupId,
   ) async {
-    // الخطوة الأولى: محاولة الحصول على كوكيز الجلسة.
-    String cookieHeader = '';
+    // الخطوة الأولى: محاولة الحصول على كوكيز الجلسة مع فرض العملة والدولة السعودية.
+    String cookieHeader = 'currency=SAR; country=SA; language=ar';
 
     try {
       final http.Response landing = await http
@@ -107,7 +110,8 @@ class SheinShareApi {
               'Accept':
                   'text/html,application/xhtml+xml,'
                   'application/xml;q=0.9,*/*;q=0.8',
-              'Accept-Language': 'ar,ar-SA;q=0.9,en;q=0.5',
+              'Accept-Language': 'ar-SA,ar;q=0.9,en;q=0.5',
+              'Cookie': 'currency=SAR; country=SA; language=ar',
             },
           )
           .timeout(_timeout);
@@ -115,12 +119,18 @@ class SheinShareApi {
       final String? setCookie = landing.headers['set-cookie'];
 
       if (setCookie != null && setCookie.isNotEmpty) {
-        final List<String> pairs = <String>[];
+        final List<String> pairs = <String>[
+          'currency=SAR',
+          'country=SA',
+          'language=ar',
+        ];
 
         for (final String raw in setCookie.split(', ')) {
           final String pair = raw.split(';').first.trim();
-
-          if (pair.contains('=')) {
+          final String lowerPair = pair.toLowerCase();
+          if (pair.contains('=') &&
+              !lowerPair.startsWith('currency=') &&
+              !lowerPair.startsWith('country=')) {
             pairs.add(pair);
           }
         }
@@ -203,7 +213,7 @@ class SheinShareApi {
 
     void collectFromNode(Object? node) {
       if (node is! Map) return;
-      const List<String> listKeys = <String>[
+      const List<String> eligibleKeys = <String>[
         'normalProducts',
         'goodsList',
         'productList',
@@ -215,12 +225,36 @@ class SheinShareApi {
         'shareList',
         'items',
       ];
-      for (final String k in listKeys) {
+      const List<String> excludedKeys = <String>[
+        'otherProducts',
+        'otherGoods',
+        'otherItems',
+        'ineligibleProducts',
+        'invalidProducts',
+        'unCouponProducts',
+        'noCouponGoods',
+      ];
+      for (final String k in eligibleKeys) {
         final Object? candidate = node[k];
         if (candidate is List) {
           for (final Object? raw in candidate) {
             if (raw == null) continue;
-            final Map<String, dynamic>? payload = _mapPayload(raw);
+            final Map<String, dynamic>? payload = _mapPayload(raw, sectionEligible: true);
+            if (payload == null) continue;
+            final String key =
+                '${payload['goodsId']}_${payload['color']}_${payload['size']}_${payload['sku']}';
+            if (seenKeys.add(key)) {
+              products.add(payload);
+            }
+          }
+        }
+      }
+      for (final String k in excludedKeys) {
+        final Object? candidate = node[k];
+        if (candidate is List) {
+          for (final Object? raw in candidate) {
+            if (raw == null) continue;
+            final Map<String, dynamic>? payload = _mapPayload(raw, sectionEligible: false);
             if (payload == null) continue;
             final String key =
                 '${payload['goodsId']}_${payload['color']}_${payload['size']}_${payload['sku']}';
@@ -356,8 +390,86 @@ class SheinShareApi {
     return null;
   }
 
+  /// استخراج بذور القطع (`goodsId`, `sku`, `quantity`, `title`, `imageUrl`) من رابط أو نص/HTML
+  /// عندما يتعذر استخراج `group_id` من رابط المشاركة.
+  Future<List<Map<String, dynamic>>> fetchSeedItemsFallback(String input) async {
+    final String text = input.trim();
+    if (text.isEmpty) return const <Map<String, dynamic>>[];
+
+    final List<Map<String, dynamic>> found = <Map<String, dynamic>>[];
+    final Set<String> seen = <String>{};
+
+    void scanText(String body) {
+      if (body.isEmpty) return;
+      final RegExp idRx = RegExp(
+        r'(?:-p-|pdsearch/|goods_id=|"goods_id"\s*:\s*"?|"goodsId"\s*:\s*"?)(\d{5,12})',
+        caseSensitive: false,
+      );
+      for (final RegExpMatch m in idRx.allMatches(body)) {
+        final String gid = (m.group(1) ?? '').trim();
+        if (gid.isEmpty || !seen.add(gid)) continue;
+        final int start = (m.start - 150).clamp(0, body.length);
+        final int end = (m.end + 600).clamp(0, body.length);
+        final String slice = body.substring(start, end);
+        final String sku = RegExp(
+              r'"(?:goods_sn|sku_code|skuCode|product_sn)"\s*:\s*"([A-Za-z0-9_-]{5,})"',
+            ).firstMatch(slice)?.group(1)?.trim() ??
+            '';
+        final String title = RegExp(
+              r'"(?:goods_name|goodsName|goodsTitle|title)"\s*:\s*"([^"]{2,180})"',
+            ).firstMatch(slice)?.group(1)?.trim() ??
+            '';
+        final String qtyStr = RegExp(
+              r'"(?:goods_num|quantity|qty)"\s*:\s*"?(\d{1,2})"?',
+            ).firstMatch(slice)?.group(1) ??
+            '1';
+        final int qty = (int.tryParse(qtyStr) ?? 1).clamp(1, 99);
+        found.add(<String, dynamic>{
+          'goodsId': gid,
+          'productUrl': 'https://m.shein.com/ar/pdsearch/$gid/',
+          'title': title.isNotEmpty ? title : 'منتج SHEIN #$gid',
+          'imageUrl': '',
+          'sourcePrice': 0.01,
+          'retailPriceSar': 0.0,
+          'sourceCurrency': 'SAR',
+          'quantity': qty,
+          'color': '',
+          'size': '',
+          'sku': sku,
+          'variantId': '',
+          'source': 'seed-fallback',
+          'isCouponEligible': true,
+        });
+        if (found.length >= 99) break;
+      }
+    }
+
+    scanText(text);
+    if (found.isNotEmpty) return found;
+
+    final RegExpMatch? httpMatch = RegExp(r'https?://[^\s<>"\)]+').firstMatch(text);
+    if (httpMatch != null) {
+      try {
+        final http.Response res = await http
+            .get(
+              Uri.parse(httpMatch.group(0)!),
+              headers: const <String, String>{
+                'User-Agent': _ua,
+                'Accept': 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
+                'Accept-Language': 'ar-SA,ar;q=0.9,en;q=0.5',
+                'Cookie': 'currency=SAR; country=SA; language=ar',
+              },
+            )
+            .timeout(const Duration(seconds: 18));
+        scanText(res.request?.url.toString() ?? '');
+        scanText(res.body);
+      } catch (_) {}
+    }
+    return found;
+  }
+
   /// تحويل منتج شي إن إلى البنية التي يتوقعها التطبيق.
-  static Map<String, dynamic>? _mapPayload(Object raw) {
+  static Map<String, dynamic>? _mapPayload(Object raw, {bool sectionEligible = true}) {
     if (raw is! Map) return null;
 
     final Map<String, dynamic> it =
@@ -429,7 +541,16 @@ class SheinShareApi {
 
     // رابط منتج فعلي، وليس نص Markdown.
     final String productUrl =
-        'https://ar.shein.com/-p-$goodsId.html';
+        'https://m.shein.com/ar/-p-$goodsId.html';
+    final bool itemEligible = sectionEligible &&
+        it['isCouponEligible'] != false &&
+        it['canUseCoupon'] != false &&
+        it['can_use_coupon'] != false &&
+        it['can_use_coupon'] != 0 &&
+        it['useCouponFlag'] != 0 &&
+        it['use_coupon_flag'] != 0 &&
+        it['couponDisabled'] != true &&
+        it['isOther'] != true;
 
     return <String, dynamic>{
       'goodsId': goodsId,
@@ -443,9 +564,11 @@ class SheinShareApi {
       'quantity': quantity,
       'color': color,
       'size': size,
-      'options': extra.isEmpty
-          ? const <String, String>{}
-          : <String, String>{'تفاصيل': extra.join(' · ')},
+      'options': <String, String>{
+        if (extra.isNotEmpty) 'تفاصيل': extra.join(' · '),
+        '_isCouponEligible': itemEligible ? 'true' : 'false',
+      },
+      'isCouponEligible': itemEligible,
       'rawAttr': attributes,
       'sourceStore': 'SHEIN',
       'sku': '${it['goods_sn'] ?? it['sku_code'] ?? it['skuCode'] ?? it['itemSku'] ?? ''}'.trim(),

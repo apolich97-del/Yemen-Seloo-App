@@ -134,6 +134,43 @@ void main() {
       expect(SheinLinkResolver.groupIdIn(htmlSample), '77665544');
       expect(SheinLinkResolver.shcIn(htmlSample), '2_sa9');
     });
+
+    test('يعتمد m.shein.com/ar/ و ar.shein.com كمتجر سعودي ويحفظ المسار دون رجوع للرئيسية', () {
+      expect(SheinLinkResolver.isSaudiUrl('https://m.shein.com/ar/'), isTrue);
+      expect(
+        SheinLinkResolver.isSaudiUrl(
+          'https://m.shein.com/ar/cart/share/landing?group_id=1234567&shc=2_abc',
+        ),
+        isTrue,
+      );
+      expect(SheinLinkResolver.isSaudiUrl('https://ar.shein.com/cart'), isTrue);
+      expect(
+        SheinLinkResolver.isSaudiUrl('https://bh.shein.com/bh/cart?currency=BHD'),
+        isFalse,
+      );
+
+      final String mobileShare = SheinLinkResolver.mobileLandingUrl('998877', shc: '2_xyz');
+      expect(mobileShare, startsWith('https://m.shein.com/ar/cart/share/landing'));
+      expect(mobileShare, contains('group_id=998877'));
+      expect(mobileShare, contains('shc=2_xyz'));
+      expect(mobileShare, contains('currency=SAR'));
+      expect(mobileShare, contains('country=SA'));
+
+      final String keptProduct = SheinLinkResolver.normalizeToSaudiUrl(
+        'https://m.shein.com/ar/product-itemv2-4455667.html',
+        preferMobile: true,
+      );
+      expect(keptProduct, startsWith('https://m.shein.com/ar/product-itemv2-4455667.html'));
+      expect(keptProduct, contains('currency=SAR'));
+
+      final String forcedSamePath = SheinLinkResolver.forceCurrencySarOnSamePath(
+        'https://m.shein.com/ar/cart/share/landing?group_id=123456&currency=BHD',
+      );
+      expect(forcedSamePath, startsWith('https://m.shein.com/ar/cart/share/landing'));
+      expect(forcedSamePath, contains('group_id=123456'));
+      expect(forcedSamePath, contains('currency=SAR'));
+      expect(forcedSamePath, contains('country=SA'));
+    });
   });
 
 }

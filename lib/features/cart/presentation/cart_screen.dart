@@ -585,7 +585,7 @@ class _CartScreenState extends State<CartScreen> {
         GetStorage().write('seloo_last_share_url', text);
       } catch (_) {}
       _shareCartController.clear();
-      _snack('جارٍ فتح السلة داخل متجر شي إن السعودي (ar.shein.com) لسحب الأسعار الحية…');
+      _snack('جارٍ فتح السلة داخل متجر شي إن السعودي (m.shein.com/ar · SAR) لسحب الأسعار الحية…');
       await Get.toNamed('/shein', arguments: <String, dynamic>{
         'shareCartUrl': text,
         'autoSaudiLiveCart': true,

@@ -87,6 +87,52 @@ class SheinCartImporter {
     return enriched;
   }
 
+  /// الخطوة 1 من المزامنة الذكية: استخراج قائمة بذور القطع (`goodsId`, `sku`, `color`, `size`, `qty`)
+  /// عبر الوسيط (`SheinShareApi` أو استخراج HTML/الروابط عند غياب `group_id`)
+  /// لتمريرها لاحقاً إلى سياق WebView المفتوح على `m.shein.com/ar/` لمزامنة الأسعار السعودية الحية.
+  Future<List<Map<String, dynamic>>> fetchProxySeedItems(
+    String sharedLink,
+  ) async {
+    final String text = sharedLink.trim();
+    if (text.isEmpty) return const <Map<String, dynamic>>[];
+
+    List<Map<String, dynamic>> raw = const <Map<String, dynamic>>[];
+    try {
+      await SelooCartLink.rememberSheinLink(text);
+    } catch (_) {}
+
+    try {
+      raw = await _api
+          .fetchSharedCart(text)
+          .timeout(const Duration(seconds: 18));
+    } catch (_) {}
+
+    if (raw.isEmpty) {
+      try {
+        raw = await _api
+            .fetchSeedItemsFallback(text)
+            .timeout(const Duration(seconds: 18));
+      } catch (_) {}
+    }
+
+    if (raw.isEmpty) return const <Map<String, dynamic>>[];
+    return raw.map((Map<String, dynamic> it) {
+      return <String, dynamic>{
+        'goodsId': '${it['goodsId'] ?? ''}'.trim(),
+        'sku': '${it['sku'] ?? ''}'.trim(),
+        'color': '${it['color'] ?? ''}'.trim(),
+        'size': '${it['size'] ?? ''}'.trim(),
+        'qty': (it['quantity'] as num?)?.toInt() ?? 1,
+        'title': '${it['title'] ?? ''}'.trim(),
+        'imageUrl': '${it['imageUrl'] ?? ''}'.trim(),
+        'sourcePrice': (it['sourcePrice'] as num?)?.toDouble() ?? 0.0,
+        'retailPriceSar': (it['retailPriceSar'] as num?)?.toDouble() ?? 0.0,
+        'productUrl': '${it['productUrl'] ?? ''}'.trim(),
+        'isCouponEligible': it['isCouponEligible'] != false,
+      };
+    }).where((Map<String, dynamic> m) => '${m['goodsId']}'.isNotEmpty).toList();
+  }
+
   Future<SheinCartImportResult> importSharedCart(
     String sharedLink,
   ) async {

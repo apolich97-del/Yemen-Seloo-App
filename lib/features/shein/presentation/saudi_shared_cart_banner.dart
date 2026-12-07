@@ -69,7 +69,7 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
                 Expanded(
                   child: Text(
                     isResolving
-                        ? 'جارٍ قراءة رابط السلة (مهلة 5 ثوانٍ)…'
+                        ? 'جارٍ قراءة رابط السلة والمزامنة (مهلة 18 ثانية)…'
                         : 'متجر السعودية مُفعّل (SA · SAR)',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -106,80 +106,56 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
         else
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
-              color: const Color(0xFFFFFBEB),
+              color: const Color(0xFFF5F3FF),
               border: Border(
                 bottom: BorderSide(
-                  color: const Color(0xFFF59E0B).withOpacity(0.55),
+                  color: const Color(0xFF7C3AED).withOpacity(0.28),
                 ),
               ),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            child: Row(
+              mainAxisSize: MainAxisSize.max,
               children: <Widget>[
-                const Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Padding(
-                      padding: EdgeInsets.only(top: 1),
-                      child: Icon(
-                        Icons.warning_amber_rounded,
-                        size: 16,
-                        color: Color(0xFFB45309),
-                      ),
-                    ),
-                    SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'يجب ضبط موقع شي إن على السعودية (SAR) لاحتساب الأسعار الصحيحة وإتمام الطلب',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFF92400E),
-                        ),
-                      ),
-                    ),
-                  ],
+                const Icon(
+                  Icons.currency_exchange,
+                  size: 15,
+                  color: Color(0xFF6D28D9),
                 ),
-                if (region.isNotEmpty || shortUrl.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 3),
-                  Text(
-                    <String>[
-                      if (region.isNotEmpty) 'المرصود: $region',
-                      if (shortUrl.isNotEmpty) shortUrl,
-                    ].join(' · '),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    region.isNotEmpty
+                        ? 'عملة مختلفة مرصودة ($region) — جارٍ تطبيق SAR على نفس المسار'
+                        : 'التحقق من العملة السعودية (SAR)…',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFFB45309),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF5B21B6),
                     ),
                   ),
-                ],
+                ),
                 if (onOpenCountrySettings != null) ...<Widget>[
-                  const SizedBox(height: 6),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: FilledButton.icon(
-                      onPressed: onOpenCountrySettings,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFFD97706),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        visualDensity: VisualDensity.compact,
+                  const SizedBox(width: 6),
+                  TextButton(
+                    onPressed: onOpenCountrySettings,
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFF6D28D9),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
                       ),
-                      icon: const Icon(Icons.public, size: 14),
-                      label: const Text(
-                        'فتح إعدادات الدولة في شي إن',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                        ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text(
+                      'تطبيق SAR',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w900,
                       ),
                     ),
                   ),
@@ -311,7 +287,7 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
 }
 
 /// شريط إجراءات سفلي مدمج يوضع في `Scaffold.bottomNavigationBar`
-/// حتى لا يغطي صفحة شي إن، ويقفل الحفظ/التأكيد إذا لم يكن المتجر مضبوطاً على السعودية (`SAR`).
+/// حتى لا يغطي صفحة شي إن، ويبقي حفظ/استيراد الأسعار السعودية الحية (SAR) متاحاً دائماً دون أقفال كاذبة.
 class SaudiSharedCartBottomBar extends StatelessWidget {
   const SaudiSharedCartBottomBar({
     super.key,
@@ -332,12 +308,8 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color bg = isSaudiStore
-        ? const Color(0xFFECFDF5)
-        : const Color(0xFFFFF7ED);
-    final Color borderColor = isSaudiStore
-        ? const Color(0xFF10B981)
-        : const Color(0xFFF59E0B);
+    const Color bg = Color(0xFFECFDF5);
+    const Color borderColor = Color(0xFF10B981);
 
     return Material(
       elevation: 4,
@@ -356,11 +328,9 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
             children: <Widget>[
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: (!isSaudiStore || isBusy) ? null : onTransferAndExtract,
+                  onPressed: isBusy ? null : onTransferAndExtract,
                   style: FilledButton.styleFrom(
                     backgroundColor: const Color(0xFF059669),
-                    disabledBackgroundColor: const Color(0xFFD97706).withOpacity(0.28),
-                    disabledForegroundColor: const Color(0xFF92400E),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
                       vertical: 9,
@@ -376,19 +346,15 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
                             color: Colors.white,
                           ),
                         )
-                      : Icon(
-                          isSaudiStore
-                              ? Icons.shopping_cart_checkout
-                              : Icons.lock_outline,
+                      : const Icon(
+                          Icons.shopping_cart_checkout,
                           size: 16,
                         ),
-                  label: Text(
-                    isSaudiStore
-                        ? 'استيراد الأسعار السعودية الحية (SAR)'
-                        : 'اضبط السعودية (SAR) أولاً للحفظ',
+                  label: const Text(
+                    'استيراد الأسعار السعودية الحية (SAR)',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w900,
                     ),
@@ -396,39 +362,22 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 6),
-              if (!isSaudiStore && onOpenCountrySettings != null)
-                FilledButton(
-                  onPressed: isBusy ? null : onOpenCountrySettings,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFD97706),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 9,
-                    ),
-                    visualDensity: VisualDensity.compact,
+              OutlinedButton(
+                onPressed: isBusy ? null : onOpenSaudiCart,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF047857),
+                  side: const BorderSide(color: Color(0xFF10B981)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 9,
                   ),
-                  child: const Text(
-                    'ضبط الدولة',
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
-                  ),
-                )
-              else
-                OutlinedButton(
-                  onPressed: isBusy ? null : onOpenSaudiCart,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFF047857),
-                    side: const BorderSide(color: Color(0xFF10B981)),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 9,
-                    ),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  child: const Text(
-                    'السلة 🛒',
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
-                  ),
+                  visualDensity: VisualDensity.compact,
                 ),
+                child: const Text(
+                  'السلة 🛒',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                ),
+              ),
             ],
           ),
         ),
@@ -491,7 +440,24 @@ class CartPriceSourceChip extends StatelessWidget {
                 ),
               ),
             ),
-          if (couponEligible == 'false')
+          if (couponEligible == 'true')
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDF4),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF22C55E).withOpacity(0.4)),
+              ),
+              child: const Text(
+                'قابلة للكوبون',
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w800,
+                  color: Color(0xFF15803D),
+                ),
+              ),
+            )
+          else if (couponEligible == 'false')
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
@@ -500,7 +466,7 @@ class CartPriceSourceChip extends StatelessWidget {
                 border: Border.all(color: const Color(0xFFF97316).withOpacity(0.45)),
               ),
               child: const Text(
-                'غير مؤهل للكوبون',
+                'عناصر أخرى · غير مؤهل للكوبون',
                 style: TextStyle(
                   fontSize: 9.5,
                   fontWeight: FontWeight.w800,
