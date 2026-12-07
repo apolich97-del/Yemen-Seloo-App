@@ -223,6 +223,9 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
                               isProxyBusy ? null : onProxyFallbackImport,
                           style: FilledButton.styleFrom(
                             backgroundColor: const Color(0xFFD97706),
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(0, 34),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             padding: const EdgeInsets.symmetric(
                               horizontal: 8,
                               vertical: 6,
@@ -262,6 +265,8 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
                         style: OutlinedButton.styleFrom(
                           foregroundColor: const Color(0xFF7C3AED),
                           side: const BorderSide(color: Color(0xFF7C3AED)),
+                          minimumSize: const Size(0, 34),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
                             vertical: 6,
@@ -331,6 +336,9 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
                   onPressed: isBusy ? null : onTransferAndExtract,
                   style: FilledButton.styleFrom(
                     backgroundColor: const Color(0xFF059669),
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 38),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
                       vertical: 9,
@@ -367,6 +375,8 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
                 style: OutlinedButton.styleFrom(
                   foregroundColor: const Color(0xFF047857),
                   side: const BorderSide(color: Color(0xFF10B981)),
+                  minimumSize: const Size(0, 38),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
                     vertical: 9,

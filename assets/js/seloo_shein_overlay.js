@@ -1341,7 +1341,15 @@
           'AppCurrency': 'SAR',
           'AppLanguage': 'ar'
         },
-        body: JSON.stringify({ groupId: gid, localCountry: 'SA', userLocalSizeCountry: '' })
+        body: JSON.stringify((function () {
+          var payload = { groupId: gid, localCountry: 'SA', userLocalSizeCountry: '' };
+          try {
+            var sp = new URLSearchParams(window.location.search || '');
+            var shcVal = (sp.get('shc') || '').trim();
+            if (shcVal) payload.shc = shcVal;
+          } catch (_) {}
+          return payload;
+        })())
       }).then(function (r) { return r.json(); }).then(function (data) {
         var info = data && data.info;
         var list = (info && (info.normalProducts || info.goodsList || info.productList || info.shareGoods || info.groupGoods || info.cartList || (info.shareInfo && info.shareInfo.normalProducts))) || [];

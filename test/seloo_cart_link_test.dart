@@ -1,7 +1,11 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:yemen_seloo/core/theme/app_theme.dart';
 import 'package:yemen_seloo/features/cart/data/seloo_cart_link.dart';
 import 'package:yemen_seloo/features/cart/domain/cart_item.dart';
+import 'package:yemen_seloo/features/shein/application/saudi_shared_cart_webview_helper.dart';
 import 'package:yemen_seloo/features/shein/data/shein_link_resolver.dart';
+import 'package:yemen_seloo/features/shein/presentation/saudi_shared_cart_banner.dart';
 
 CartItem item({
   String lineId = 'l1',
@@ -188,6 +192,69 @@ void main() {
       expect(parsed, isNotNull);
       expect(parsed, contains('group_id=$tokenGid'));
       expect(parsed, contains('shc=2_RFzhZK5IMzB'));
+    });
+
+    test('يستخرج الرابط النظيف من نص مشاركة عربي ويستخرج id من shareInfo appjump', () {
+      const String noisy =
+          'لقد وجدت بعض المنتجات الرائعة في شي إن!\n'
+          'https://onelink.shein.com/62/69ra83e0wsi7?shc=2_RFzhZK5IMzB،';
+      expect(
+        SheinLinkResolver.extractFirstUrl(noisy),
+        'https://onelink.shein.com/62/69ra83e0wsi7?shc=2_RFzhZK5IMzB',
+      );
+
+      const String appJumpHtml =
+          'var shareInfo = {"status":0,"id":"gIzU1fCUxMnwqMnwwNXwzMXwwMDEwMDAxIzR8MTk4NDAwMjEwMDIjNHwxOTg0IzEwfDdlMjRkMzg5NzUjNTV8Wm1aT1JtbDRObEpHUlhOeVVXRklkZ2N3ZWhqN1EycFdTVm9pdXdtVXNwQT0","cart_share":1,"share_type":"cart"};';
+      expect(
+        SheinLinkResolver.groupIdIn(appJumpHtml),
+        'gIzU1fCUxMnwqMnwwNXwzMXwwMDEwMDAxIzR8MTk4NDAwMjEwMDIjNHwxOTg0IzEwfDdlMjRkMzg5NzUjNTV8Wm1aT1JtbDRObEpHUlhOeVVXRklkZ2N3ZWhqN1EycFdTVm9pdXdtVXNwQT0',
+      );
+
+      expect(
+        SaudiSharedCartWebViewHelper.isSheinSharedCartLink(
+          'https://api-shein.shein.com/h5/sharejump/appjump?link=RFzhZK5IMzB_b&localcountry=SA',
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('SaudiSharedCart Banner & BottomBar — منع خطأ عرض OutlinedButton في Row', () {
+    testWidgets('يرسم أزرار الخطأ والشريط السفلي بنجاح تحت AppTheme.light بدون استثناء RenderFlex',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: Column(
+                children: <Widget>[
+                  SaudiSharedCartWebViewBanner(
+                    isSaudiStore: true,
+                    currentShortUrl: 'm.shein.com/ar/',
+                    errorMessage: 'تعذر قراءة الرابط',
+                    onProxyFallbackImport: () {},
+                    onOpenRawInBrowser: () {},
+                    onDismissError: () {},
+                  ),
+                ],
+              ),
+              bottomNavigationBar: SaudiSharedCartBottomBar(
+                isSaudiStore: true,
+                onTransferAndExtract: () {},
+                onOpenSaudiCart: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('استيراد بديل عبر الوسيط'), findsOneWidget);
+      expect(find.text('فتح بالمتصفح'), findsOneWidget);
+      expect(find.text('استيراد الأسعار السعودية الحية (SAR)'), findsOneWidget);
+      expect(find.text('السلة 🛒'), findsOneWidget);
     });
   });
 

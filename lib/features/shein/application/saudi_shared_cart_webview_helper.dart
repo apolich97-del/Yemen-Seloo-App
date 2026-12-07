@@ -42,7 +42,9 @@ class SaudiSharedCartWebViewHelper {
         text.contains('#cart=')) {
       return false;
     }
-    if (lower.contains('onelink.shein.com')) return true;
+    if (lower.contains('onelink.shein.com') ||
+        lower.contains('shein.onelink.me') ||
+        lower.contains('sharejump/appjump')) return true;
     if (RegExp(r'(?:[?&#]|%3f|%26)shc(?:=|%3d)', caseSensitive: false)
         .hasMatch(text)) {
       return true;

@@ -299,11 +299,11 @@
   function pickJsonLiveAndRetailPrice(obj) {
     if (!obj || typeof obj !== 'object') return { priceSar: 0, retailPriceSar: 0 };
     var liveKeys = [
-      'salePrice', 'sale_price', 'promotionPrice', 'promotion_price',
-      'specialPrice', 'special_price', 'discountPrice', 'discount_price',
+      'salePrice', 'sale_price', 'showUnitPriceInfo', 'priceData',
+      'promotionPrice', 'promotion_price', 'specialPrice', 'special_price',
       'unitPrice', 'unit_price', 'actualPrice', 'actual_price',
       'sku_sale_price', 'skuSalePrice', 'goods_price', 'goodsPrice',
-      'priceData', 'priceInfo', 'price'
+      'priceInfo', 'price', 'discountPrice', 'discount_price'
     ];
     var retailKeys = [
       'retailPrice', 'retail_price', 'originPrice', 'origin_price',
@@ -338,7 +338,7 @@
   function extractAttrColorSize(obj) {
     var color = String(obj.color || obj.colorName || '').trim();
     var size = String(obj.size || obj.sizeName || '').trim();
-    var attrs = obj.sku_sale_attr || obj.saleAttr || obj.sale_attr || obj.attrList || obj.props;
+    var attrs = obj.sku_sale_attr || obj.saleAttr || obj.sale_attr || obj.attrList || obj.props || obj.goodsAttr || obj.goods_attr;
     if (Array.isArray(attrs)) {
       for (var i = 0; i < attrs.length; i++) {
         var a = attrs[i];

@@ -102,9 +102,11 @@ void _listenForSharedLinks() {
 /// 1) رابط https مباشر.
 /// 2) رابط sheinlink://applink/share_receiver/?data=<JSON> (مشاركة تطبيق شي إن).
 String _extractSheinUrl(String text) {
-  final RegExpMatch? direct = RegExp(r'https?://[^\s]+').firstMatch(text);
-  if (direct != null && direct.group(0)!.toLowerCase().contains('shein')) {
-    return direct.group(0)!;
+  final String? direct = SheinLinkResolver.extractFirstUrl(text);
+  if (direct != null &&
+      (direct.toLowerCase().contains('shein') ||
+          direct.toLowerCase().contains('onelink'))) {
+    return direct;
   }
 
   if (!text.toLowerCase().contains('sheinlink') && !text.contains('group_id')) {

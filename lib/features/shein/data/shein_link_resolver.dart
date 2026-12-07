@@ -26,18 +26,45 @@ class SheinLinkResolver {
     final String v = val.trim();
     if (v.length < 6) return false;
     final String lower = v.toLowerCase();
-    if (lower == 'group_id' ||
-        lower == 'groupid' ||
-        lower == 'share_id' ||
-        lower == 'shareid' ||
-        lower == 'local_country' ||
-        lower == 'undefined' ||
-        lower == 'function' ||
-        lower == 'object') {
-      return false;
-    }
+    const Set<String> blocked = <String>{
+      'group_id',
+      'groupid',
+      'share_id',
+      'shareid',
+      'local_country',
+      'undefined',
+      'function',
+      'object',
+      'string',
+      'boolean',
+      'number',
+      'cart_share',
+      'share_receiver',
+    };
+    if (blocked.contains(lower)) return false;
     if (!RegExp(r'^[0-9A-Za-z_+=/-]+$').hasMatch(v)) return false;
-    return RegExp(r'\d').hasMatch(v);
+    return RegExp(r'\d').hasMatch(v) || v.length >= 20;
+  }
+
+  /// يستخرج أنظف رابط HTTP/HTTPS من نص قد يسبقه أو يلحقه كلام (مثل رسالة مشاركة واتساب).
+  static String? extractFirstUrl(String text) {
+    final String s = text.trim();
+    if (s.isEmpty) return null;
+    final Iterable<RegExpMatch> matches =
+        RegExp(r'https?://[^\s<>"\)\]]+').allMatches(s);
+    String? fallback;
+    for (final RegExpMatch m in matches) {
+      final String cleaned = (m.group(0) ?? '')
+          .replaceFirst(RegExp(r'[.,،؛!؟]+$'), '')
+          .trim();
+      if (cleaned.isEmpty) continue;
+      final String lower = cleaned.toLowerCase();
+      if (lower.contains('shein') || lower.contains('onelink')) {
+        return cleaned;
+      }
+      fallback ??= cleaned;
+    }
+    return fallback;
   }
   static final RegExp _shcPattern = RegExp(
     r'''shc(?:\\"|["\s:=]|%3D)+([0-9A-Za-z_]{3,})''',
@@ -64,6 +91,7 @@ class SheinLinkResolver {
     'Accept':
         'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'ar-SA,ar;q=0.9,en-US;q=0.7',
+    'Cookie': 'currency=SAR; country=SA; language=ar; localcountry=SA',
   };
 
   /// يفك الترميز مرتين بأمان حتى داخل نصوص HTML التي قد تحوي `%` غير صالحة (مثل `width: 100%`).
@@ -114,6 +142,16 @@ class SheinLinkResolver {
     for (final RegExpMatch m in _groupIdPattern.allMatches(cand)) {
       final String val = m.group(1) ?? '';
       if (_isValidGroupId(val)) return val.trim();
+    }
+
+    if (cand.contains('cart_share') || cand.contains('"share_type":"cart"')) {
+      final RegExpMatch? shareInfoId = RegExp(
+        r'''"id"\s*:\s*"([0-9A-Za-z_+=/-]{8,})"''',
+      ).firstMatch(cand);
+      if (shareInfoId != null) {
+        final String val = shareInfoId.group(1) ?? '';
+        if (_isValidGroupId(val)) return val.trim();
+      }
     }
 
     final RegExpMatch? sharePath = RegExp(
@@ -242,8 +280,10 @@ class SheinLinkResolver {
     if (parsed == null || !parsed.hasScheme) return trimmed;
     final String host = parsed.host.toLowerCase();
 
-    // نترك روابط onelink المختصرة تُحل أولاً ثم يُفرض متجر السعودية على وجهتها
-    if (host.contains('onelink.shein.com')) {
+    // نترك روابط onelink و sharejump المختصرة تُحل أولاً ثم يُفرض متجر السعودية على وجهتها
+    if (host.contains('onelink') ||
+        host.startsWith('api-shein.') ||
+        host.startsWith('api.')) {
       return trimmed;
     }
     if (!host.endsWith('shein.com')) return trimmed;
@@ -472,8 +512,8 @@ class SheinLinkResolver {
       );
     }
 
-    final RegExpMatch? linkMatch = _httpPattern.firstMatch(text);
-    if (linkMatch == null) {
+    final String? firstUrl = extractFirstUrl(text);
+    if (firstUrl == null) {
       return (
         resolvedUrl: null,
         groupId: null,
@@ -482,7 +522,7 @@ class SheinLinkResolver {
       );
     }
 
-    String currentUrl = linkMatch.group(0)!;
+    String currentUrl = firstUrl;
     if (!currentUrl.toLowerCase().contains('shein')) {
       return (
         resolvedUrl: null,
@@ -596,6 +636,32 @@ class SheinLinkResolver {
             continue;
           }
         }
+        final RegExpMatch? metaRefresh = RegExp(
+          r'''<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"';\s>]+)''',
+          caseSensitive: false,
+        ).firstMatch(res.body);
+        if (metaRefresh != null) {
+          final String nextUrl = (metaRefresh.group(1) ?? '')
+              .replaceAll('&amp;', '&')
+              .trim();
+          if (nextUrl.startsWith('http') && nextUrl != currentUrl) {
+            currentUrl = nextUrl;
+            continue;
+          }
+        }
+        final RegExpMatch? jsJump = RegExp(
+          r'''(?:location\.href|location\.replace)\s*(?:=|\()\s*["'](https?://[^"']+)["']''',
+          caseSensitive: false,
+        ).firstMatch(res.body);
+        if (jsJump != null) {
+          final String nextUrl = (jsJump.group(1) ?? '')
+              .replaceAll('&amp;', '&')
+              .trim();
+          if (nextUrl.contains('shein') && nextUrl != currentUrl) {
+            currentUrl = nextUrl;
+            continue;
+          }
+        }
         break;
       }
 
@@ -603,7 +669,7 @@ class SheinLinkResolver {
       final Duration left2 = remaining();
       if (left2.inMilliseconds > 300) {
         final http.Response directRes = await client
-            .get(Uri.parse(linkMatch.group(0)!), headers: _saudiRequestHeaders)
+            .get(Uri.parse(firstUrl), headers: _saudiRequestHeaders)
             .timeout(left2);
         final String? fromDirectUrl = _extractFromTarget(
           directRes.request?.url.toString() ?? '',
@@ -628,6 +694,38 @@ class SheinLinkResolver {
             shc: shcIn(fromDirectBody) ?? initialShc,
             error: null,
           );
+        }
+      }
+
+      // 3) عند توفّر shc مثل 2_RFzhZK5IMzB وغياب group_id، نستعلم من مسار appjump الرسمي مباشرة
+      if (initialShc != null && initialShc.isNotEmpty) {
+        final String bareCode =
+            initialShc.replaceFirst(RegExp(r'^\d+_'), '').trim();
+        final List<String> linkParams = <String>[
+          if (bareCode.isNotEmpty) '${bareCode}_b',
+          if (bareCode.isNotEmpty && bareCode != initialShc) bareCode,
+          initialShc,
+        ];
+        for (final String lp in linkParams) {
+          final Duration left3 = remaining();
+          if (left3.inMilliseconds <= 300) break;
+          final String appJumpUrl =
+              'https://api-shein.shein.com/h5/sharejump/appjump?link=${Uri.encodeQueryComponent(lp)}&localcountry=SA';
+          try {
+            final http.Response ajRes = await client
+                .get(Uri.parse(appJumpUrl), headers: _saudiRequestHeaders)
+                .timeout(left3);
+            final String? fromAj =
+                _extractFromTarget(ajRes.body, fallbackText: text);
+            if (fromAj != null) {
+              return (
+                resolvedUrl: fromAj,
+                groupId: groupIdIn(fromAj),
+                shc: shcIn(fromAj) ?? initialShc,
+                error: null,
+              );
+            }
+          } catch (_) {}
         }
       }
     } on TimeoutException {
