@@ -1,3 +1,4 @@
+
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
@@ -14,16 +15,19 @@ import '../data/shein_link_resolver.dart';
 import '../domain/shein_draft.dart';
 
 /// وحدة مستقلة لإدارة استيراد روابط السلة المشتركة (`onelink.shein.com` / `shc=`)
-/// عبر متصفح شي إن داخل التطبيق بعد فرض إعدادات متجر السعودية (ar.shein.com · ar-SA · SAR)
-/// وتشغيل `ysExtractLiveCart()` من `shein_live_cart_bridge.js`.
+/// عبر متصفح شي إن داخل التطبيق مع اعتماد نطاقي السعودية (`ar.shein.com` و `m.shein.com/ar/`)
+/// وضبط كوكيز `currency=SAR` و `country=SA` مرة واحدة قبل التحميل، ثم تشغيل الجسر الحي `ysExtractLiveCart()`.
 class SaudiSharedCartWebViewHelper {
   SaudiSharedCartWebViewHelper._();
 
-  static const String saudiOrigin = 'https://ar.shein.com';
-  static const String saudiCartUrl = 'https://ar.shein.com/cart';
+  static const String saudiOrigin = 'https://m.shein.com/ar/';
+  static const String saudiCartUrl = 'https://m.shein.com/ar/cart';
+  static const String saudiDesktopOrigin = 'https://ar.shein.com';
   static const Map<String, String> saudiHeaders = <String, String>{
     'Accept-Language': 'ar-SA,ar;q=0.9,en-US;q=0.7',
   };
+
+  static bool _cookiesInitializedOnce = false;
 
   /// يكشف إن كان النص أو الرابط سلة شي إن مشتركة (`onelink.shein.com` أو `shc=` أو `group_id`).
   static bool isSheinSharedCartLink(String raw) {
@@ -62,14 +66,107 @@ class SaudiSharedCartWebViewHelper {
     return SheinLinkResolver.parseIntentOrSheinLink(rawUrl);
   }
 
-  /// يفرض نطاق متجر السعودية `https://ar.shein.com` ومعاملات العملة السعودية واللغة العربية.
+  /// يتحقق من أن الرابط يتبع متجر السعودية الرسمي (`ar.shein.com` أو `m.shein.com/ar/`).
+  static bool isSaudiStoreUrl(String rawUrl) {
+    return SheinLinkResolver.isSaudiUrl(rawUrl);
+  }
+
+  /// يطبع الرابط نحو متجر السعودية مع الحفاظ على المسار (`ar.shein.com` أو `m.shein.com/ar/`) دون الرجوع للرئيسية.
   static String normalizeToSaudiStoreUrl(String rawUrl) {
     return SheinLinkResolver.normalizeToSaudiUrl(rawUrl);
   }
 
-  /// تم إيقاف الحقن القسري لـ site_uid=andsa لمنع حلقة الشاشة البيضاء في WebView.
-  /// يُترك المتصفح ليتعامل مع الجلسة بشكل طبيعي ويتم التحقق من الدولة/العملة من الصفحة نفسها.
-  static Future<void> enforceSaudiSessionCookies() async {}
+  /// يطبع الرابط نحو متجر الجوال السعودي (`m.shein.com/ar/`) مع الحفاظ على `group_id` و `shc` والمسار الحالي.
+  static String normalizeToMobileSaudiStoreUrl(String rawUrl) {
+    return SheinLinkResolver.normalizeToSaudiUrl(rawUrl, preferMobile: true);
+  }
+
+  /// يضبط كوكيز `currency=SAR` و `country=SA` مرة واحدة قبل التحميل عبر `CookieManager`
+  /// (دون حقن `site_uid=andsa` حتى لا تحدث حلقة شاشة بيضاء).
+  static Future<void> enforceSaudiSessionCookies({bool force = false}) async {
+    if (_cookiesInitializedOnce && !force) return;
+    _cookiesInitializedOnce = true;
+    try {
+      final CookieManager cm = CookieManager.instance();
+      const Map<String, String> saudiCookies = <String, String>{
+        'currency': 'SAR',
+        'country': 'SA',
+      };
+      final List<({WebUri url, String domain})> targets =
+          <({WebUri url, String domain})>[
+        (url: WebUri('https://m.shein.com'), domain: '.shein.com'),
+        (url: WebUri('https://m.shein.com'), domain: '.m.shein.com'),
+        (url: WebUri('https://ar.shein.com'), domain: '.shein.com'),
+        (url: WebUri('https://ar.shein.com'), domain: '.ar.shein.com'),
+        (url: WebUri('https://www.shein.com'), domain: '.shein.com'),
+      ];
+      for (final target in targets) {
+        for (final MapEntry<String, String> entry in saudiCookies.entries) {
+          await cm.setCookie(
+            url: target.url,
+            domain: target.domain,
+            path: '/',
+            name: entry.key,
+            value: entry.value,
+            isSecure: true,
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// إذا فتح شي إن فعلياً بعملة غير `SAR` (مثل BHD أو USD)، يحدّث الكوكيز والرابط بصمت
+  /// على نفس المسار الحالي تماماً دون الرجوع للصفحة الرئيسية `/`.
+  static Future<void> forceSaudiCurrencyOnCurrentPath(
+    InAppWebViewController controller,
+    String currentUrl,
+  ) async {
+    await enforceSaudiSessionCookies(force: true);
+    try {
+      await controller.evaluateJavascript(
+        source:
+            'if (typeof window.ysForceSaudiCurrencyCookies === "function") { window.ysForceSaudiCurrencyCookies(); }',
+      );
+    } catch (_) {}
+    final String samePathSaudi =
+        SheinLinkResolver.forceCurrencySarOnSamePath(currentUrl);
+    if (samePathSaudi.isNotEmpty && samePathSaudi != currentUrl) {
+      await controller.loadUrl(
+        urlRequest: URLRequest(
+          url: WebUri(samePathSaudi),
+          headers: saudiHeaders,
+        ),
+      );
+    }
+  }
+
+  /// يمرّر قائمة القطع المستخرجة من الوسيط (`goodsId`, `sku`, `color`, `size`, `qty`)
+  /// إلى سياق WebView المفتوح على `m.shein.com/ar/` لمزامنة الأسعار السعودية الحية وحالة الكوبون.
+  static Future<String> syncProxyItemsInOpenWebView(
+    InAppWebViewController controller,
+    List<Map<String, dynamic>> items,
+  ) async {
+    if (items.isEmpty) return 'EMPTY';
+    try {
+      final CallAsyncJavaScriptResult? asyncRes =
+          await controller.callAsyncJavaScript(
+        functionBody: '''
+          if (typeof window.ysSyncProxyItemsInBrowser === 'function') {
+            return await window.ysSyncProxyItemsInBrowser(items);
+          }
+          return 'BRIDGE_NOT_READY';
+        ''',
+        arguments: <String, dynamic>{'items': items},
+      );
+      if (asyncRes?.error != null && '${asyncRes?.error}'.isNotEmpty) {
+        return 'ERROR:${asyncRes?.error}';
+      }
+      final String val = '${asyncRes?.value ?? ''}'.trim();
+      return val.isEmpty ? 'EMPTY' : val;
+    } catch (_) {
+      return 'ERROR';
+    }
+  }
 
   /// يحفّز نقل القطع من صفحة السلة المشتركة إلى سلة السعودية وتشغيل `ysExtractLiveCart()`.
   static Future<String> triggerTransferAndExtract(
@@ -141,7 +238,7 @@ class SaudiSharedCartWebViewHelper {
       final String productUrlRaw = '${m['productUrl'] ?? ''}'.trim();
       final String productUrl = productUrlRaw.startsWith('http')
           ? normalizeToSaudiStoreUrl(productUrlRaw)
-          : '$saudiOrigin/pdsearch/$goodsId/';
+          : 'https://m.shein.com/ar/pdsearch/$goodsId/';
       final String imageUrl = '${m['imageUrl'] ?? ''}'.trim();
       final String color = '${m['color'] ?? ''}'.trim();
       final String size = '${m['size'] ?? ''}'.trim();

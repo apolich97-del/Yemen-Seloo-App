@@ -124,39 +124,88 @@ class SheinLinkResolver {
     return null;
   }
 
-  /// رابط صفحة هبوط السلة المشتركة على متجر السعودية (`ar.shein.com`) بالريال السعودي.
-  static String landingUrl(String groupId, {String? shc}) {
+  static final RegExp _foreignHostPrefix = RegExp(
+    r'^(?:bh|us|ae|kw|om|qa|uk|eur|fr|de|es|it|ru|au|ca|br|mx|jp|kr|tw|sg|my|th|vn|ph|id)\.',
+    caseSensitive: false,
+  );
+  static final RegExp _foreignPathPrefix = RegExp(
+    r'^/(?:en|bh|ae|kw|om|qa|us|uk|fr|de|en-us|en-gb)(?=/|$)',
+    caseSensitive: false,
+  );
+
+  /// يتحقق مما إذا كان الرابط يتبع متجر السعودية الرسمي (`ar.shein.com` أو `m.shein.com/ar/`).
+  static bool isSaudiUrl(String rawUrl) {
+    final Uri? uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.host.isEmpty) return false;
+    final String host = uri.host.toLowerCase();
+    final String path = uri.path.toLowerCase();
+    if (!host.endsWith('shein.com') || host.contains('onelink.shein.com')) {
+      return false;
+    }
+    if (_foreignHostPrefix.hasMatch(host) || _foreignPathPrefix.hasMatch(path)) {
+      return false;
+    }
+    final String qpCur = (uri.queryParameters['currency'] ?? '').trim().toUpperCase();
+    if (qpCur.isNotEmpty && qpCur != 'SAR') return false;
+    if (host.contains('ar.shein.com') || host.contains('sa.shein.com')) {
+      return true;
+    }
+    if ((host == 'm.shein.com' || host.endsWith('.m.shein.com') || host == 'www.shein.com') &&
+        (path == '/ar' || path.startsWith('/ar/'))) {
+      return true;
+    }
+    return qpCur == 'SAR';
+  }
+
+  /// رابط صفحة هبوط السلة المشتركة على متجر السعودية (`ar.shein.com` أو `m.shein.com/ar`) بالريال السعودي.
+  static String landingUrl(String groupId, {String? shc, bool mobile = false}) {
+    final String originPath = mobile
+        ? 'https://m.shein.com/ar/cart/share/landing'
+        : 'https://ar.shein.com/cart/share/landing';
     final String base =
-        'https://ar.shein.com/cart/share/landing'
-        '?group_id=${Uri.encodeQueryComponent(groupId)}';
+        '$originPath?group_id=${Uri.encodeQueryComponent(groupId)}';
     final String withShc = (shc == null || shc.isEmpty)
         ? base
         : '$base&shc=${Uri.encodeQueryComponent(shc)}';
     return '$withShc&currency=SAR&lang=ar&country=SA';
   }
 
-  /// يطبع أي رابط شي إن نحو متجر السعودية (`https://ar.shein.com`) بالريال السعودي (`SAR`).
-  static String normalizeToSaudiUrl(String rawUrl) {
+  /// رابط صفحة هبوط السلة المشتركة على متجر الجوال السعودي (`https://m.shein.com/ar/cart/share/landing`).
+  static String mobileLandingUrl(String groupId, {String? shc}) =>
+      landingUrl(groupId, shc: shc, mobile: true);
+
+  /// يطبع أي رابط شي إن نحو متجر السعودية (`ar.shein.com` أو `m.shein.com/ar/`) بالريال السعودي (`SAR`)
+  /// دون إعادة التوجيه إلى `/` عند وجود مسار سلة أو منتج.
+  static String normalizeToSaudiUrl(String rawUrl, {bool preferMobile = false}) {
     final String trimmed = rawUrl.trim();
-    if (trimmed.isEmpty) return 'https://ar.shein.com/';
+    if (trimmed.isEmpty) {
+      return preferMobile ? 'https://m.shein.com/ar/' : 'https://ar.shein.com/';
+    }
 
     if (trimmed.toLowerCase().startsWith('intent://') ||
         trimmed.toLowerCase().startsWith('sheinlink://')) {
       final String? parsedDeep = parseIntentOrSheinLink(trimmed);
-      if (parsedDeep != null) return parsedDeep;
+      if (parsedDeep != null) {
+        if (!preferMobile) return parsedDeep;
+        final String? gidDeep = groupIdIn(parsedDeep);
+        if (gidDeep != null) {
+          return mobileLandingUrl(gidDeep, shc: shcIn(parsedDeep));
+        }
+        return parsedDeep;
+      }
     }
 
     final String? gid = groupIdIn(trimmed);
     final String? shc = shcIn(trimmed);
     if (gid != null) {
-      return landingUrl(gid, shc: shc);
+      return landingUrl(gid, shc: shc, mobile: preferMobile);
     }
 
     final Uri? parsed = Uri.tryParse(trimmed);
     if (parsed == null || !parsed.hasScheme) return trimmed;
     final String host = parsed.host.toLowerCase();
 
-    // نترك روابط onelink المختصرة تُحل أولاً ثم يُفرض ar.shein.com على وجهتها
+    // نترك روابط onelink المختصرة تُحل أولاً ثم يُفرض متجر السعودية على وجهتها
     if (host.contains('onelink.shein.com')) {
       return trimmed;
     }
@@ -169,6 +218,26 @@ class SheinLinkResolver {
       return trimmed;
     }
 
+    final Map<String, String> qp = Map<String, String>.from(parsed.queryParameters);
+    qp['currency'] = 'SAR';
+    qp['lang'] = 'ar';
+    qp['country'] = 'SA';
+
+    // الحفاظ على نطاق الجوال السعودي m.shein.com/ar/... دون إرجاعه إلى ar.shein.com أو الصفحة الرئيسية
+    final String lowerPath = parsed.path.toLowerCase();
+    final bool isAlreadyMobileAr =
+        (host == 'm.shein.com' || host.endsWith('.m.shein.com') || host == 'www.shein.com') &&
+            (lowerPath == '/ar' || lowerPath.startsWith('/ar/'));
+    if (isAlreadyMobileAr) {
+      return parsed
+          .replace(
+            scheme: 'https',
+            host: host == 'www.shein.com' ? 'm.shein.com' : parsed.host,
+            queryParameters: qp,
+          )
+          .toString();
+    }
+
     String cleanPath = parsed.path;
     final RegExp countryPrefix = RegExp(
       r'^/(?:ar|en|bh|ae|kw|om|qa|us|uk|fr|de)(?=/|$)',
@@ -178,16 +247,72 @@ class SheinLinkResolver {
     if (cleanPath.isEmpty) cleanPath = '/';
     if (!cleanPath.startsWith('/')) cleanPath = '/$cleanPath';
 
-    final Map<String, String> qp = Map<String, String>.from(parsed.queryParameters);
-    qp['currency'] = 'SAR';
-    qp['lang'] = 'ar';
-    qp['country'] = 'SA';
+    if (preferMobile && host == 'm.shein.com') {
+      final String mobilePath = cleanPath == '/' ? '/ar/' : '/ar$cleanPath';
+      return parsed
+          .replace(
+            scheme: 'https',
+            host: 'm.shein.com',
+            path: mobilePath,
+            queryParameters: qp,
+          )
+          .toString();
+    }
 
     return parsed
         .replace(
           scheme: 'https',
           host: 'ar.shein.com',
           path: cleanPath,
+          queryParameters: qp,
+        )
+        .toString();
+  }
+
+  /// يفرض العملة السعودية (`currency=SAR&country=SA&lang=ar`) على نفس المسار الحالي تماماً
+  /// دون الرجوع إلى الصفحة الرئيسية `/` أو فقدان `group_id` أو مسار المنتج.
+  static String forceCurrencySarOnSamePath(String rawUrl) {
+    final String trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return 'https://m.shein.com/ar/';
+    final Uri? parsed = Uri.tryParse(trimmed);
+    if (parsed == null || !parsed.hasScheme || parsed.host.isEmpty) {
+      return trimmed;
+    }
+    final String host = parsed.host.toLowerCase();
+    if (!host.endsWith('shein.com') || host.contains('onelink.shein.com')) {
+      return trimmed;
+    }
+    final Map<String, String> qp = Map<String, String>.from(parsed.queryParameters);
+    qp['currency'] = 'SAR';
+    qp['country'] = 'SA';
+    qp['lang'] = 'ar';
+
+    String targetHost = parsed.host;
+    String targetPath = parsed.path.isEmpty ? '/' : parsed.path;
+    if (_foreignHostPrefix.hasMatch(host)) {
+      targetHost = 'm.shein.com';
+      targetPath = targetPath.replaceFirst(_foreignPathPrefix, '');
+      if (targetPath.isEmpty || targetPath == '/') {
+        targetPath = '/ar/';
+      } else if (!targetPath.toLowerCase().startsWith('/ar')) {
+        targetPath = targetPath.startsWith('/') ? '/ar$targetPath' : '/ar/$targetPath';
+      }
+    } else if ((host == 'm.shein.com' || host == 'www.shein.com') &&
+        _foreignPathPrefix.hasMatch(targetPath)) {
+      targetHost = 'm.shein.com';
+      targetPath = targetPath.replaceFirst(_foreignPathPrefix, '');
+      if (targetPath.isEmpty || targetPath == '/') {
+        targetPath = '/ar/';
+      } else if (!targetPath.toLowerCase().startsWith('/ar')) {
+        targetPath = targetPath.startsWith('/') ? '/ar$targetPath' : '/ar/$targetPath';
+      }
+    }
+
+    return parsed
+        .replace(
+          scheme: 'https',
+          host: targetHost,
+          path: targetPath,
           queryParameters: qp,
         )
         .toString();
@@ -279,12 +404,12 @@ class SheinLinkResolver {
     return null;
   }
 
-  /// يحل رابط `onelink.shein.com` أو رابط السلة عبر `http.get` مع مهلة قصوى (12 ثانية)
+  /// يحل رابط `onelink.shein.com` أو رابط السلة عبر `http.get` مع مهلة قصوى (18 ثانية)
   /// ويعيد تفاصيل المعرّف والرابط النهائي أو رسالة الخطأ الحقيقية دون تعليق.
   static Future<({String? resolvedUrl, String? groupId, String? shc, String? error})>
       resolveWithDetails(
     String input, {
-    Duration timeout = const Duration(seconds: 5),
+    Duration timeout = const Duration(seconds: 18),
   }) async {
     final String text = input.trim();
     if (text.isEmpty) {
@@ -480,7 +605,7 @@ class SheinLinkResolver {
   /// يعيد رابط سلة صالحاً على متجر السعودية أو null إن تعذّر الحل.
   static Future<String?> resolve(
     String input, {
-    Duration timeout = const Duration(seconds: 5),
+    Duration timeout = const Duration(seconds: 18),
   }) async {
     final res = await resolveWithDetails(input, timeout: timeout);
     return res.resolvedUrl;
