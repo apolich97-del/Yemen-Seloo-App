@@ -236,6 +236,7 @@ void main() {
                     errorMessage: 'تعذر قراءة الرابط',
                     onProxyFallbackImport: () {},
                     onOpenRawInBrowser: () {},
+                    onOpenInSheinApp: () {},
                     onDismissError: () {},
                   ),
                 ],
@@ -251,9 +252,14 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
+      expect(
+        find.text('السعر أولي وفق الويب (SA · SAR) — يُثبّت بسعر تطبيق شي إن عند التنفيذ'),
+        findsOneWidget,
+      );
+      expect(find.text('فتح بالتطبيق'), findsOneWidget);
       expect(find.text('استيراد بديل عبر الوسيط'), findsOneWidget);
       expect(find.text('فتح بالمتصفح'), findsOneWidget);
-      expect(find.text('استيراد الأسعار السعودية الحية (SAR)'), findsOneWidget);
+      expect(find.text('استيراد السلة بسعر الويب الأولي (SAR)'), findsOneWidget);
       expect(find.text('السلة 🛒'), findsOneWidget);
     });
 
