@@ -324,7 +324,7 @@ class SheinLinkResolver {
     if (cleanPath.isEmpty) cleanPath = '/';
     if (!cleanPath.startsWith('/')) cleanPath = '/$cleanPath';
 
-    if (preferMobile && host == 'm.shein.com') {
+    if (preferMobile) {
       final String mobilePath = cleanPath == '/' ? '/ar/' : '/ar$cleanPath';
       return parsed
           .replace(

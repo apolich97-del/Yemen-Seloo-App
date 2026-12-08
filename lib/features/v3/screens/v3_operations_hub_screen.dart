@@ -15,6 +15,8 @@ import '../services/smart_splitter_engine.dart';
 import 'collector_order_screen.dart';
 import '../services/contextual_guide_service.dart';
 import '../services/coupon_screenshot_parser_service.dart';
+import '../services/cart_screenshot_price_sync_service.dart';
+import '../../cart/data/seloo_cart_service.dart';
 import '../widgets/contextual_guide_widgets.dart';
 import '../services/local_inventory_and_whatsapp.dart';
 import 'smart_sorter_camera_screen.dart';
@@ -37,6 +39,8 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
   final R2UploadService _r2Service = R2UploadService();
   final CouponScreenshotParserService _couponParser =
       CouponScreenshotParserService();
+  final CartScreenshotPriceSyncService _screenshotPriceSync =
+      CartScreenshotPriceSyncService();
   final LocalInventoryService _localInvService = LocalInventoryService();
   final ImagePicker _imagePicker = ImagePicker();
   final ContextualGuideService _guideService = ContextualGuideService();
@@ -49,6 +53,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
   SplitPlanResult? _splitPlan;
   String _splitMode = 'max_savings';
   bool _loadingCoupons = false;
+  bool _matchingScreenshotPrices = false;
 
   // 2) Offline Sorter State
   List<Map<String, dynamic>> _shipments = <Map<String, dynamic>>[];
@@ -160,6 +165,113 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
       _coupons = cached;
       if (imported.isNotEmpty) _cartItems = imported;
     });
+  }
+
+  Future<void> _matchAppScreenshotPrices() async {
+    if (_cartItems.isEmpty) {
+      await _loadCachedCouponsAndCart();
+    }
+    if (_cartItems.isEmpty) {
+      final stored = SelooCartService().loadItems();
+      if (stored.isNotEmpty && mounted) {
+        setState(() {
+          _cartItems = stored
+              .map(
+                (e) => SplittableCartItem(
+                  sku: e.sku.isNotEmpty ? e.sku : e.goodsId,
+                  title: e.title,
+                  unitPriceSar: e.sourcePrice,
+                  qty: e.quantity,
+                  size: e.size,
+                  isCouponEligible: e.options['_isCouponEligible'] != 'false',
+                ),
+              )
+              .toList();
+        });
+      }
+    }
+    if (_cartItems.isEmpty) {
+      Get.snackbar('السلة فارغة', 'استورد السلة الحية أولاً ثم طابق بلقطة الشاشة');
+      return;
+    }
+    setState(() => _matchingScreenshotPrices = true);
+    try {
+      final List<ScreenshotSyncTargetItem> targets = <ScreenshotSyncTargetItem>[
+        for (int i = 0; i < _cartItems.length; i++)
+          ScreenshotSyncTargetItem.fromSplittable(_cartItems[i], index: i),
+      ];
+      final CartScreenshotPriceSyncResult res =
+          await _screenshotPriceSync.pickAndSyncFromScreenshots(
+        targets: targets,
+        autoApplyWhenVerified: true,
+      );
+      if (!mounted || res.cancelled) return;
+      if (!res.success) {
+        Get.snackbar('تعذّرت المطابقة', res.message);
+        return;
+      }
+      if (!res.totalVerified && res.matchedItems.isNotEmpty) {
+        final bool? confirmApply = await showDialog<bool>(
+          context: context,
+          builder: (BuildContext ctx) => Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              title: const Text('فارق عن إجمالي السلة بالصورة'),
+              content: Text(
+                '${res.message}\n\nهل تريد اعتماد الأسعار المستخرجة وإعادة التقسيم؟',
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('اعتماد الأسعار'),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (confirmApply != true) return;
+        await _screenshotPriceSync.applyMatchedPricesToStorage(res);
+      }
+      final Map<String, CartScreenshotMatchedItem> byLine =
+          <String, CartScreenshotMatchedItem>{
+        for (final m in res.matchedItems)
+          if (m.lineId.isNotEmpty) m.lineId: m,
+      };
+      final Map<String, CartScreenshotMatchedItem> bySku =
+          <String, CartScreenshotMatchedItem>{
+        for (final m in res.matchedItems)
+          if (m.sku.isNotEmpty) m.sku.trim().toLowerCase(): m,
+      };
+      setState(() {
+        _cartItems = <SplittableCartItem>[
+          for (int i = 0; i < _cartItems.length; i++)
+            (() {
+              final cur = _cartItems[i];
+              final hit = byLine['split_${i}_${cur.sku}'] ??
+                  bySku[cur.sku.trim().toLowerCase()];
+              if (hit == null || hit.unitPriceSar <= 0) return cur;
+              return SplittableCartItem(
+                sku: cur.sku,
+                title: cur.title,
+                unitPriceSar: hit.unitPriceSar,
+                qty: hit.qty > 0 ? hit.qty : cur.qty,
+                size: cur.size,
+                isCouponEligible: hit.isCouponEligible,
+              );
+            })(),
+        ];
+      });
+      _recomputeSplitPlan();
+      Get.snackbar('تمت المطابقة ✅', res.message);
+    } catch (e) {
+      Get.snackbar('تعذّر تحليل الصورة', '$e');
+    } finally {
+      if (mounted) setState(() => _matchingScreenshotPrices = false);
+    }
   }
 
   Future<void> _scanCouponScreenshotAi() async {
@@ -841,6 +953,22 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                 onPressed: () {},
                 icon: const Icon(Icons.download_for_offline_outlined, size: 17),
                 label: const Text('استيراد آخر سلة حية'),
+              ),
+            ),
+            FilledButton.tonalIcon(
+              onPressed:
+                  _matchingScreenshotPrices ? null : _matchAppScreenshotPrices,
+              icon: _matchingScreenshotPrices
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.photo_camera_outlined, size: 17),
+              label: Text(
+                _matchingScreenshotPrices
+                    ? 'جارٍ المطابقة...'
+                    : 'مطابقة أسعار التطبيق بلقطة شاشة 📷',
               ),
             ),
             FilledButton.icon(

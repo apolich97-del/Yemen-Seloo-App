@@ -484,6 +484,15 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
         lower.contains('shc=');
   }
 
+  static bool _isProductOrSearchUrl(String urlStr) {
+    final String lower = urlStr.toLowerCase();
+    return lower.contains('-p-') ||
+        lower.contains('pdsearch/') ||
+        lower.contains('product-item') ||
+        lower.contains('/search') ||
+        lower.contains('/category');
+  }
+
   void _armOneLinkCutoffTimer(InAppWebViewController controller) {
     _cancelOneLinkCutoff();
     _oneLinkCutoffTimer = Timer(const Duration(seconds: 15), () async {
@@ -598,12 +607,15 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
       if (host.contains('onelink.shein.com')) return;
       final String country = '${m['detectedCountry'] ?? ''}'.trim();
       final String currency = '${m['detectedCurrency'] ?? ''}'.trim().toUpperCase();
-      final bool foreignCountry = country.isNotEmpty &&
+      final bool isBahrainOrForeignCountry = country.isNotEmpty &&
           !SaudiSharedCartWebViewHelper.isSaudiCountryLabel(country);
       final bool foreignCurrency =
           currency.isNotEmpty && currency != 'SAR';
-      final bool isSaudi = m['isSaudi'] == true &&
-          !foreignCountry &&
+      final bool isMobileArSar = url.toLowerCase().contains('m.shein.com/ar') &&
+          (currency.isEmpty || currency == 'SAR') &&
+          !isBahrainOrForeignCountry;
+      final bool isSaudi = (m['isSaudi'] == true || isMobileArSar) &&
+          !isBahrainOrForeignCountry &&
           !foreignCurrency;
       if (!mounted) return;
       setState(() {
@@ -613,8 +625,27 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
         _detectedCurrency = currency;
       });
 
-      // إذا فتح شي إن على دولة غير السعودية (مثل البحرين) رغم m.shein.com/ar، نفتح محدد الدولة لاختيار السعودية تلقائياً مرة واحدة
-      if (foreignCountry && !_autoCountrySwitchTried) {
+      final bool onCartOrShare = _isCartOrShareUrl(url) ||
+          _autoSaudiLiveCart ||
+          _shareCartUrl != null;
+
+      // تبديل صامت لمرة واحدة على نفس المسار فقط إذا اكتُشفت البحرين / BHD فعلياً (بدون طرد المستخدم للرئيسية)
+      if ((isBahrainOrForeignCountry || foreignCurrency) &&
+          url.isNotEmpty &&
+          _silentSarFixCount < 1) {
+        final String pathKey = Uri.tryParse(url)?.path ?? url;
+        if (_silentSarFixedPaths.add(pathKey)) {
+          _silentSarFixCount++;
+          await SaudiSharedCartWebViewHelper.forceSaudiCurrencyOnCurrentPath(
+            controller,
+            url,
+          );
+          return;
+        }
+      }
+
+      // في صفحات السلة المشتركة فقط: إن بقيت البحرين بعد الكوكيز نساعد باختيار السعودية من المحدد تلقائياً مرة واحدة
+      if (isBahrainOrForeignCountry && onCartOrShare && !_autoCountrySwitchTried) {
         _autoCountrySwitchTried = true;
         await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies(force: true);
         try {
@@ -626,18 +657,6 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
         Future<void>.delayed(const Duration(milliseconds: 2200), () async {
           if (mounted) await _detectStoreRegionInPage(controller);
         });
-      }
-
-      // إذا فتح شي إن فعلياً بعملة أجنبية (مثل BHD أو USD)، نحدّث الكوكيز والرابط بصمت على نفس المسار
-      if (foreignCurrency && url.isNotEmpty && _silentSarFixCount < 2) {
-        final String pathKey = Uri.tryParse(url)?.path ?? url;
-        if (_silentSarFixedPaths.add(pathKey)) {
-          _silentSarFixCount++;
-          await SaudiSharedCartWebViewHelper.forceSaudiCurrencyOnCurrentPath(
-            controller,
-            url,
-          );
-        }
       }
     } catch (_) {}
   }
@@ -771,7 +790,7 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
   Future<void> _prepareCookiesBeforeLoad() async {
     try {
       await SaudiSharedCartWebViewHelper.enforceSaudiSessionCookies()
-          .timeout(const Duration(milliseconds: 350), onTimeout: () {});
+          .timeout(const Duration(milliseconds: 1200), onTimeout: () {});
     } catch (_) {}
     if (mounted) {
       setState(() => _cookiesReady = true);
@@ -1334,7 +1353,7 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
       title: title,
       goodsId: goodsId,
       sourceUrl: sourceUrl.isEmpty
-          ? 'https://ar.shein.com/-p-$goodsId.html'
+          ? 'https://m.shein.com/ar/-p-$goodsId.html'
           : sourceUrl,
       imageUrl: imageUrl,
       category: 'نساء',
@@ -1473,9 +1492,9 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
             ),
           if (_autoSaudiLiveCart ||
               _shareCartUrl != null ||
+              _resolvingLink ||
               _resolveError != null ||
-              !_isCurrentPageSaudi ||
-              _currentShortUrl.isNotEmpty)
+              (_isCartOrShareUrl(_currentShortUrl) && !_isCurrentPageSaudi))
             SaudiSharedCartWebViewBanner(
               isSaudiStore: _isCurrentPageSaudi,
               isResolving: _resolvingLink,
@@ -1822,7 +1841,7 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                 }
                 final bool showNativeBarNow = _autoSaudiLiveCart ||
                     _shareCartUrl != null ||
-                    !_isCurrentPageSaudi ||
+                    (!_isCurrentPageSaudi && !_isProductOrSearchUrl(currentUrlStr)) ||
                     _isCartOrShareUrl(currentUrlStr);
                 await controller.evaluateJavascript(
                   source: 'window.__ysNativeBottomBarActive = $showNativeBarNow;',
@@ -2062,8 +2081,8 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
       ),
       bottomNavigationBar: (_autoSaudiLiveCart ||
               _shareCartUrl != null ||
-              !_isCurrentPageSaudi ||
-              _isCartOrShareUrl(_currentShortUrl))
+              _isCartOrShareUrl(_currentShortUrl) ||
+              (!_isCurrentPageSaudi && !_isProductOrSearchUrl(_currentShortUrl)))
           ? SaudiSharedCartBottomBar(
               isSaudiStore: _isCurrentPageSaudi,
               isBusy: _transferringSharedCart,

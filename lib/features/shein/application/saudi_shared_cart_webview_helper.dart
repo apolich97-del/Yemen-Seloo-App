@@ -22,7 +22,7 @@ class SaudiSharedCartWebViewHelper {
 
   static const String saudiOrigin = 'https://m.shein.com/ar/';
   static const String saudiCartUrl = 'https://m.shein.com/ar/cart';
-  static const String saudiDesktopOrigin = 'https://ar.shein.com';
+  static const String saudiDesktopOrigin = 'https://m.shein.com/ar/';
   static const Map<String, String> saudiHeaders = <String, String>{
     'Accept-Language': 'ar-SA,ar;q=0.9,en-US;q=0.7',
   };
@@ -105,10 +105,7 @@ class SaudiSharedCartWebViewHelper {
       final List<({WebUri url, String domain})> targets =
           <({WebUri url, String domain})>[
         (url: WebUri('https://m.shein.com'), domain: '.shein.com'),
-        (url: WebUri('https://m.shein.com'), domain: '.m.shein.com'),
-        (url: WebUri('https://ar.shein.com'), domain: '.shein.com'),
-        (url: WebUri('https://ar.shein.com'), domain: '.ar.shein.com'),
-        (url: WebUri('https://www.shein.com'), domain: '.shein.com'),
+        (url: WebUri('https://m.shein.com'), domain: 'm.shein.com'),
       ];
       for (final target in targets) {
         for (final MapEntry<String, String> entry in saudiCookies.entries) {

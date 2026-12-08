@@ -6,6 +6,7 @@ import 'package:yemen_seloo/features/cart/domain/cart_item.dart';
 import 'package:yemen_seloo/features/shein/application/saudi_shared_cart_webview_helper.dart';
 import 'package:yemen_seloo/features/shein/data/shein_link_resolver.dart';
 import 'package:yemen_seloo/features/shein/presentation/saudi_shared_cart_banner.dart';
+import 'package:yemen_seloo/features/v3/services/cart_screenshot_price_sync_service.dart';
 
 CartItem item({
   String lineId = 'l1',
@@ -341,6 +342,112 @@ void main() {
       );
       expect(res.importedCount, 0);
       expect(res.totalSar, 0.0);
+    });
+
+    test('يطابق أسعار لقطة شاشة تطبيق شي إن ويتحقق من الإجمالي <= 0.50 وعناصر أخرى', () {
+      final targets = <ScreenshotSyncTargetItem>[
+        const ScreenshotSyncTargetItem(
+          lineId: 'line_1',
+          goodsId: '331861892',
+          sku: 'I25091234',
+          title: 'فستان سهرة أنيق',
+          currentPriceSar: 71.00,
+          qty: 1,
+        ),
+        const ScreenshotSyncTargetItem(
+          lineId: 'line_2',
+          goodsId: '44556677',
+          sku: 'I25099999',
+          title: 'ملصقات زينة غير مؤهلة',
+          currentPriceSar: 15.00,
+          qty: 2,
+        ),
+      ];
+
+      const rawGeminiJson = '''
+      ```json
+      {
+        "bagTotalSar": 80.50,
+        "items": [
+          {
+            "index": 0,
+            "lineId": "line_1",
+            "goodsId": "331861892",
+            "unitPriceSar": 56.40,
+            "qty": 1,
+            "isCouponEligible": true,
+            "section": "عناصر مختارة"
+          },
+          {
+            "index": 1,
+            "lineId": "line_2",
+            "goodsId": "44556677",
+            "unitPriceSar": 12.00,
+            "qty": 2,
+            "isCouponEligible": true,
+            "section": "عناصر أخرى"
+          }
+        ]
+      }
+      ```
+      ''';
+
+      final verified = CartScreenshotPriceSyncService.parseAndVerifyResponse(
+        rawJson: rawGeminiJson,
+        targets: targets,
+        imageCount: 2,
+      );
+      expect(verified.success, isTrue);
+      expect(verified.totalVerified, isTrue);
+      expect(verified.updatedCount, 2);
+      expect(verified.excludedCount, 1);
+      expect(verified.computedItemsTotalSar, 80.40);
+      expect(verified.totalDiffSar, 0.10);
+      expect(verified.matchedItems[0].unitPriceSar, 56.40);
+      expect(verified.matchedItems[0].isCouponEligible, isTrue);
+      expect(verified.matchedItems[1].isCouponEligible, isFalse);
+
+      final mismatch = CartScreenshotPriceSyncService.parseAndVerifyResponse(
+        rawJson: '{"bagTotalSar": 95.00, "items": [{"lineId": "line_1", "unitPriceSar": 56.40, "qty": 1}, {"lineId": "line_2", "unitPriceSar": 12.00, "qty": 2}]}',
+        targets: targets,
+      );
+      expect(mismatch.success, isTrue);
+      expect(mismatch.totalVerified, isFalse);
+      expect(mismatch.totalDiffSar, greaterThan(0.50));
+    });
+
+    testWidgets('يعرض شارة تمت مطابقة أسعار تطبيق شي إن ✅ مع عناصر أخرى', (WidgetTester tester) async {
+      final matchedItem = item(lineId: 'matched_1', price: 56.40, qty: 1).copyWith(
+        options: const <String, String>{
+          '_priceSource': 'app_screenshot_matched',
+          '_isCouponEligible': 'false',
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: CartPriceSourceChip(item: matchedItem),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('تمت مطابقة أسعار تطبيق شي إن ✅'), findsOneWidget);
+      expect(find.text('عناصر أخرى · غير مؤهل للكوبون'), findsOneWidget);
+    });
+
+    test('يحفظ التصفح على m.shein.com/ar/ ويحول أي رابط بحث أو منتج إلى m.shein.com/ar/', () {
+      expect(SaudiSharedCartWebViewHelper.saudiOrigin, 'https://m.shein.com/ar/');
+      final normalized = SheinLinkResolver.normalizeToSaudiUrl(
+        'https://ar.shein.com/pdsearch/331861892/',
+        preferMobile: true,
+      );
+      expect(normalized, startsWith('https://m.shein.com/ar/pdsearch/331861892/'));
+      expect(normalized, contains('currency=SAR'));
+      expect(normalized, contains('country=SA'));
     });
   });
 

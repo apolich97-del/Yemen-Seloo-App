@@ -428,7 +428,24 @@ class CartPriceSourceChip extends StatelessWidget {
         spacing: 6,
         runSpacing: 4,
         children: <Widget>[
-          if (source == 'app_live')
+          if (source == 'app_screenshot_matched')
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xFFECFDF5),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF059669).withOpacity(0.5)),
+              ),
+              child: const Text(
+                'تمت مطابقة أسعار تطبيق شي إن ✅',
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w900,
+                  color: Color(0xFF065F46),
+                ),
+              ),
+            )
+          else if (source == 'app_live')
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(

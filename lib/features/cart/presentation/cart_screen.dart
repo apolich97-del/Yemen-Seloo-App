@@ -13,6 +13,7 @@ import '../../../core/services/connectivity_service.dart';
 import '../../shein/application/saudi_shared_cart_webview_helper.dart';
 import '../../shein/application/shein_cart_importer.dart';
 import '../../shein/presentation/saudi_shared_cart_banner.dart';
+import '../../v3/services/cart_screenshot_price_sync_service.dart';
 import '../../shein/domain/shein_draft.dart';
 import '../../shein/data/shein_image_resolver.dart';
 import '../../shein/data/shein_share_api.dart';
@@ -54,6 +55,9 @@ class _CartScreenState extends State<CartScreen> {
       TextEditingController();
 
   bool _importing = false;
+  bool _matchingScreenshot = false;
+  final CartScreenshotPriceSyncService _screenshotSync =
+      CartScreenshotPriceSyncService();
 
   Set<String> get _selected => _cart.selected;
 
@@ -501,6 +505,62 @@ class _CartScreenState extends State<CartScreen> {
       _snack('تعذر تحديث الأسعار — تحقق من الاتصال ثم أعد المحاولة');
     } finally {
       if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  Future<void> _matchAppScreenshotPrices() async {
+    if (_cart.items.isEmpty) {
+      _snack('السلة فارغة — استورد القطع أولاً ثم طابق بلقطة الشاشة');
+      return;
+    }
+    setState(() => _matchingScreenshot = true);
+    try {
+      final List<ScreenshotSyncTargetItem> targets = _cart.items
+          .map(ScreenshotSyncTargetItem.fromCartItem)
+          .toList();
+      final CartScreenshotPriceSyncResult res =
+          await _screenshotSync.pickAndSyncFromScreenshots(
+        targets: targets,
+        autoApplyWhenVerified: true,
+      );
+      if (!mounted || res.cancelled) return;
+      if (!res.success) {
+        _snack(res.message);
+        return;
+      }
+      if (!res.totalVerified && res.matchedItems.isNotEmpty) {
+        final bool? applyAnyway = await showDialog<bool>(
+          context: context,
+          builder: (BuildContext ctx) => Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              title: const Text('فارق عن إجمالي السلة بالصورة'),
+              content: Text(
+                '${res.message}\n\nهل تريد اعتماد الأسعار المستخرجة رغم الفارق؟',
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('اعتماد الأسعار'),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (applyAnyway != true) return;
+        await _screenshotSync.applyMatchedPricesToStorage(res);
+      }
+      await _cart.onItemAdded();
+      await _cart.refreshQuote();
+      _snack(res.message);
+    } catch (e) {
+      _snack('تعذّر تحليل لقطة الشاشة: $e');
+    } finally {
+      if (mounted) setState(() => _matchingScreenshot = false);
     }
   }
 
@@ -1518,6 +1578,36 @@ class _CartScreenState extends State<CartScreen> {
                             foregroundColor: T.primary,
                             side: BorderSide(color: T.primary.withOpacity(.45)),
                             padding: const EdgeInsets.symmetric(vertical: 9),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.tonalIcon(
+                          onPressed: (_importing || _matchingScreenshot)
+                              ? null
+                              : _matchAppScreenshotPrices,
+                          icon: _matchingScreenshot
+                              ? const SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.photo_camera_outlined, size: 17),
+                          label: Text(
+                            _matchingScreenshot
+                                ? 'جارٍ مطابقة أسعار تطبيق شي إن...'
+                                : 'مطابقة أسعار التطبيق بلقطة شاشة 📷',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFFECFDF5),
+                            foregroundColor: const Color(0xFF065F46),
+                            padding: const EdgeInsets.symmetric(vertical: 10),
                           ),
                         ),
                       ),

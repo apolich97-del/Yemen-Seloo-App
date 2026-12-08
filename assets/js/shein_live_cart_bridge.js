@@ -689,21 +689,20 @@
   }
 
   function detectCurrencyFromText(txt) {
-    var raw = String(txt || '');
-    if (!raw) return '';
-    if (raw.indexOf('\uFDFC') !== -1) return 'SAR';
+    var raw = String(txt || "");
+    if (!raw) return "";
     var s = raw.toUpperCase();
-    if (/\bBHD\b|\bBD\s*\d|\d\s*BD\b|د\.ب/.test(s)) return 'BHD';
-    if (/\bAED\b|د\.إ/.test(s)) return 'AED';
-    if (/\bKWD\b|د\.ك/.test(s)) return 'KWD';
-    if (/\bOMR\b|ر\.ع/.test(s)) return 'OMR';
-    if (/\bQAR\b|ر\.ق/.test(s)) return 'QAR';
-    if (/\bYER\b|ر\.ي|ريال\s*يمني/.test(s)) return 'YER';
-    if (/\bUSD\b|\bUS\$/.test(s) || /(?:^|\s)\$\s*\d/.test(s)) return 'USD';
-    if (/\bEUR\b|€/.test(s)) return 'EUR';
-    if (/\bGBP\b|£/.test(s)) return 'GBP';
-    if (/\bSAR\b|\bSR\b|ر\.س|ريال\s*سعودي/.test(s)) return 'SAR';
-    return '';
+    if (/\bBHD\b|\bBD\s*\d|\d\s*BD\b|د\.ب/.test(s)) return "BHD";
+    if (raw.indexOf("\uFDFC") !== -1 || /\bSAR\b|\bSR\b|ر\.س|ريال\s*سعودي/.test(s)) return "SAR";
+    if (/\bAED\b|د\.إ/.test(s)) return "AED";
+    if (/\bKWD\b|د\.ك/.test(s)) return "KWD";
+    if (/\bOMR\b|ر\.ع/.test(s)) return "OMR";
+    if (/\bQAR\b|ر\.ق/.test(s)) return "QAR";
+    if (/\bYER\b|ر\.ي|ريال\s*يمني/.test(s)) return "YER";
+    if (/\bUSD\b|\bUS\$/.test(s) || /(?:^|\s)\$\s*\d/.test(s)) return "USD";
+    if (/\bEUR\b|€/.test(s)) return "EUR";
+    if (/\bGBP\b|£/.test(s)) return "GBP";
+    return "";
   }
 
   function detectCountryFromText(txt) {
@@ -752,6 +751,7 @@
       ];
       for (var i = 0; i < pairs.length; i++) {
         document.cookie = pairs[i] + opts + "; domain=.shein.com";
+        document.cookie = pairs[i] + opts + "; domain=m.shein.com";
         document.cookie = pairs[i] + opts;
       }
       return JSON.stringify({ ok: true, href: String(window.location.href || "") });
@@ -766,6 +766,7 @@
       var href = String(window.location.href || "");
       var path = String(window.location.pathname || "").toLowerCase();
       var sp = new URLSearchParams(window.location.search || "");
+      var isCartOrShare = path.indexOf("/cart") !== -1 || href.toLowerCase().indexOf("group_id=") !== -1;
       var gb = window.gbCommonInfo || window.gbRawData || {};
       var initState = window.__INITIAL_STATE__ || {};
       var stateAddr = initState.userAddressInfo ||
@@ -803,10 +804,10 @@
       var headerAddrTexts = [];
       var addrNodes = document.querySelectorAll(
         ".area-selector-entrance, .header-address, .header-address__text, .header-location, " +
-        "[aria-label=\"موقعك\"], [class*=\"area-selector\" i], [class*=\"address\" i], " +
-        "[class*=\"location\" i], [class*=\"ship-to\" i], [class*=\"deliver\" i]"
+        ".footer-country, [aria-label=\"موقعك\"], [class*=\"area-selector\" i], " +
+        "[class*=\"country-switch\" i], [class*=\"site-switch\" i], [data-testid*=\"country\" i]"
       );
-      for (var a = 0; a < addrNodes.length && a < 16; a++) {
+      for (var a = 0; a < addrNodes.length && a < 12; a++) {
         var at = (addrNodes[a].innerText || addrNodes[a].getAttribute("aria-label") || "").trim();
         if (at && at.length <= 120) headerAddrTexts.push(at);
       }
@@ -814,13 +815,12 @@
 
       var switcherTexts = [];
       var switcherNodes = document.querySelectorAll(
-        "header, footer, [class*=\"country\" i], [class*=\"currency\" i], [class*=\"region\" i], " +
-        "[class*=\"site-switch\" i], [class*=\"locale\" i], [data-testid*=\"country\" i], [data-testid*=\"currency\" i], " +
-        "[class*=\"shipping\" i], [class*=\"free-ship\" i]"
+        "header, footer, [class*=\"country\" i], [class*=\"currency\" i], " +
+        "[class*=\"site-switch\" i], [data-testid*=\"country\" i], [data-testid*=\"currency\" i]"
       );
-      for (var i = 0; i < switcherNodes.length && i < 24; i++) {
+      for (var i = 0; i < switcherNodes.length && i < 16; i++) {
         var t = (switcherNodes[i].innerText || switcherNodes[i].getAttribute("aria-label") || "").trim();
-        if (t && t.length <= 160) switcherTexts.push(t);
+        if (t && t.length <= 140) switcherTexts.push(t);
       }
       var switcherBlob = switcherTexts.join(" | ");
 
@@ -831,7 +831,6 @@
         if (pt && pt.length <= 48) priceTexts.push(pt);
       }
       var bodyTextRaw = (document.body && document.body.innerText) ? document.body.innerText : "";
-      var bodyTopBar = bodyTextRaw.slice(0, 480);
       var bodyHead = bodyTextRaw.slice(0, 4000);
       var priceCurrency = detectCurrencyFromText(priceTexts.join(" ")) ||
         detectCurrencyFromText(switcherBlob) ||
@@ -849,7 +848,8 @@
       else if (host.indexOf("eur.") === 0) hostCountry = "Europe";
 
       var headerCountry = detectCountryFromText(headerAddrBlob);
-      var topBarCountry = detectCountryFromText(bodyTopBar);
+      // Scan top-of-page text ONLY on cart/share pages (never on search/product pages where product titles live)
+      var topBarCountry = isCartOrShare ? detectCountryFromText(bodyTextRaw.slice(0, 420)) : "";
       var gbDetectedCountry = detectCountryFromText(gbCountry);
       var switcherCountry = detectCountryFromText(switcherBlob);
       var cookieDetectedCountry = detectCountryFromText(cookieCountry);
@@ -858,7 +858,6 @@
         return Boolean(c && c !== "السعودية" && c !== "SA");
       }
 
-      // Explicit foreign country signal in header/top bar/SSR state always overrides generic cookies or m.shein.com/ar host
       var detectedCountry = hostCountry ||
         (isForeignCountryName(headerCountry) ? headerCountry : "") ||
         (isForeignCountryName(topBarCountry) ? topBarCountry : "") ||
@@ -878,6 +877,11 @@
         detectedCurrency = "SAR";
       }
       if (!detectedCountry && (isOfficialSaudiHost || detectedCurrency === "SAR" || cookieCurrency === "SAR") && !hostCountry) {
+        detectedCountry = "السعودية";
+      }
+
+      // If on m.shein.com/ar/ and visible currency is SAR/﷼ with no explicit Bahrain/foreign signal in country selector, always confirm Saudi Arabia
+      if (isOfficialSaudiHost && detectedCurrency === "SAR" && !isForeignDetectedCountry) {
         detectedCountry = "السعودية";
       }
 
