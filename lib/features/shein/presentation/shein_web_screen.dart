@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/refund_policy.dart';
 import '../../cart/application/cart_counter.dart';
@@ -992,6 +993,18 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
     }
   }
 
+  Future<void> _openShareLinkInSheinApp() async {
+    final String raw = (_rawIncomingUrl ?? _shareCartUrl ?? '').trim();
+    if (raw.isEmpty) return;
+    final RegExpMatch? m = RegExp(r'https?://[^\s<>")]+').firstMatch(raw);
+    final Uri? uri = Uri.tryParse(m?.group(0) ?? raw);
+    if (uri == null) return;
+    final bool ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!ok && mounted) {
+      Get.snackbar('تعذر الفتح', 'تعذر فتح الرابط في تطبيق شي إن الخارجي');
+    }
+  }
+
   Future<void> _openRawInWebView() async {
     final String raw = (_rawIncomingUrl ?? _shareCartUrl ?? '').trim();
     if (raw.isEmpty) return;
@@ -1486,6 +1499,10 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                   ((_rawIncomingUrl ?? _shareCartUrl ?? '').trim()).isNotEmpty
                       ? _openRawInWebView
                       : null,
+              onOpenInSheinApp:
+                  ((_rawIncomingUrl ?? _shareCartUrl ?? '').trim()).isNotEmpty
+                      ? _openShareLinkInSheinApp
+                      : null,
               onProxyFallbackImport:
                   ((_rawIncomingUrl ?? _shareCartUrl ?? '').trim()).isNotEmpty
                       ? _runProxyFallbackImport
@@ -1717,8 +1734,8 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                       } else {
                         _liveExtractedForUrl = payloadUrl.isNotEmpty ? payloadUrl : _currentShortUrl;
                         Get.snackbar(
-                          'تم استيراد السلة السعودية الحية ✓',
-                          'تم تأكيد ${imported.importedCount} قطعة بالسعر الحي (${imported.totalSar.toStringAsFixed(2)} ر.س) وحفظها للمقسّم',
+                          'تم استيراد السلة بسعر الويب الأولي ✓',
+                          'تم سحب ${imported.importedCount} قطعة (${imported.totalSar.toStringAsFixed(2)} ر.س وفق الويب) — يُثبّت السعر النهائي وفق تطبيق شي إن عند التنفيذ',
                           duration: const Duration(seconds: 4),
                         );
                       }

@@ -585,7 +585,7 @@ class _CartScreenState extends State<CartScreen> {
         GetStorage().write('seloo_last_share_url', text);
       } catch (_) {}
       _shareCartController.clear();
-      _snack('جارٍ فتح السلة داخل متجر شي إن السعودي (m.shein.com/ar · SAR) لسحب الأسعار الحية…');
+      _snack('جارٍ فتح السلة في متجر شي إن الويب (m.shein.com/ar · SAR) لسحب السعر الأولي…');
       await Get.toNamed('/shein', arguments: <String, dynamic>{
         'shareCartUrl': text,
         'autoSaudiLiveCart': true,
@@ -2660,6 +2660,73 @@ class _QuoteSummary extends StatelessWidget {
                       ),
                     ),
                   ],
+                  const SizedBox(height: 10),
+                  Builder(builder: (_) {
+                    String savedShare = '';
+                    try {
+                      savedShare =
+                          (GetStorage().read<String>('seloo_last_share_url') ?? '').trim();
+                    } catch (_) {}
+                    return Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: T.primary.withOpacity(.08),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: T.primary.withOpacity(.28)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.info_outline, size: 16, color: T.primary),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'ملاحظة التسعير: الأسعار المعروضة أولية وفق متجر شي إن الويب (SAR)، وقد يختلف الإجمالي عن سعر تطبيق شي إن الأصلي وقت التنفيذ؛ يُثبّت السعر النهائي وفق التطبيق عند الشراء.',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: T.text,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (savedShare.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                onPressed: () async {
+                                  final RegExpMatch? m = RegExp(r'https?://[^\s<>")]+').firstMatch(savedShare);
+                                  final Uri? uri = Uri.tryParse(m?.group(0) ?? savedShare);
+                                  if (uri == null) return;
+                                  final bool ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                                  if (!ok) {
+                                    Get.snackbar('تعذر الفتح', 'تعذر فتح الرابط في تطبيق شي إن الخارجي');
+                                  }
+                                },
+                                icon: const Icon(Icons.open_in_new, size: 15),
+                                label: const Text(
+                                  'فتح الرابط في تطبيق شي إن للمقارنة',
+                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: T.primary,
+                                  side: BorderSide(color: T.primary.withOpacity(.4)),
+                                  padding: const EdgeInsets.symmetric(vertical: 8),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  }),
                 ],
               ),
       );
