@@ -434,7 +434,7 @@ void main() {
       final rawImported = item(lineId: 's1', price: 54.00, qty: 1);
       expect(rawImported.needsAppPriceMatch, isTrue);
       expect(rawImported.effectiveWebPrice, 54.00);
-      expect(rawImported.toJson()['web_price'], 54.00);
+      expect(rawImported.toMap()['web_price'], 54.00);
       expect(CartScreenshotPriceSyncService.hasUnmatchedSheinItems(<CartItem>[rawImported]), isTrue);
 
       final matched = rawImported.copyWith(
