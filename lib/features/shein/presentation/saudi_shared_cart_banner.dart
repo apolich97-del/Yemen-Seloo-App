@@ -71,12 +71,12 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
                 Expanded(
                   child: Text(
                     isResolving
-                        ? 'جارٍ قراءة رابط السلة والمزامنة (مهلة 18 ثانية)…'
-                        : 'السعر أولي وفق الويب (SA · SAR) — يُثبّت بسعر تطبيق شي إن عند التنفيذ',
-                    maxLines: 2,
+                        ? 'جارٍ مزامنة السلة مع متجر السعودية (SA · SAR)…'
+                        : 'متجر السعودية مُفعّل (SA · SAR)',
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 11,
                       fontWeight: FontWeight.w800,
                       color: isResolving
                           ? const Color(0xFF5B21B6)
@@ -84,28 +84,7 @@ class SaudiSharedCartWebViewBanner extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (!isResolving && onOpenInSheinApp != null) ...<Widget>[
-                  const SizedBox(width: 6),
-                  TextButton(
-                    onPressed: onOpenInSheinApp,
-                    style: TextButton.styleFrom(
-                      foregroundColor: const Color(0xFF047857),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text(
-                      'فتح بالتطبيق',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                ] else if (shortUrl.isNotEmpty) ...<Widget>[
+                if (shortUrl.isNotEmpty) ...<Widget>[
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
@@ -391,7 +370,7 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
                         ),
                   label: Text(
                     isSaudiStore
-                        ? 'استيراد السلة بسعر الويب الأولي (SAR)'
+                        ? 'استيراد السلة السعودية الحية (SAR)'
                         : 'ضبط السعودية أولاً (SA · SAR)',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -458,7 +437,7 @@ class CartPriceSourceChip extends StatelessWidget {
                 border: Border.all(color: const Color(0xFF10B981).withOpacity(0.45)),
               ),
               child: const Text(
-                'سعر الويب الأولي (يُثبّت بالتطبيق)',
+                'السعر السعودي الحي ✓',
                 style: TextStyle(
                   fontSize: 9.5,
                   fontWeight: FontWeight.w800,

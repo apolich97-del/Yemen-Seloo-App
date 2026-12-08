@@ -100,7 +100,7 @@ class SheinShareApi {
     String? shc,
   }) async {
     // الخطوة الأولى: محاولة الحصول على كوكيز الجلسة مع فرض العملة والدولة السعودية.
-    String cookieHeader = 'currency=SAR; country=SA; language=ar';
+    String cookieHeader = 'currency=SAR; cookie_currency=SAR; app_currency=SAR; country=SA; cookie_country=SA; localcountry=SA; local_country=SA; countryId=187; language=ar; LocalSite=ar';
 
     try {
       final http.Response landing = await http
@@ -112,7 +112,7 @@ class SheinShareApi {
                   'text/html,application/xhtml+xml,'
                   'application/xml;q=0.9,*/*;q=0.8',
               'Accept-Language': 'ar-SA,ar;q=0.9,en;q=0.5',
-              'Cookie': 'currency=SAR; country=SA; language=ar',
+              'Cookie': 'currency=SAR; cookie_currency=SAR; app_currency=SAR; country=SA; cookie_country=SA; localcountry=SA; local_country=SA; countryId=187; language=ar; LocalSite=ar',
             },
           )
           .timeout(_timeout);
@@ -122,8 +122,15 @@ class SheinShareApi {
       if (setCookie != null && setCookie.isNotEmpty) {
         final List<String> pairs = <String>[
           'currency=SAR',
+          'cookie_currency=SAR',
+          'app_currency=SAR',
           'country=SA',
+          'cookie_country=SA',
+          'localcountry=SA',
+          'local_country=SA',
+          'countryId=187',
           'language=ar',
+          'LocalSite=ar',
         ];
 
         const Set<String> cookieAttrs = <String>{

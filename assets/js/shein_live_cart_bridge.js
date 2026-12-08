@@ -369,15 +369,23 @@
 
   function extractItemsFromApiPayloads() {
     var rawSources = [];
+    var curPath = String((window.location && window.location.pathname) || "").toLowerCase();
+    var curHref = String((window.location && window.location.href) || "").toLowerCase();
+    var onCartBagPage = curPath.indexOf("/cart/share") === -1 && /\/cart(?:$|[/?#])/.test(curHref);
+
     function pushEntry(url, text, fallbackScore) {
       if (!text) return;
-      var uStr = String(url || '');
+      var uStr = String(url || "");
       if (/recommend|guess|similar|related|also[_-]?like|history|recent|browse|discover|feed|hot[_-]?sale|banner|track|rec[_-]?list/i.test(uStr)) {
         return;
       }
       var isShareCart = /cart\/share\/landing|order\/cart\/share/i.test(uStr);
-      var isCartApi = /bff-api.*(?:cart|bag)|cart\/(?:info|list|detail|get)/i.test(uStr);
-      var score = isShareCart ? 4 : (isCartApi ? 3 : (fallbackScore || 1));
+      var isCartApi = /bff-api.*(?:cart|bag)|cart\/(?:info|list|detail|get|show)/i.test(uStr);
+      // On /ar/cart, NEVER reuse cached /cart/share/landing payloads — read only fresh cart/bag API or live DOM
+      if (onCartBagPage && isShareCart) return;
+      var score = onCartBagPage
+        ? (isCartApi ? 5 : (fallbackScore || 1))
+        : (isShareCart ? 4 : (isCartApi ? 3 : (fallbackScore || 1)));
       rawSources.push({ score: score, isAuthoritative: isShareCart || isCartApi, data: text });
     }
 
@@ -699,36 +707,54 @@
   }
 
   function detectCountryFromText(txt) {
-    var s = String(txt || '').toLowerCase();
-    if (!s) return '';
-    if (/bahrain|البحرين|\bbh\b/.test(s)) return 'Bahrain';
-    if (/united\s*states|\busa\b|أمريكا|الولايات المتحدة/.test(s)) return 'United States';
-    if (/united\s*arab\s*emirates|\buae\b|الإمارات/.test(s)) return 'UAE';
-    if (/kuwait|الكويت/.test(s)) return 'Kuwait';
-    if (/oman|عُمان|عمان/.test(s)) return 'Oman';
-    if (/qatar|قطر/.test(s)) return 'Qatar';
-    if (/egypt|مصر/.test(s)) return 'Egypt';
-    if (/jordan|الأردن/.test(s)) return 'Jordan';
-    if (/saudi|السعودية|المملكة العربية السعودية|\bksa\b|\bsa\b/.test(s)) return 'السعودية';
-    return '';
+    var s = String(txt || "").toLowerCase();
+    if (!s) return "";
+    if (/\bbahrain\b|البحرين|\bbh\b/.test(s)) return "Bahrain";
+    if (/united\s*states|\busa\b|أمريكا|الولايات المتحدة/.test(s)) return "United States";
+    if (/united\s*arab\s*emirates|\buae\b|الإمارات/.test(s)) return "UAE";
+    if (/\bkuwait\b|الكويت/.test(s)) return "Kuwait";
+    if (/\boman\b|سلطنة\s*عمان|عُمان/.test(s)) return "Oman";
+    if (/\bqatar\b|قطر/.test(s)) return "Qatar";
+    if (/\begypt\b|مصر/.test(s)) return "Egypt";
+    if (/\bjordan\b|الأردن/.test(s)) return "Jordan";
+    if (/saudi|السعودية|المملكة العربية السعودية|\bksa\b|\bsa\b/.test(s)) return "السعودية";
+    return "";
+  }
+
+  function mapCountryIdToName(cid) {
+    var id = String(cid || "").trim();
+    if (!id) return "";
+    if (id === "187") return "السعودية";
+    if (id === "17") return "Bahrain";
+    if (id === "228") return "UAE";
+    if (id === "117") return "Kuwait";
+    if (id === "165") return "Oman";
+    if (id === "178") return "Qatar";
+    if (id === "63") return "Egypt";
+    if (id === "108") return "Jordan";
+    return "";
   }
 
   window.ysForceSaudiCurrencyCookies = function () {
     try {
-      var opts = '; path=/; max-age=2592000; SameSite=Lax';
+      var opts = "; path=/; max-age=2592000; SameSite=Lax";
       var pairs = [
-        'currency=SAR',
-        'app_currency=SAR',
-        'country=SA',
-        'localcountry=SA',
-        'local_country=SA',
-        'language=ar'
+        "currency=SAR",
+        "cookie_currency=SAR",
+        "app_currency=SAR",
+        "country=SA",
+        "cookie_country=SA",
+        "localcountry=SA",
+        "local_country=SA",
+        "countryId=187",
+        "language=ar",
+        "LocalSite=ar"
       ];
       for (var i = 0; i < pairs.length; i++) {
-        document.cookie = pairs[i] + opts + '; domain=.shein.com';
+        document.cookie = pairs[i] + opts + "; domain=.shein.com";
         document.cookie = pairs[i] + opts;
       }
-      return JSON.stringify({ ok: true, href: String(window.location.href || '') });
+      return JSON.stringify({ ok: true, href: String(window.location.href || "") });
     } catch (e) {
       return JSON.stringify({ ok: false, error: String(e) });
     }
@@ -736,24 +762,32 @@
 
   window.ysDetectStoreRegion = function () {
     try {
-      var host = String(window.location.hostname || '').toLowerCase();
-      var href = String(window.location.href || '');
-      var path = String(window.location.pathname || '').toLowerCase();
-      var sp = new URLSearchParams(window.location.search || '');
+      var host = String(window.location.hostname || "").toLowerCase();
+      var href = String(window.location.href || "");
+      var path = String(window.location.pathname || "").toLowerCase();
+      var sp = new URLSearchParams(window.location.search || "");
       var gb = window.gbCommonInfo || window.gbRawData || {};
+      var initState = window.__INITIAL_STATE__ || {};
+      var stateAddr = initState.userAddressInfo ||
+        (initState.commonInfo && initState.commonInfo.userAddressInfo) ||
+        (initState.contextForSSR && initState.contextForSSR.userAddressInfo) ||
+        initState.addressInfo ||
+        {};
       var addrInfo = (gb.contextForSSR && gb.contextForSSR.userAddressInfo) ||
         gb.userAddressInfo ||
         (gb.commonInfo && gb.commonInfo.userAddressInfo) ||
+        stateAddr ||
         {};
 
-      var cookieCurrency = (readCookieValue('currency') || readCookieValue('app_currency') || '').toUpperCase();
-      var cookieCountry = readCookieValue('country') || readCookieValue('local_country') || readCookieValue('geo_country') || '';
-      var siteUid = (readCookieValue('site_uid') || '').toLowerCase();
-      var paramCurrency = String(sp.get('currency') || '').toUpperCase();
-      var paramCountry = String(sp.get('country') || '').toUpperCase();
+      var cookieCurrency = (readCookieValue("currency") || readCookieValue("cookie_currency") || readCookieValue("app_currency") || "").toUpperCase();
+      var cookieCountry = readCookieValue("cookie_country") || readCookieValue("country") || readCookieValue("local_country") || readCookieValue("localcountry") || readCookieValue("geo_country") || "";
+      var cookieCountryId = readCookieValue("countryId") || readCookieValue("country_id") || "";
+      var siteUid = (readCookieValue("site_uid") || "").toLowerCase();
+      var paramCurrency = String(sp.get("currency") || "").toUpperCase();
+      var paramCountry = String(sp.get("country") || sp.get("local_country") || "").toUpperCase();
 
-      var gbCurrency = String(gb.currency || gb.currencyCode || '').toUpperCase();
-      var gbCountryId = String(addrInfo.countryId || gb.countryId || '').trim();
+      var gbCurrency = String(gb.currency || gb.currencyCode || initState.currency || "").toUpperCase();
+      var gbCountryId = String(addrInfo.countryId || gb.countryId || initState.countryId || cookieCountryId || "").trim();
       var gbCountry = String(
         addrInfo.countryName ||
         addrInfo.displayAddress ||
@@ -761,88 +795,104 @@
         gb.countryName ||
         gb.countryCode ||
         gb.siteCode ||
-        (gbCountryId === '17' ? 'Bahrain' : '')
+        initState.countryName ||
+        initState.countryCode ||
+        mapCountryIdToName(gbCountryId)
       );
 
       var headerAddrTexts = [];
       var addrNodes = document.querySelectorAll(
-        '.area-selector-entrance, .header-address, .header-address__text, [aria-label="موقعك"], [class*="area-selector" i]'
+        ".area-selector-entrance, .header-address, .header-address__text, .header-location, " +
+        "[aria-label=\"موقعك\"], [class*=\"area-selector\" i], [class*=\"address\" i], " +
+        "[class*=\"location\" i], [class*=\"ship-to\" i], [class*=\"deliver\" i]"
       );
-      for (var a = 0; a < addrNodes.length && a < 8; a++) {
-        var at = (addrNodes[a].innerText || addrNodes[a].getAttribute('aria-label') || '').trim();
+      for (var a = 0; a < addrNodes.length && a < 16; a++) {
+        var at = (addrNodes[a].innerText || addrNodes[a].getAttribute("aria-label") || "").trim();
         if (at && at.length <= 120) headerAddrTexts.push(at);
       }
-      var headerAddrBlob = headerAddrTexts.join(' | ');
+      var headerAddrBlob = headerAddrTexts.join(" | ");
 
       var switcherTexts = [];
       var switcherNodes = document.querySelectorAll(
-        'header, footer, [class*="country" i], [class*="currency" i], [class*="region" i], ' +
-        '[class*="site-switch" i], [class*="locale" i], [data-testid*="country" i], [data-testid*="currency" i], ' +
-        '[class*="shipping" i], [class*="free-ship" i]'
+        "header, footer, [class*=\"country\" i], [class*=\"currency\" i], [class*=\"region\" i], " +
+        "[class*=\"site-switch\" i], [class*=\"locale\" i], [data-testid*=\"country\" i], [data-testid*=\"currency\" i], " +
+        "[class*=\"shipping\" i], [class*=\"free-ship\" i]"
       );
       for (var i = 0; i < switcherNodes.length && i < 24; i++) {
-        var t = (switcherNodes[i].innerText || switcherNodes[i].getAttribute('aria-label') || '').trim();
+        var t = (switcherNodes[i].innerText || switcherNodes[i].getAttribute("aria-label") || "").trim();
         if (t && t.length <= 160) switcherTexts.push(t);
       }
-      var switcherBlob = switcherTexts.join(' | ');
+      var switcherBlob = switcherTexts.join(" | ");
 
       var priceTexts = [];
-      var priceNodes = document.querySelectorAll('[class*="price" i], [data-testid*="price" i]');
+      var priceNodes = document.querySelectorAll("[class*=\"price\" i], [data-testid*=\"price\" i]");
       for (var p = 0; p < priceNodes.length && p < 16; p++) {
-        var pt = (priceNodes[p].innerText || priceNodes[p].textContent || '').trim();
+        var pt = (priceNodes[p].innerText || priceNodes[p].textContent || "").trim();
         if (pt && pt.length <= 48) priceTexts.push(pt);
       }
-      var bodyHead = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 4000) : '';
-      var priceCurrency = detectCurrencyFromText(priceTexts.join(' ')) ||
+      var bodyTextRaw = (document.body && document.body.innerText) ? document.body.innerText : "";
+      var bodyTopBar = bodyTextRaw.slice(0, 480);
+      var bodyHead = bodyTextRaw.slice(0, 4000);
+      var priceCurrency = detectCurrencyFromText(priceTexts.join(" ")) ||
         detectCurrencyFromText(switcherBlob) ||
-        (bodyHead.indexOf('\uFDFC') !== -1 ? 'SAR' : '');
+        (bodyHead.indexOf("\uFDFC") !== -1 ? "SAR" : "");
 
-      var detectedCurrency = priceCurrency || gbCurrency || cookieCurrency || paramCurrency || '';
-      var hostCountry = '';
-      if (host.indexOf('bh.') === 0 || path.indexOf('/bh/') === 0) hostCountry = 'Bahrain';
-      else if (host.indexOf('us.') === 0 || path.indexOf('/en-us/') === 0) hostCountry = 'United States';
-      else if (host.indexOf('ae.') === 0 || path.indexOf('/ae/') === 0) hostCountry = 'UAE';
-      else if (host.indexOf('kw.') === 0 || path.indexOf('/kw/') === 0) hostCountry = 'Kuwait';
-      else if (host.indexOf('om.') === 0 || path.indexOf('/om/') === 0) hostCountry = 'Oman';
-      else if (host.indexOf('qa.') === 0 || path.indexOf('/qa/') === 0) hostCountry = 'Qatar';
-      else if (host.indexOf('uk.') === 0) hostCountry = 'UK';
-      else if (host.indexOf('eur.') === 0) hostCountry = 'Europe';
+      var detectedCurrency = priceCurrency || gbCurrency || cookieCurrency || paramCurrency || "";
+      var hostCountry = "";
+      if (host.indexOf("bh.") === 0 || path.indexOf("/bh/") === 0) hostCountry = "Bahrain";
+      else if (host.indexOf("us.") === 0 || path.indexOf("/en-us/") === 0) hostCountry = "United States";
+      else if (host.indexOf("ae.") === 0 || path.indexOf("/ae/") === 0) hostCountry = "UAE";
+      else if (host.indexOf("kw.") === 0 || path.indexOf("/kw/") === 0) hostCountry = "Kuwait";
+      else if (host.indexOf("om.") === 0 || path.indexOf("/om/") === 0) hostCountry = "Oman";
+      else if (host.indexOf("qa.") === 0 || path.indexOf("/qa/") === 0) hostCountry = "Qatar";
+      else if (host.indexOf("uk.") === 0) hostCountry = "UK";
+      else if (host.indexOf("eur.") === 0) hostCountry = "Europe";
 
       var headerCountry = detectCountryFromText(headerAddrBlob);
+      var topBarCountry = detectCountryFromText(bodyTopBar);
       var gbDetectedCountry = detectCountryFromText(gbCountry);
+      var switcherCountry = detectCountryFromText(switcherBlob);
+      var cookieDetectedCountry = detectCountryFromText(cookieCountry);
+
+      function isForeignCountryName(c) {
+        return Boolean(c && c !== "السعودية" && c !== "SA");
+      }
+
+      // Explicit foreign country signal in header/top bar/SSR state always overrides generic cookies or m.shein.com/ar host
       var detectedCountry = hostCountry ||
+        (isForeignCountryName(headerCountry) ? headerCountry : "") ||
+        (isForeignCountryName(topBarCountry) ? topBarCountry : "") ||
+        (isForeignCountryName(gbDetectedCountry) ? gbDetectedCountry : "") ||
+        (isForeignCountryName(switcherCountry) ? switcherCountry : "") ||
         headerCountry ||
         gbDetectedCountry ||
-        detectCountryFromText(switcherBlob) ||
-        detectCountryFromText(cookieCountry) ||
-        (paramCountry === 'SA' ? 'السعودية' : (paramCountry || ''));
+        topBarCountry ||
+        switcherCountry ||
+        cookieDetectedCountry ||
+        (paramCountry === "SA" ? "السعودية" : (paramCountry || ""));
 
       var isOfficialSaudiHost = isSaudiHostOrMobileAr(host, path);
-      var isForeignDetectedCountry = Boolean(
-        detectedCountry &&
-        detectedCountry !== 'السعودية' &&
-        detectedCountry !== 'SA'
-      );
+      var isForeignDetectedCountry = isForeignCountryName(detectedCountry);
 
-      if (!detectedCurrency && (isOfficialSaudiHost || cookieCurrency === 'SAR') && !isForeignDetectedCountry) {
-        detectedCurrency = 'SAR';
+      if (!detectedCurrency && (isOfficialSaudiHost || cookieCurrency === "SAR") && !isForeignDetectedCountry) {
+        detectedCurrency = "SAR";
       }
-      if (!detectedCountry && (isOfficialSaudiHost || detectedCurrency === 'SAR' || cookieCurrency === 'SAR') && !hostCountry) {
-        detectedCountry = 'السعودية';
+      if (!detectedCountry && (isOfficialSaudiHost || detectedCurrency === "SAR" || cookieCurrency === "SAR") && !hostCountry) {
+        detectedCountry = "السعودية";
       }
 
-      var foreignHost = host.indexOf('shein.com') !== -1 &&
-        host.indexOf('ar.shein.com') === -1 &&
-        host.indexOf('sa.shein.com') === -1 &&
-        host.indexOf('m.shein.com') === -1 &&
-        host.indexOf('www.shein.com') === -1;
+      var foreignHost = host.indexOf("shein.com") !== -1 &&
+        host.indexOf("ar.shein.com") === -1 &&
+        host.indexOf("sa.shein.com") === -1 &&
+        host.indexOf("m.shein.com") === -1 &&
+        host.indexOf("www.shein.com") === -1;
 
-      var hasForeignCurrency = Boolean(detectedCurrency && detectedCurrency !== 'SAR');
-      var hasForeignCountry = Boolean(detectedCountry && detectedCountry !== 'السعودية' && detectedCountry !== 'SA');
-      var isConfirmedSaudi = (detectedCurrency === 'SAR' && (!detectedCountry || detectedCountry === 'السعودية' || detectedCountry === 'SA'));
+      var hasForeignCurrency = Boolean(detectedCurrency && detectedCurrency !== "SAR");
+      var hasForeignCountry = isForeignCountryName(detectedCountry);
+      var isConfirmedSaudi = (detectedCurrency === "SAR" && (!detectedCountry || detectedCountry === "السعودية" || detectedCountry === "SA"));
 
       var isSaudi = !foreignHost && !hasForeignCurrency && !hasForeignCountry &&
-        (isOfficialSaudiHost || isConfirmedSaudi || cookieCurrency === 'SAR' || siteUid.indexOf('sa') !== -1);
+        (isOfficialSaudiHost || isConfirmedSaudi || cookieCurrency === "SAR" || siteUid.indexOf("sa") !== -1);
 
       return JSON.stringify({
         host: host,
@@ -852,37 +902,37 @@
         detectedCurrency: detectedCurrency
       });
     } catch (e) {
-      var h = String(window.location.hostname || '').toLowerCase();
-      var pth = String(window.location.pathname || '').toLowerCase();
+      var h = String(window.location.hostname || "").toLowerCase();
+      var pth = String(window.location.pathname || "").toLowerCase();
       return JSON.stringify({
         host: h,
-        url: String(window.location.href || ''),
+        url: String(window.location.href || ""),
         isSaudi: isSaudiHostOrMobileAr(h, pth),
-        detectedCountry: '',
-        detectedCurrency: ''
+        detectedCountry: "",
+        detectedCurrency: ""
       });
     }
   };
 
   function tryAutoSelectSaudiInDrawer() {
     try {
-      var containers = document.querySelectorAll(
-        '[role="dialog"], [class*="drawer" i], [class*="sheet" i], [class*="popup" i], [class*="modal" i], [class*="area" i], [class*="country" i]'
+      var saudiPattern = /^(?:السعودية|المملكة العربية السعودية|saudi arabia|ksa)(?:\s*\(sar\))?$/i;
+      var modalRoots = document.querySelectorAll(
+        "[role=\"dialog\"], [class*=\"drawer\" i], [class*=\"modal\" i], [class*=\"popup\" i], " +
+        "[class*=\"sheet\" i], [class*=\"country\" i], [class*=\"area\" i], [class*=\"address\" i]"
       );
-      var scopeList = containers.length ? containers : [document.body];
-      var saudiPattern = /^(?:السعودية|المملكة العربية السعودية|saudi arabia|ksa)(?:\s*.*)?$/i;
       var clicked = false;
-      for (var c = 0; c < scopeList.length && !clicked; c++) {
-        var root = scopeList[c];
+      for (var m = 0; m < modalRoots.length && !clicked; m++) {
+        var root = modalRoots[m];
         if (!root || !root.querySelectorAll) continue;
-        var opts = root.querySelectorAll('li, [role="option"], [role="button"], button, a, div, span, p');
+        var opts = root.querySelectorAll("li, [role=\"option\"], [role=\"button\"], button, a, div, span, p");
         for (var i = 0; i < opts.length; i++) {
           var el = opts[i];
-          var txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-          if (!txt || txt.length > 60) continue;
+          var txt = (el.innerText || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+          if (!txt || txt.length > 65) continue;
           if (/bahrain|البحرين/i.test(txt)) continue;
-          if (saudiPattern.test(txt)) {
-            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (saudiPattern.test(txt) || (txt.indexOf("المملكة العربية السعودية") !== -1 && txt.length <= 42)) {
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
             el.click();
             clicked = true;
             break;
@@ -892,16 +942,16 @@
       if (clicked) {
         setTimeout(function () {
           try {
-            var confirms = document.querySelectorAll('button, [role="button"]');
+            var confirms = document.querySelectorAll("button, [role=\"button\"]");
             for (var j = 0; j < confirms.length; j++) {
-              var bt = (confirms[j].innerText || '').replace(/\s+/g, ' ').trim();
+              var bt = (confirms[j].innerText || "").replace(/\s+/g, " ").trim();
               if (/^(?:تأكيد|حفظ|موافق|تم|confirm|save|apply|done)$/i.test(bt)) {
                 confirms[j].click();
                 break;
               }
             }
           } catch (_) {}
-        }, 350);
+        }, 380);
       }
       return clicked;
     } catch (_) {
@@ -912,98 +962,151 @@
   window.ysOpenCountrySettings = function () {
     try {
       var selectors = [
-        '.area-selector-entrance',
-        '.header-address',
-        '[aria-label="موقعك"]',
-        '[class*="area-selector" i]',
-        '[class*="country-switch" i]',
-        '[class*="site-switch" i]',
-        '[class*="region-switch" i]',
-        '[class*="currency-switch" i]',
-        '[class*="country-select" i]',
-        '[data-testid*="country" i]',
-        '[data-testid*="region" i]',
-        '[data-testid*="currency" i]',
-        '.j-header-country',
-        '.header-country',
-        '.footer-country',
-        'a[href*="country"]',
-        'button[aria-label*="country" i]',
-        'button[aria-label*="region" i]',
-        'button[aria-label*="الدولة"]',
-        'button[aria-label*="العملة"]'
+        ".area-selector-entrance",
+        ".header-address",
+        ".header-location",
+        "[aria-label=\"موقعك\"]",
+        "[class*=\"area-selector\" i]",
+        "[class*=\"country-switch\" i]",
+        "[class*=\"site-switch\" i]",
+        "[class*=\"region-switch\" i]",
+        "[class*=\"currency-switch\" i]",
+        "[class*=\"country-select\" i]",
+        "[data-testid*=\"country\" i]",
+        "[data-testid*=\"region\" i]",
+        "[data-testid*=\"currency\" i]",
+        ".j-header-country",
+        ".header-country",
+        ".footer-country",
+        "a[href*=\"country\"]",
+        "button[aria-label*=\"country\" i]",
+        "button[aria-label*=\"region\" i]",
+        "button[aria-label*=\"الدولة\"]",
+        "button[aria-label*=\"العملة\"]"
       ];
       for (var i = 0; i < selectors.length; i++) {
         var el = document.querySelector(selectors[i]);
         if (el && (el.offsetParent !== null || el.getBoundingClientRect().height > 0)) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
           el.click();
           setTimeout(tryAutoSelectSaudiInDrawer, 450);
-          setTimeout(tryAutoSelectSaudiInDrawer, 950);
-          return 'CLICKED_SWITCHER';
+          setTimeout(tryAutoSelectSaudiInDrawer, 1000);
+          return "CLICKED_SWITCHER";
         }
       }
 
-      var regionPattern = /(bahrain|البحرين|saudi|السعودية|united states|country|region|currency|ship to|الدولة|البلد|العملة|الشحن إلى|bhd|sar|usd)/i;
-      var candidates = document.querySelectorAll('header a, header button, footer a, footer button, nav a, nav button, [role="button"]');
+      var regionPattern = /(bahrain|البحرين|saudi|السعودية|united states|kuwait|الكويت|oman|qatar|قطر|uae|الإمارات|country|region|currency|ship to|الدولة|البلد|العملة|الشحن إلى|bhd|sar|usd)/i;
+      var candidates = document.querySelectorAll("header a, header button, footer a, footer button, nav a, nav button, [role=\"button\"], [class*=\"address\" i], [class*=\"location\" i]");
       for (var j = 0; j < candidates.length; j++) {
         var c = candidates[j];
-        var txt = (c.innerText || c.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        var txt = (c.innerText || c.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
         if (!txt || txt.length > 60) continue;
         if (regionPattern.test(txt)) {
-          c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          c.scrollIntoView({ behavior: "smooth", block: "center" });
           c.click();
-          return 'CLICKED_TEXT';
+          setTimeout(tryAutoSelectSaudiInDrawer, 450);
+          setTimeout(tryAutoSelectSaudiInDrawer, 1000);
+          return "CLICKED_TEXT";
         }
       }
 
       var menuBtn = document.querySelector(
-        '[aria-label*="menu" i], [aria-label*="القائمة"], [data-testid*="menu" i], [class*="menu-icon" i], [class*="hamburger" i]'
+        "[aria-label*=\"menu\" i], [aria-label*=\"القائمة\"], [data-testid*=\"menu\" i], [class*=\"menu-icon\" i], [class*=\"hamburger\" i]"
       );
       if (menuBtn) {
         menuBtn.click();
         setTimeout(function () {
           try {
-            var drawerBtns = document.querySelectorAll('a, button, div[role="button"], li');
+            var drawerBtns = document.querySelectorAll("a, button, div[role=\"button\"], li");
             for (var k = 0; k < drawerBtns.length; k++) {
-              var dt = (drawerBtns[k].innerText || '').trim();
+              var dt = (drawerBtns[k].innerText || "").trim();
               if (dt && dt.length <= 50 && /(country|region|currency|الدولة|البلد|العملة|bahrain|البحرين|saudi|السعودية|usd|bhd|sar)/i.test(dt)) {
-                drawerBtns[k].scrollIntoView({ behavior: 'smooth', block: 'center' });
+                drawerBtns[k].scrollIntoView({ behavior: "smooth", block: "center" });
                 drawerBtns[k].click();
+                setTimeout(tryAutoSelectSaudiInDrawer, 450);
                 break;
               }
             }
           } catch (_) {}
         }, 450);
-        return 'OPENED_MENU';
+        return "OPENED_MENU";
       }
 
-      var footer = document.querySelector('footer');
+      var footer = document.querySelector("footer");
       if (footer) {
-        footer.scrollIntoView({ behavior: 'smooth', block: 'end' });
-        return 'SCROLLED_FOOTER';
+        footer.scrollIntoView({ behavior: "smooth", block: "end" });
+        return "SCROLLED_FOOTER";
       }
-      return 'FALLBACK';
+      return "FALLBACK";
     } catch (e) {
-      return 'FALLBACK';
+      return "FALLBACK";
     }
   };
 
-
   function normTitleKey(t) {
     return String(t || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40);
+  }
+
+  function saveExpectedSharedGoodsIds(items) {
+    try {
+      var list = Array.isArray(items) ? items : [];
+      var gids = [];
+      var seen = {};
+      for (var i = 0; i < list.length; i++) {
+        var g = String((list[i] && list[i].goodsId) || "").replace(/\D/g, "");
+        if (g.length >= 5 && !seen[g]) {
+          seen[g] = true;
+          gids.push(g);
+        }
+      }
+      if (gids.length > 0) {
+        window.__ysExpectedSharedGoodsIds = gids;
+        if (window.sessionStorage) {
+          window.sessionStorage.setItem("ys_expected_gids", JSON.stringify({ ts: Date.now(), ids: gids }));
+        }
+      }
+      return gids;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function loadExpectedSharedGoodsIds() {
+    try {
+      var list = Array.isArray(window.__ysExpectedSharedGoodsIds) ? window.__ysExpectedSharedGoodsIds : null;
+      if ((!list || list.length === 0) && window.sessionStorage) {
+        var raw = window.sessionStorage.getItem("ys_expected_gids");
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.ids) && (!parsed.ts || (Date.now() - parsed.ts) < 1800000)) {
+            list = parsed.ids;
+          }
+        }
+      }
+      if (!list || list.length === 0) return null;
+      var map = {};
+      for (var i = 0; i < list.length; i++) {
+        var g = String(list[i] || "").replace(/\D/g, "");
+        if (g.length >= 5) map[g] = true;
+      }
+      return Object.keys(map).length > 0 ? map : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   function buildLiveCartResult() {
     var cfg = getCfg();
     var domItems = extractFromDom(cfg);
     var apiItems = extractItemsFromApiPayloads();
-    var curHref = String(window.location.href || '').toLowerCase();
-    var isSharedLanding = curHref.indexOf('/cart/share') !== -1 || curHref.indexOf('group_id=') !== -1;
+    var curHref = String(window.location.href || "").toLowerCase();
+    var curPath = String(window.location.pathname || "").toLowerCase();
+    var isSharedLanding = curPath.indexOf("/cart/share") !== -1 || curHref.indexOf("/cart/share") !== -1 || curHref.indexOf("group_id=") !== -1;
+    var isCartBag = !isSharedLanding && /\/cart(?:$|[/?#])/.test(curHref);
+    var pageKind = isSharedLanding ? "share_landing" : (isCartBag ? "cart_bag" : "other");
     var items = [];
 
     if (isSharedLanding && apiItems.length > 0) {
-      // On /cart/share/landing, /bff-api/order/cart/share/landing normalProducts is the exact ground-truth item list
       var domByGid = {};
       var domByTitle = {};
       for (var d = 0; d < domItems.length; d++) {
@@ -1021,7 +1124,6 @@
         items.push(ai);
       }
     } else if (domItems.length > 0 && apiItems.length > 0) {
-      // On /ar/cart, DOM reflects live guest cart discounts (-12%, -19%, etc.) while API enriches SKU/goodsId/image
       var apiByGid = {};
       var apiByTitle = {};
       var matchedApiKeys = {};
@@ -1035,11 +1137,11 @@
         var di = Object.assign({}, domItems[d2]);
         var match = (di.goodsId && apiByGid[di.goodsId]) || apiByTitle[normTitleKey(di.title)] || null;
         if (match) {
-          matchedApiKeys[(match.goodsId || '') + '|' + normTitleKey(match.title)] = true;
+          matchedApiKeys[(match.goodsId || "") + "|" + normTitleKey(match.title)] = true;
           if (!di.goodsId && match.goodsId) di.goodsId = match.goodsId;
           if (!di.imageUrl && match.imageUrl) di.imageUrl = match.imageUrl;
           if (!di.productUrl && match.productUrl) di.productUrl = match.productUrl;
-          if (!di.sku || di.sku.indexOf('YS-') === 0) di.sku = match.sku;
+          if (!di.sku || di.sku.indexOf("YS-") === 0) di.sku = match.sku;
           if (!di.color && match.color) di.color = match.color;
           if (!di.size && match.size) di.size = match.size;
           if (match.cartPriceSar > 0 && match.cartPriceSar < di.cartPriceSar) {
@@ -1050,7 +1152,7 @@
       }
       for (var r = 0; r < apiItems.length; r++) {
         var rem = apiItems[r];
-        var rk = (rem.goodsId || '') + '|' + normTitleKey(rem.title);
+        var rk = (rem.goodsId || "") + "|" + normTitleKey(rem.title);
         if (!matchedApiKeys[rk]) {
           items.push(rem);
         }
@@ -1061,6 +1163,20 @@
       items = apiItems;
     }
 
+    if (isSharedLanding && items.length > 0) {
+      saveExpectedSharedGoodsIds(items);
+    } else if (isCartBag && items.length > 0) {
+      var expectedMap = loadExpectedSharedGoodsIds();
+      if (expectedMap) {
+        var filtered = items.filter(function (it) {
+          return it.goodsId && expectedMap[String(it.goodsId)];
+        });
+        if (filtered.length > 0) {
+          items = filtered;
+        }
+      }
+    }
+
     var totalEligibleSar = 0;
     var totalExcludedSar = 0;
     for (var i = 0; i < items.length; i++) {
@@ -1069,22 +1185,22 @@
       else totalExcludedSar += lt;
     }
 
-    var curHost = String(window.location.hostname || '').toLowerCase();
-    var curPath = String(window.location.pathname || '').toLowerCase();
+    var curHost = String(window.location.hostname || "").toLowerCase();
     var regionInfo = {
       isSaudi: isSaudiHostOrMobileAr(curHost, curPath),
-      detectedCountry: '',
-      detectedCurrency: ''
+      detectedCountry: "",
+      detectedCurrency: ""
     };
     try {
       regionInfo = JSON.parse(window.ysDetectStoreRegion());
     } catch (_) {}
 
-    var result = {
+    return {
       url: window.location.href,
+      pageKind: pageKind,
       saudiStore: Boolean(regionInfo.isSaudi),
-      detectedCountry: regionInfo.detectedCountry || '',
-      detectedCurrency: regionInfo.detectedCurrency || '',
+      detectedCountry: regionInfo.detectedCountry || "",
+      detectedCurrency: regionInfo.detectedCurrency || "",
       extractedAt: new Date().toISOString(),
       items: items,
       eligibleCount: items.filter(function (x) { return x.isCouponEligible !== false; }).length,
@@ -1092,52 +1208,60 @@
       totalEligibleSar: Math.round(totalEligibleSar * 100) / 100,
       totalExcludedSar: Math.round(totalExcludedSar * 100) / 100
     };
-
-    return result;
   }
+
+  window.ysRecordSharedCartSeed = function () {
+    try {
+      var res = buildLiveCartResult();
+      var saved = saveExpectedSharedGoodsIds(res.items || []);
+      return saved.length;
+    } catch (_) {
+      return 0;
+    }
+  };
 
   window.ysExtractLiveCart = function () {
     var result = buildLiveCartResult();
-    postBridge('LIVE_CART_EXTRACTED', result);
+    postBridge("LIVE_CART_EXTRACTED", result);
     return JSON.stringify(result);
   };
 
-  window.ysFetchSharedCartLanding = async function (groupId, shc) {
+  window.ysFetchSharedCartLanding = async function (groupId, shc, allowDirectExtract) {
     try {
-      var sp = new URLSearchParams(window.location.search || '');
-      var gid = String(groupId || sp.get('group_id') || sp.get('groupId') || '').trim();
-      var shcVal = String(shc || sp.get('shc') || '').trim();
-      if (!gid) return 'NO_GROUP_ID';
-      var host = String(window.location.hostname || '').toLowerCase();
-      var path = String(window.location.pathname || '').toLowerCase();
-      if (host.indexOf('ar.shein.com') === -1 && host.indexOf('m.shein.com') === -1 && host.indexOf('www.shein.com') === -1) {
-        return 'WRONG_HOST';
+      var sp = new URLSearchParams(window.location.search || "");
+      var gid = String(groupId || sp.get("group_id") || sp.get("groupId") || "").trim();
+      var shcVal = String(shc || sp.get("shc") || "").trim();
+      if (!gid) return "NO_GROUP_ID";
+      var host = String(window.location.hostname || "").toLowerCase();
+      var path = String(window.location.pathname || "").toLowerCase();
+      if (host.indexOf("ar.shein.com") === -1 && host.indexOf("m.shein.com") === -1 && host.indexOf("www.shein.com") === -1) {
+        return "WRONG_HOST";
       }
 
       function hasShareProducts(obj) {
-        if (!obj || String(obj.code) !== '0' || !obj.info) return false;
+        if (!obj || String(obj.code) !== "0" || !obj.info) return false;
         var info = obj.info;
         var arr = info.normalProducts || info.goodsList || info.productList || info.shareGoods || info.items || info.otherProducts;
         return Array.isArray(arr) && arr.length > 0;
       }
 
-      var endpoints = (host.indexOf('m.shein.com') !== -1 || path.indexOf('/ar') === 0)
-        ? ['/ar/bff-api/order/cart/share/landing', '/bff-api/order/cart/share/landing']
-        : ['/bff-api/order/cart/share/landing', '/ar/bff-api/order/cart/share/landing'];
+      var endpoints = (host.indexOf("m.shein.com") !== -1 || path.indexOf("/ar") === 0)
+        ? ["/ar/bff-api/order/cart/share/landing", "/bff-api/order/cart/share/landing"]
+        : ["/bff-api/order/cart/share/landing", "/ar/bff-api/order/cart/share/landing"];
 
       var fetchedOk = false;
       for (var epIdx = 0; epIdx < endpoints.length && !fetchedOk; epIdx++) {
         var baseEp = endpoints[epIdx];
         try {
-          var postResp = await fetch(baseEp + '?_ver=1.1.8&_lang=ar', {
-            method: 'POST',
-            credentials: 'include',
+          var postResp = await fetch(baseEp + "?_ver=1.1.8&_lang=ar", {
+            method: "POST",
+            credentials: "include",
             headers: {
-              'Content-Type': 'application/json',
-              'AppCurrency': 'SAR',
-              'AppLanguage': 'ar'
+              "Content-Type": "application/json",
+              "AppCurrency": "SAR",
+              "AppLanguage": "ar"
             },
-            body: JSON.stringify({ groupId: gid, shc: shcVal, localCountry: 'SA' })
+            body: JSON.stringify({ groupId: gid, shc: shcVal, localCountry: "SA" })
           });
           var postText = await postResp.text();
           storeApiEntry(baseEp, postText);
@@ -1147,15 +1271,15 @@
             fetchedOk = true;
             break;
           }
-          var apiUrl = baseEp + '?group_id=' +
+          var apiUrl = baseEp + "?group_id=" +
             encodeURIComponent(gid) +
-            (shcVal ? '&shc=' + encodeURIComponent(shcVal) : '') +
-            '&_ver=1.1.8&_lang=ar';
+            (shcVal ? "&shc=" + encodeURIComponent(shcVal) : "") +
+            "&_ver=1.1.8&_lang=ar";
           var resp = await fetch(apiUrl, {
-            credentials: 'include',
+            credentials: "include",
             headers: {
-              'AppCurrency': 'SAR',
-              'AppLanguage': 'ar'
+              "AppCurrency": "SAR",
+              "AppLanguage": "ar"
             }
           });
           var text = await resp.text();
@@ -1170,20 +1294,69 @@
       }
 
       var res = buildLiveCartResult();
-      if (res.items && res.items.length > 0 && window.__ysAutoExtractedUrl !== window.location.href) {
+      var itemCount = res.items ? res.items.length : 0;
+      if (allowDirectExtract === true && itemCount > 0 && window.__ysAutoExtractedUrl !== window.location.href) {
         window.__ysAutoExtractedUrl = window.location.href;
-        postBridge('LIVE_CART_EXTRACTED', res);
-        return 'FETCHED_AND_EXTRACTED:' + res.items.length;
+        postBridge("LIVE_CART_EXTRACTED", res);
+        return "FETCHED_AND_EXTRACTED:" + itemCount;
       }
-      return 'FETCHED:' + (res.items ? res.items.length : 0);
+      return "SEEDED:" + itemCount;
     } catch (e) {
-      return 'ERR:' + String(e);
+      return "ERR:" + String(e);
     }
   };
 
-  function parseHtmlProductLivePrice(html, goodsId) {
-    var out = { priceSar: 0, retailPriceSar: 0, title: '', imageUrl: '', sku: '', isCouponEligible: true };
-    if (!html || typeof html !== 'string') return out;
+  function parseRealtimeJsonPrice(rawText, targetSku) {
+    try {
+      var parsed = JSON.parse(rawText);
+      var info = (parsed && parsed.info) || parsed;
+      if (!info || typeof info !== "object") return null;
+      var skus = info.skuList || info.sku_list || (info.detail && info.detail.skuList) || [];
+      var chosen = null;
+      if (Array.isArray(skus) && skus.length > 0) {
+        if (targetSku) {
+          for (var i = 0; i < skus.length; i++) {
+            var code = String(skus[i].skuCode || skus[i].sku_code || skus[i].goodsSn || "").trim();
+            if (code && code === targetSku) {
+              chosen = skus[i];
+              break;
+            }
+          }
+        }
+        chosen = chosen || skus[0];
+      }
+      var targetObj = chosen || info;
+      var priceInfo = pickJsonLiveAndRetailPrice(targetObj);
+      if (priceInfo.priceSar <= 0 && chosen) priceInfo = pickJsonLiveAndRetailPrice(info);
+      if (priceInfo.priceSar <= 0) return null;
+      var couponOk = !(
+        targetObj.canUseCoupon === false ||
+        targetObj.isCouponEligible === false ||
+        targetObj.useCouponFlag === 0 ||
+        info.canUseCoupon === false ||
+        info.useCouponFlag === 0
+      );
+      return {
+        priceSar: priceInfo.priceSar,
+        retailPriceSar: priceInfo.retailPriceSar,
+        title: String(info.goodsName || info.goods_name || "").trim(),
+        imageUrl: normalizeImgUrl(info.goodsImg || info.goods_img || info.mainImage || ""),
+        sku: String((chosen && (chosen.skuCode || chosen.sku_code)) || info.goodsSn || "").trim(),
+        isCouponEligible: couponOk
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function parseHtmlProductLivePrice(html, goodsId, targetSku) {
+    var out = { priceSar: 0, retailPriceSar: 0, title: "", imageUrl: "", sku: "", isCouponEligible: true };
+    if (!html || typeof html !== "string") return out;
+    var trimmed = html.trim();
+    if (trimmed.charAt(0) === "{") {
+      var jsonHit = parseRealtimeJsonPrice(trimmed, targetSku);
+      if (jsonHit && jsonHit.priceSar > 0) return jsonHit;
+    }
     try {
       var mSale = html.match(/"(?:salePrice|promotionPrice|specialPrice|discountPrice)"\s*:\s*\{[^}]{0,180}"amount"\s*:\s*"?([0-9.,]+)"?/i) ||
         html.match(/"(?:sku_sale_price|skuSalePrice|actualPrice|unit_discount_price|srAmount)"\s*:\s*"?([0-9.,]+)"?/i);
@@ -1197,7 +1370,7 @@
 
       var mTitle = html.match(/property=["']og:title["'][^>]*content=["']([^"']+)["']/i) ||
         html.match(/"goods_name"\s*:\s*"([^"]{2,180})"/i);
-      if (mTitle && mTitle[1]) out.title = mTitle[1].replace(/\s*[|\u2013-]\s*SHEIN.*$/i, '').trim();
+      if (mTitle && mTitle[1]) out.title = mTitle[1].replace(/\s*[|\u2013-]\s*SHEIN.*$/i, "").trim();
 
       var mImg = html.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i) ||
         html.match(/"(?:goods_img|main_image|origin_image)"\s*:\s*"([^"]+)"/i);
@@ -1308,7 +1481,7 @@
             });
             var rtText = await rtResp.text();
             storeApiEntry(rtUrl, rtText);
-            var parsedRt = parseHtmlProductLivePrice(rtText, sGid);
+            var parsedRt = parseHtmlProductLivePrice(rtText, sGid, sSku);
             if (parsedRt.priceSar > 0) liveFromEndpoint = parsedRt;
           } catch (_) {}
 
@@ -1387,7 +1560,7 @@
 
       var finalPayload = {
         url: window.location.href,
-        saudiStore: regInfo.detectedCurrency && regInfo.detectedCurrency !== 'SAR' ? false : true,
+        saudiStore: Boolean(regInfo.isSaudi),
         detectedCountry: regInfo.detectedCountry || 'السعودية',
         detectedCurrency: regInfo.detectedCurrency || 'SAR',
         extractedAt: new Date().toISOString(),
@@ -1407,63 +1580,101 @@
 
   window.ysTransferSharedCartAndExtract = function () {
     try {
-      var href = String(window.location.href || '').toLowerCase();
-      var isSharedLanding = href.indexOf('/cart/share') !== -1 || href.indexOf('shc=') !== -1 || href.indexOf('group_id=') !== -1;
+      var regionCheck = { isSaudi: true };
+      try {
+        regionCheck = JSON.parse(window.ysDetectStoreRegion());
+      } catch (_) {}
+      if (regionCheck && regionCheck.isSaudi === false) {
+        if (typeof window.ysForceSaudiCurrencyCookies === "function") {
+          window.ysForceSaudiCurrencyCookies();
+        }
+        if (typeof window.ysOpenCountrySettings === "function") {
+          window.ysOpenCountrySettings();
+        }
+        return "NEED_SAUDI_STORE";
+      }
+
+      var href = String(window.location.href || "").toLowerCase();
+      var path = String(window.location.pathname || "").toLowerCase();
+      var isSharedLanding = path.indexOf("/cart/share") !== -1 || href.indexOf("/cart/share") !== -1 || href.indexOf("group_id=") !== -1;
 
       if (isSharedLanding) {
-        var selectAll = document.querySelector('input[type="checkbox"][class*="all" i], [class*="select-all"] input[type="checkbox"]');
+        var selectAll = document.querySelector(
+          "input[type=\"checkbox\"][class*=\"all\" i], [class*=\"select-all\" i] input[type=\"checkbox\"], [class*=\"check-all\" i] input[type=\"checkbox\"]"
+        );
         if (selectAll && !selectAll.checked) {
           selectAll.click();
         }
 
-        // First check if live Saudi items are already available directly on /cart/share via DOM or /bff-api/order/cart/share/landing
-        var preResult = buildLiveCartResult();
-        if (preResult.items && preResult.items.length > 0) {
-          postBridge('LIVE_CART_EXTRACTED', preResult);
-          return 'EXTRACTED_SHARED_DIRECT';
-        }
+        // Record shared item goodsIds so /ar/cart extracts only these items cleanly (never prematurely return landing prices!)
+        try {
+          var seedRes = buildLiveCartResult();
+          if (seedRes && Array.isArray(seedRes.items) && seedRes.items.length > 0) {
+            saveExpectedSharedGoodsIds(seedRes.items);
+          }
+        } catch (_) {}
 
-        var btns = document.querySelectorAll('button, a[role="button"], div[role="button"]');
+        var btns = document.querySelectorAll("button, a[role=\"button\"], div[role=\"button\"], span[role=\"button\"]");
         var addAllBtn = null;
         for (var i = 0; i < btns.length; i++) {
           var b = btns[i];
-          var t = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          if (!t || t.length > 60) continue;
+          var rect = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
+          if (rect && (rect.width < 20 || rect.height < 16)) continue;
+          var t = (b.innerText || b.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+          if (!t || t.length > 65) continue;
           if (
-            t.indexOf('إضافة الكل') !== -1 ||
-            t.indexOf('أضف الكل') !== -1 ||
-            t.indexOf('إضافة إلى الحقيبة') !== -1 ||
-            t.indexOf('أضف إلى الحقيبة') !== -1 ||
-            t.indexOf('أضف للسلة') !== -1 ||
-            t.indexOf('add all to bag') !== -1 ||
-            t.indexOf('add all to cart') !== -1 ||
-            t === 'add to bag' ||
-            t === 'add to cart'
+            t.indexOf("إضافة الكل") !== -1 ||
+            t.indexOf("أضف الكل") !== -1 ||
+            t.indexOf("إضافة إلى الحقيبة") !== -1 ||
+            t.indexOf("أضف إلى الحقيبة") !== -1 ||
+            t.indexOf("إضافة للسلة") !== -1 ||
+            t.indexOf("أضف للسلة") !== -1 ||
+            t.indexOf("add all to bag") !== -1 ||
+            t.indexOf("add all to cart") !== -1 ||
+            t === "add all" ||
+            t === "add to bag" ||
+            t === "add to cart"
           ) {
             addAllBtn = b;
             break;
           }
         }
         if (addAllBtn && !addAllBtn.disabled) {
+          addAllBtn.scrollIntoView({ behavior: "smooth", block: "center" });
           addAllBtn.click();
-          postBridge('SHARED_CART_TRANSFER_TRIGGERED', { url: window.location.href });
+          postBridge("SHARED_CART_TRANSFER_TRIGGERED", { url: window.location.href });
           setTimeout(function () {
-            var goCart = document.querySelector('a[href*="/cart"]:not([href*="/cart/share"])');
-            if (goCart) {
-              goCart.click();
-            } else {
-              window.ysExtractLiveCart();
+            try {
+              var curLower = String(window.location.href || "").toLowerCase();
+              if (curLower.indexOf("/cart/share") !== -1 || curLower.indexOf("group_id=") !== -1) {
+                var goCart = document.querySelector("a[href*=\"/cart\"]:not([href*=\"/cart/share\"])");
+                if (goCart) {
+                  goCart.click();
+                } else {
+                  window.location.href = "https://m.shein.com/ar/cart?currency=SAR&lang=ar&country=SA";
+                }
+              }
+            } catch (_) {
+              window.location.href = "https://m.shein.com/ar/cart?currency=SAR&lang=ar&country=SA";
             }
-          }, 1600);
-          return 'CLICKED_ADD_ALL';
+          }, 1350);
+          return "CLICKED_ADD_ALL";
         }
+
+        // Fallback if add-all button is absent but a cart link already exists on the page
+        var directCartLink = document.querySelector("a[href*=\"/cart\"]:not([href*=\"/cart/share\"])");
+        if (directCartLink) {
+          directCartLink.click();
+          return "OPENED_CART_LINK";
+        }
+        return "NO_ADD_ALL_BUTTON";
       }
 
       window.ysExtractLiveCart();
-      return 'EXTRACTED_DIRECT';
+      return "EXTRACTED_DIRECT";
     } catch (_) {
       window.ysExtractLiveCart();
-      return 'EXTRACTED_FALLBACK';
+      return "EXTRACTED_FALLBACK";
     }
   };
 

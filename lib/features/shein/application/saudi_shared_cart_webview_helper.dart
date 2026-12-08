@@ -92,11 +92,15 @@ class SaudiSharedCartWebViewHelper {
       final CookieManager cm = CookieManager.instance();
       const Map<String, String> saudiCookies = <String, String>{
         'currency': 'SAR',
+        'cookie_currency': 'SAR',
         'app_currency': 'SAR',
         'country': 'SA',
+        'cookie_country': 'SA',
         'localcountry': 'SA',
         'local_country': 'SA',
+        'countryId': '187',
         'language': 'ar',
+        'LocalSite': 'ar',
       };
       final List<({WebUri url, String domain})> targets =
           <({WebUri url, String domain})>[

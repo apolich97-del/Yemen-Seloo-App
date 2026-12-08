@@ -91,7 +91,7 @@ class SheinLinkResolver {
     'Accept':
         'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'ar-SA,ar;q=0.9,en-US;q=0.7',
-    'Cookie': 'currency=SAR; country=SA; language=ar; localcountry=SA',
+    'Cookie': 'currency=SAR; cookie_currency=SAR; app_currency=SAR; country=SA; cookie_country=SA; localcountry=SA; local_country=SA; countryId=187; language=ar; LocalSite=ar',
   };
 
   /// يفك الترميز مرتين بأمان حتى داخل نصوص HTML التي قد تحوي `%` غير صالحة (مثل `width: 100%`).
@@ -242,7 +242,7 @@ class SheinLinkResolver {
     final String withShc = (shc == null || shc.isEmpty)
         ? base
         : '$base&shc=${Uri.encodeQueryComponent(shc)}';
-    return '$withShc&currency=SAR&lang=ar&country=SA';
+    return '$withShc&currency=SAR&lang=ar&country=SA&local_country=SA&cart_share=1';
   }
 
   /// رابط صفحة هبوط السلة المشتركة على متجر الجوال السعودي (`https://m.shein.com/ar/cart/share/landing`).

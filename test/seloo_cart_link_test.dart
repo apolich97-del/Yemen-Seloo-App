@@ -159,6 +159,8 @@ void main() {
       expect(mobileShare, contains('shc=2_xyz'));
       expect(mobileShare, contains('currency=SAR'));
       expect(mobileShare, contains('country=SA'));
+      expect(mobileShare, contains('local_country=SA'));
+      expect(mobileShare, contains('cart_share=1'));
 
       final String keptProduct = SheinLinkResolver.normalizeToSaudiUrl(
         'https://m.shein.com/ar/product-itemv2-4455667.html',
@@ -252,15 +254,33 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
-      expect(
-        find.text('السعر أولي وفق الويب (SA · SAR) — يُثبّت بسعر تطبيق شي إن عند التنفيذ'),
-        findsOneWidget,
-      );
-      expect(find.text('فتح بالتطبيق'), findsOneWidget);
+      expect(find.text('متجر السعودية مُفعّل (SA · SAR)'), findsOneWidget);
       expect(find.text('استيراد بديل عبر الوسيط'), findsOneWidget);
       expect(find.text('فتح بالمتصفح'), findsOneWidget);
-      expect(find.text('استيراد السلة بسعر الويب الأولي (SAR)'), findsOneWidget);
+      expect(find.text('استيراد السلة السعودية الحية (SAR)'), findsOneWidget);
       expect(find.text('السلة 🛒'), findsOneWidget);
+    });
+
+    testWidgets('يعرض CartPriceSourceChip شارة السعر السعودي الحي ✓ فقط بدون نصوص أولية',
+        (WidgetTester tester) async {
+      final CartItem liveItem = item().copyWith(
+        options: const <String, String>{
+          '_priceSource': 'app_live',
+          '_isCouponEligible': 'true',
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(body: CartPriceSourceChip(item: liveItem)),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('السعر السعودي الحي ✓'), findsOneWidget);
+      expect(find.text('قابلة للكوبون'), findsOneWidget);
     });
 
     testWidgets('يعرض تحذير البحرين وزر ضبط السعودية عندما يكون isSaudiStore=false',
