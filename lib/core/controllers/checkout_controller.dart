@@ -8,6 +8,9 @@ import '../models/cart.dart';
 import '../models/currency.dart';
 import '../models/order.dart';
 import '../routes/app_routes.dart';
+import '../../features/cart/data/seloo_cart_service.dart';
+import '../../features/shein/presentation/app_price_match_screen.dart';
+import '../../features/v3/services/cart_screenshot_price_sync_service.dart';
 import '../../features/orders/order_confirmed_screen.dart';
 import '../services/auth_service.dart';
 import '../services/customer_accounting_service.dart';
@@ -347,7 +350,16 @@ class CheckoutController extends GetxController {
     address.value = a;
   }
 
-  void continueToPayment() {
+  Future<void> continueToPayment() async {
+    if (CartScreenshotPriceSyncService.hasUnmatchedSheinItems(
+        SelooCartService().loadItems())) {
+      Get.snackbar(
+        'خطوة إلزامية',
+        'ارفع 1 إلى 5 لقطات شاشة لسلتك من تطبيق SHEIN قبل إتمام الطلب',
+      );
+      await Get.to(() => const AppPriceMatchScreen(mandatoryPostImport: true));
+      return;
+    }
     if (!allRequiredAlertsAcked) {
       Get.snackbar('تأكيد التنبيه مطلوب', 'يرجى تأكيد الاطلاع على التنبيهات الهامة أعلى الصفحة');
       return;
@@ -391,6 +403,15 @@ class CheckoutController extends GetxController {
 
   /// تأكيد الطلب الآجل مباشرة + التحويل لمسار استمارة واتساب الإجباري.
   Future<void> confirmDeferredWithoutDeposit() async {
+    if (CartScreenshotPriceSyncService.hasUnmatchedSheinItems(
+        SelooCartService().loadItems())) {
+      Get.snackbar(
+        'خطوة إلزامية',
+        'ارفع 1 إلى 5 لقطات شاشة لسلتك من تطبيق SHEIN قبل إتمام الطلب',
+      );
+      await Get.to(() => const AppPriceMatchScreen(mandatoryPostImport: true));
+      return;
+    }
     if (!allRequiredAlertsAcked) {
       Get.snackbar('تأكيد التنبيه مطلوب', 'يرجى تأكيد الاطلاع على التنبيهات الهامة أعلى الصفحة');
       return;

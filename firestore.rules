@@ -639,6 +639,11 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    match /price_match_audits/{auditId} {
+      allow read: if auth() && (resource.data.userId == me() || staff());
+      allow create, update, delete: if false;
+    }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

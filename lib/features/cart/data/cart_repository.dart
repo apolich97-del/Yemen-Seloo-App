@@ -24,6 +24,12 @@ class CartLine {
     this.isFlashOrExcluded = false,
     this.isPreorder = false,
     this.sellerType = '',
+    this.webPrice = 0.0,
+    this.priceMatchStatus = 'none',
+    this.priceMatchScore = 0.0,
+    this.priceMatchDecision = '',
+    this.priceMatchReason = '',
+    this.priceMatchNote = '',
   });
 
   final String goodsId;
@@ -40,6 +46,14 @@ class CartLine {
   final bool isFlashOrExcluded;
   final bool isPreorder;
   final String sellerType;
+  final double webPrice;
+  final String priceMatchStatus;
+  final double priceMatchScore;
+  final String priceMatchDecision;
+  final String priceMatchReason;
+  final String priceMatchNote;
+
+  double get effectiveWebPrice => webPrice > 0 ? webPrice : unitPriceSar;
 
   bool get isNonRefundable =>
       nonRefundable || SelooRefundPolicy.detectNonRefundable(titleAr);
@@ -55,6 +69,8 @@ class CartLine {
         'color': color,
         'size': size,
         'unitPriceSar': unitPriceSar,
+        'web_price': effectiveWebPrice,
+        'priceMatchStatus': priceMatchStatus,
         'nonRefundable': isNonRefundable,
         'nonRefundableReason': effectiveNonRefundableReason,
       };
@@ -147,12 +163,24 @@ class CartRepository {
           isFlashOrExcluded: isFlash,
           isPreorder: isPre,
           sellerType: sType,
+          webPrice: item.effectiveWebPrice,
+          priceMatchStatus: item.priceMatchStatus,
+          priceMatchScore: item.priceMatchScore,
+          priceMatchDecision: item.priceMatchDecision,
+          priceMatchReason: item.priceMatchReason,
+          priceMatchNote: item.priceMatchNote,
         );
         continue;
       }
 
       existing.qty = math.min(maxQtyPerLine, existing.qty + qty);
       if (price > 0) existing.unitPriceSar = price;
+      if (item.effectiveWebPrice > 0) existing.webPrice = item.effectiveWebPrice;
+      if (item.priceMatchStatus != 'none') existing.priceMatchStatus = item.priceMatchStatus;
+      if (item.priceMatchScore > 0) existing.priceMatchScore = item.priceMatchScore;
+      if (item.priceMatchDecision.isNotEmpty) existing.priceMatchDecision = item.priceMatchDecision;
+      if (item.priceMatchReason.isNotEmpty) existing.priceMatchReason = item.priceMatchReason;
+      if (item.priceMatchNote.isNotEmpty) existing.priceMatchNote = item.priceMatchNote;
       if (existing.titleAr.isEmpty) existing.titleAr = item.title.trim();
       if (existing.imageUrl.isEmpty) existing.imageUrl = item.imageUrl.trim();
       if (existing.sku.isEmpty && item.sku.trim().isNotEmpty) existing.sku = item.sku.trim();
@@ -183,6 +211,12 @@ class CartRepository {
             isFlashOrExcluded: a.isFlashOrExcluded,
             isPreorder: a.isPreorder,
             sellerType: a.sellerType,
+            webPrice: a.webPrice,
+            priceMatchStatus: a.priceMatchStatus,
+            priceMatchScore: a.priceMatchScore,
+            priceMatchDecision: a.priceMatchDecision,
+            priceMatchReason: a.priceMatchReason,
+            priceMatchNote: a.priceMatchNote,
           ),
         )
         .toList(growable: false);
@@ -274,6 +308,12 @@ class _Acc {
     this.isFlashOrExcluded = false,
     this.isPreorder = false,
     this.sellerType = '',
+    this.webPrice = 0.0,
+    this.priceMatchStatus = 'none',
+    this.priceMatchScore = 0.0,
+    this.priceMatchDecision = '',
+    this.priceMatchReason = '',
+    this.priceMatchNote = '',
   });
 
   final String goodsId;
@@ -290,4 +330,10 @@ class _Acc {
   bool isFlashOrExcluded;
   bool isPreorder;
   String sellerType;
+  double webPrice;
+  String priceMatchStatus;
+  double priceMatchScore;
+  String priceMatchDecision;
+  String priceMatchReason;
+  String priceMatchNote;
 }

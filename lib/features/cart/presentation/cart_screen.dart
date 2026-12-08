@@ -14,6 +14,7 @@ import '../../shein/application/saudi_shared_cart_webview_helper.dart';
 import '../../shein/application/shein_cart_importer.dart';
 import '../../shein/presentation/saudi_shared_cart_banner.dart';
 import '../../v3/services/cart_screenshot_price_sync_service.dart';
+import '../../shein/presentation/app_price_match_screen.dart';
 import '../../shein/domain/shein_draft.dart';
 import '../../shein/data/shein_image_resolver.dart';
 import '../../shein/data/shein_share_api.dart';
@@ -515,53 +516,23 @@ class _CartScreenState extends State<CartScreen> {
     }
     setState(() => _matchingScreenshot = true);
     try {
-      final List<ScreenshotSyncTargetItem> targets = _cart.items
-          .map(ScreenshotSyncTargetItem.fromCartItem)
-          .toList();
-      final CartScreenshotPriceSyncResult res =
-          await _screenshotSync.pickAndSyncFromScreenshots(
-        targets: targets,
-        autoApplyWhenVerified: true,
-      );
-      if (!mounted || res.cancelled) return;
-      if (!res.success) {
-        _snack(res.message);
-        return;
-      }
-      if (!res.totalVerified && res.matchedItems.isNotEmpty) {
-        final bool? applyAnyway = await showDialog<bool>(
-          context: context,
-          builder: (BuildContext ctx) => Directionality(
-            textDirection: TextDirection.rtl,
-            child: AlertDialog(
-              title: const Text('فارق عن إجمالي السلة بالصورة'),
-              content: Text(
-                '${res.message}\n\nهل تريد اعتماد الأسعار المستخرجة رغم الفارق؟',
-              ),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('إلغاء'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.of(ctx).pop(true),
-                  child: const Text('اعتماد الأسعار'),
-                ),
-              ],
-            ),
-          ),
-        );
-        if (applyAnyway != true) return;
-        await _screenshotSync.applyMatchedPricesToStorage(res);
-      }
+      final bool mandatory =
+          CartScreenshotPriceSyncService.hasUnmatchedSheinItems(_cart.items);
+      await Get.to(() => AppPriceMatchScreen(mandatoryPostImport: mandatory));
       await _cart.onItemAdded();
       await _cart.refreshQuote();
-      _snack(res.message);
-    } catch (e) {
-      _snack('تعذّر تحليل لقطة الشاشة: $e');
     } finally {
       if (mounted) setState(() => _matchingScreenshot = false);
     }
+  }
+
+  Future<void> _confirmItemPrice(CartItem item) async {
+    final bool ok =
+        await _screenshotSync.confirmPendingItemPrice(lineId: item.lineId);
+    if (!ok || !mounted) return;
+    await _cart.onItemAdded();
+    await _cart.refreshQuote();
+    _snack('تم تأكيد السعر بضغطة ✓');
   }
 
   Future<void> _importSharedCart() async {
@@ -689,6 +660,9 @@ class _CartScreenState extends State<CartScreen> {
       unawaited(CatalogService().registerImported(_cart.items.toList()));
 
       _snack(result.message);
+      await Get.to(() => const AppPriceMatchScreen(mandatoryPostImport: true));
+      await _cart.onItemAdded();
+      await _cart.refreshQuote();
     } catch (_) {
       if (!mounted) return;
 
@@ -1626,6 +1600,9 @@ class _CartScreenState extends State<CartScreen> {
                             onSimilar: () => _showSimilar(item),
                             selected: _isSelected(item),
                             onSelect: () => _toggleSelect(item),
+                            onConfirmPrice: item.isAwaitingPriceConfirmation
+                                ? () => _confirmItemPrice(item)
+                                : null,
                           ),
                         ),
                       ),
@@ -1925,6 +1902,7 @@ class _CartLineTile extends StatelessWidget {
     required this.onSelect,
     required this.onVariant,
     required this.onSimilar,
+    this.onConfirmPrice,
   });
 
   final CartItem item;
@@ -1936,6 +1914,7 @@ class _CartLineTile extends StatelessWidget {
   final VoidCallback onSelect;
   final VoidCallback onVariant;
   final VoidCallback onSimilar;
+  final VoidCallback? onConfirmPrice;
 
   /// سعر المنتج بعملة المنطقة المختارة — يتغير تلقائياً مع تغيير المنطقة
   String _localPrice(CartItem item) {
@@ -2073,7 +2052,7 @@ class _CartLineTile extends StatelessWidget {
                         height: 1.4,
                       ),
                     ),
-                    CartPriceSourceChip(item: item),
+                    CartPriceSourceChip(item: item, onConfirmPriceTap: onConfirmPrice),
                     if (item.isNonRefundable)
                       Padding(
                         padding: const EdgeInsets.only(top: 5),
@@ -2797,24 +2776,42 @@ class _CheckoutButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Obx(() {
-      final bool enabled =
-          cart.quote.value != null && cart.items.isNotEmpty;
+      final bool hasItems = cart.quote.value != null && cart.items.isNotEmpty;
+      final bool needsMatch =
+          CartScreenshotPriceSyncService.hasUnmatchedSheinItems(cart.items);
 
       return SizedBox(
         width: double.infinity,
         child: FilledButton(
-          onPressed:
-              enabled ? () => Get.toNamed('/checkoutScreen') : null,
+          onPressed: !hasItems
+              ? null
+              : () async {
+                  if (needsMatch) {
+                    Get.snackbar(
+                      'خطوة إلزامية',
+                      'يجب رفع 1 إلى 5 لقطات شاشة من تطبيق SHEIN قبل إتمام الطلب',
+                    );
+                    await Get.to(
+                      () => const AppPriceMatchScreen(mandatoryPostImport: true),
+                    );
+                    await cart.onItemAdded();
+                    await cart.refreshQuote();
+                    return;
+                  }
+                  Get.toNamed('/checkoutScreen');
+                },
           style: FilledButton.styleFrom(
-            backgroundColor: _purple,
+            backgroundColor: needsMatch ? const Color(0xFFD97706) : _purple,
             padding: const EdgeInsets.symmetric(vertical: 15),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
             ),
           ),
-          child: const Text(
-            'الانتقال لتأكيد الطلب',
-            style: TextStyle(
+          child: Text(
+            needsMatch
+                ? 'مطابقة أسعار التطبيق أولاً (إلزامي)'
+                : 'الانتقال لتأكيد الطلب',
+            style: const TextStyle(
               fontWeight: FontWeight.bold,
               fontSize: 15,
             ),

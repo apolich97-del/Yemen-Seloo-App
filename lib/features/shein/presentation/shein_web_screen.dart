@@ -18,6 +18,7 @@ import '../application/saudi_shared_cart_webview_helper.dart';
 import '../application/shein_cart_importer.dart';
 import '../data/shein_link_resolver.dart';
 import 'saudi_shared_cart_banner.dart';
+import 'app_price_match_screen.dart';
 import '../data/shein_product_scraper.dart';
 import '../domain/shein_draft.dart';
 import 'shein_bridge_controller.dart';
@@ -57,6 +58,7 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
   String? _pendingUrlToLoad;
   List<Map<String, dynamic>>? _pendingSeedItemsToSync;
   String? _liveExtractedForUrl;
+  bool _openingMandatoryPriceMatch = false;
   final Set<String> _autoTransferredShareUrls = <String>{};
   final Set<String> _autoExtractedBagUrls = <String>{};
   final Set<String> _silentSarFixedPaths = <String>{};
@@ -1738,10 +1740,20 @@ class _SheinWebScreenState extends State<SheinWebScreen> {
                       } else {
                         _liveExtractedForUrl = payloadUrl.isNotEmpty ? payloadUrl : _currentShortUrl;
                         Get.snackbar(
-                          'تم استيراد السلة السعودية الحية ✓',
-                          'تم سحب ${imported.importedCount} قطعة بالسعر السعودي الحي (${imported.totalSar.toStringAsFixed(2)} ر.س)',
-                          duration: const Duration(seconds: 4),
+                          'تم استيراد السلة ✓',
+                          'تم سحب ${imported.importedCount} قطعة بسعر الويب (${imported.totalSar.toStringAsFixed(2)} ر.س) — أكمل مطابقة لقطات تطبيق شي إن الآن',
+                          duration: const Duration(seconds: 3),
                         );
+                        if (!_openingMandatoryPriceMatch && mounted) {
+                          _openingMandatoryPriceMatch = true;
+                          Future<void>.microtask(() async {
+                            try {
+                              await Get.to(() => const AppPriceMatchScreen(mandatoryPostImport: true));
+                            } finally {
+                              _openingMandatoryPriceMatch = false;
+                            }
+                          });
+                        }
                       }
                       return <String, dynamic>{
                         'status': 'ok',

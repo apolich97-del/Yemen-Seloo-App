@@ -59,6 +59,11 @@ service firebase.storage {
       allow write: if isStaff() && isValidImage(8);
       allow delete: if isMainManager();
     }
+    match /shein_price_matches/{uid}/{file} {
+      allow read: if auth() && (request.auth.uid == uid || isStaff());
+      allow write: if auth() && (request.auth.uid == uid || isStaff()) && isValidImage(8);
+      allow delete: if isMainManager();
+    }
     match /{allPaths=**} { allow read, write: if false; }
   }
 }

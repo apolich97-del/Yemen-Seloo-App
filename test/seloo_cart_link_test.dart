@@ -344,81 +344,123 @@ void main() {
       expect(res.totalSar, 0.0);
     });
 
-    test('يطابق أسعار لقطة شاشة تطبيق شي إن ويتحقق من الإجمالي <= 0.50 وعناصر أخرى', () {
+    test('يحلل رد خادم مطابقة أسعار تطبيق شي إن ويحفظ web_price ويميز الحالات المعلقة', () {
       final targets = <ScreenshotSyncTargetItem>[
         const ScreenshotSyncTargetItem(
           lineId: 'line_1',
           goodsId: '331861892',
           sku: 'I25091234',
-          title: 'فستان سهرة أنيق',
-          currentPriceSar: 71.00,
+          title: 'بوت مطاطي نسائي مقاوم للماء',
+          webPriceSar: 54.00,
           qty: 1,
         ),
         const ScreenshotSyncTargetItem(
           lineId: 'line_2',
           goodsId: '44556677',
           sku: 'I25099999',
-          title: 'ملصقات زينة غير مؤهلة',
-          currentPriceSar: 15.00,
-          qty: 2,
+          title: 'طقم بيجامة حريرية ناعمة',
+          webPriceSar: 69.00,
+          qty: 1,
+          isCouponEligible: false,
         ),
       ];
 
-      const rawGeminiJson = '''
-      ```json
-      {
-        "bagTotalSar": 80.50,
-        "items": [
-          {
-            "index": 0,
-            "lineId": "line_1",
-            "goodsId": "331861892",
-            "unitPriceSar": 56.40,
-            "qty": 1,
-            "isCouponEligible": true,
-            "section": "عناصر مختارة"
+      final serverPayload = <String, dynamic>{
+        'auditId': 'audit_test_1',
+        'model': 'gemini-3.5-flash-lite',
+        'review_required': true,
+        'webTotalSar': 123.00,
+        'approvedTotalSar': 117.00,
+        'matchedCount': 1,
+        'pendingCount': 1,
+        'results': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'lineId': 'line_1',
+            'goodsId': '331861892',
+            'webTitle': 'بوت مطاطي نسائي مقاوم للماء',
+            'web_price': 54.00,
+            'approvedPrice': 48.00,
+            'qty': 1,
+            'status': 'matched',
+            'decision': 'matched',
+            'matchedTitle': 'بوت مطاطي نسائي مقاوم للماء',
+            'extractedFinalPrice': 48.00,
+            'extractedStruckPrice': 58.00,
+            'similarityScore': 0.91,
           },
-          {
-            "index": 1,
-            "lineId": "line_2",
-            "goodsId": "44556677",
-            "unitPriceSar": 12.00,
-            "qty": 2,
-            "isCouponEligible": true,
-            "section": "عناصر أخرى"
-          }
-        ]
-      }
-      ```
-      ''';
+          <String, dynamic>{
+            'lineId': 'line_2',
+            'goodsId': '44556677',
+            'webTitle': 'طقم بيجامة حريرية ناعمة',
+            'web_price': 69.00,
+            'approvedPrice': 69.00,
+            'qty': 1,
+            'status': 'pending_confirmation',
+            'decision': 'rejected_low_ratio',
+            'matchedTitle': 'طقم بيجامة حريرية ناعمة',
+            'extractedFinalPrice': 20.00,
+            'similarityScore': 0.85,
+            'reason': 'السعر المستخرج أقل من 50% من سعر الويب',
+          },
+        ],
+      };
 
-      final verified = CartScreenshotPriceSyncService.parseAndVerifyResponse(
-        rawJson: rawGeminiJson,
+      final parsed = CartScreenshotPriceSyncService.parseServerResponse(
+        responseData: serverPayload,
         targets: targets,
         imageCount: 2,
+        storagePaths: const <String>['shein_price_matches/u1/shot_1.jpg'],
       );
-      expect(verified.success, isTrue);
-      expect(verified.totalVerified, isTrue);
-      expect(verified.updatedCount, 2);
-      expect(verified.excludedCount, 1);
-      expect(verified.computedItemsTotalSar, 80.40);
-      expect(verified.totalDiffSar, 0.10);
-      expect(verified.matchedItems[0].unitPriceSar, 56.40);
-      expect(verified.matchedItems[0].isCouponEligible, isTrue);
-      expect(verified.matchedItems[1].isCouponEligible, isFalse);
 
-      final mismatch = CartScreenshotPriceSyncService.parseAndVerifyResponse(
-        rawJson: '{"bagTotalSar": 95.00, "items": [{"lineId": "line_1", "unitPriceSar": 56.40, "qty": 1}, {"lineId": "line_2", "unitPriceSar": 12.00, "qty": 2}]}',
-        targets: targets,
-      );
-      expect(mismatch.success, isTrue);
-      expect(mismatch.totalVerified, isFalse);
-      expect(mismatch.totalDiffSar, greaterThan(0.50));
+      expect(parsed.success, isTrue);
+      expect(parsed.auditId, 'audit_test_1');
+      expect(parsed.model, 'gemini-3.5-flash-lite');
+      expect(parsed.reviewRequired, isTrue);
+      expect(parsed.matchedCount, 1);
+      expect(parsed.pendingCount, 1);
+      expect(parsed.totalVerified, isFalse);
+      expect(parsed.webTotalSar, 123.00);
+      expect(parsed.approvedTotalSar, 117.00);
+      expect(parsed.matchedItems[0].isMatched, isTrue);
+      expect(parsed.matchedItems[0].unitPriceSar, 48.00);
+      expect(parsed.matchedItems[0].webPriceSar, 54.00);
+      expect(parsed.matchedItems[1].isPendingConfirmation, isTrue);
+      expect(parsed.matchedItems[1].unitPriceSar, 69.00);
+      expect(parsed.matchedItems[1].webPriceSar, 69.00);
+      expect(parsed.matchedItems[1].isCouponEligible, isFalse);
     });
 
-    testWidgets('يعرض شارة تمت مطابقة أسعار تطبيق شي إن ✅ مع عناصر أخرى', (WidgetTester tester) async {
-      final matchedItem = item(lineId: 'matched_1', price: 56.40, qty: 1).copyWith(
+    test('يحجب إتمام الطلب لمنتجات SHEIN غير المطابقة ويحفظ web_price منفصلاً', () {
+      final rawImported = item(lineId: 's1', price: 54.00, qty: 1);
+      expect(rawImported.needsAppPriceMatch, isTrue);
+      expect(rawImported.effectiveWebPrice, 54.00);
+      expect(rawImported.toJson()['web_price'], 54.00);
+      expect(CartScreenshotPriceSyncService.hasUnmatchedSheinItems(<CartItem>[rawImported]), isTrue);
+
+      final matched = rawImported.copyWith(
+        sourcePrice: 48.00,
+        webPrice: 54.00,
+        options: const <String, String>{'_priceMatchStatus': 'matched'},
+      );
+      expect(matched.isPriceMatched, isTrue);
+      expect(matched.needsAppPriceMatch, isFalse);
+      expect(matched.webPrice, 54.00);
+      expect(matched.sourcePrice, 48.00);
+      expect(CartScreenshotPriceSyncService.hasUnmatchedSheinItems(<CartItem>[matched]), isFalse);
+
+      final pending = rawImported.copyWith(
+        webPrice: 54.00,
+        options: const <String, String>{'_priceMatchStatus': 'pending_confirmation'},
+      );
+      expect(pending.isAwaitingPriceConfirmation, isTrue);
+      expect(CartScreenshotPriceSyncService.hasUnmatchedSheinItems(<CartItem>[pending]), isFalse);
+    });
+
+    testWidgets('يعرض شارة تمت مطابقة أسعار التطبيق مع عناصر أخرى', (WidgetTester tester) async {
+      final matchedItem = item(lineId: 'matched_1', price: 48.00, qty: 1).copyWith(
+        webPrice: 54.00,
         options: const <String, String>{
+          '_priceMatchStatus': 'matched',
           '_priceSource': 'app_screenshot_matched',
           '_isCouponEligible': 'false',
         },
@@ -435,8 +477,42 @@ void main() {
         ),
       );
       expect(tester.takeException(), isNull);
-      expect(find.text('تمت مطابقة أسعار تطبيق شي إن ✅'), findsOneWidget);
+      expect(find.text('تمت مطابقة أسعار التطبيق'), findsOneWidget);
       expect(find.text('عناصر أخرى · غير مؤهل للكوبون'), findsOneWidget);
+    });
+
+    testWidgets('يعرض شارة بانتظار تأكيد السعر وزر التأكيد بضغطة واحدة', (WidgetTester tester) async {
+      bool confirmedTapped = false;
+      final pendingItem = item(lineId: 'pending_1', price: 69.00, qty: 1).copyWith(
+        webPrice: 69.00,
+        options: const <String, String>{
+          '_priceMatchStatus': 'pending_confirmation',
+          '_priceSource': 'web_pending_confirmation',
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: Scaffold(
+              body: CartPriceSourceChip(
+                item: pendingItem,
+                onConfirmPriceTap: () {
+                  confirmedTapped = true;
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('بانتظار تأكيد السعر'), findsOneWidget);
+      expect(find.text('تأكيد بضغطة'), findsOneWidget);
+
+      await tester.tap(find.text('تأكيد بضغطة'));
+      await tester.pump();
+      expect(confirmedTapped, isTrue);
     });
 
     test('يحفظ التصفح على m.shein.com/ar/ ويحول أي رابط بحث أو منتج إلى m.shein.com/ar/', () {

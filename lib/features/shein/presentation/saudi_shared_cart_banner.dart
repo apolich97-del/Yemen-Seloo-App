@@ -410,15 +410,21 @@ class SaudiSharedCartBottomBar extends StatelessWidget {
 
 /// شارة صغيرة لتمييز مصدر السعر في بطاقة السلة داخل التطبيق.
 class CartPriceSourceChip extends StatelessWidget {
-  const CartPriceSourceChip({super.key, required this.item});
+  const CartPriceSourceChip({
+    super.key,
+    required this.item,
+    this.onConfirmPriceTap,
+  });
 
   final CartItem item;
+  final VoidCallback? onConfirmPriceTap;
 
   @override
   Widget build(BuildContext context) {
     final String source = (item.options['_priceSource'] ?? '').trim();
+    final String matchStatus = item.priceMatchStatus;
     final String couponEligible = (item.options['_isCouponEligible'] ?? '').trim();
-    if (source.isEmpty && couponEligible.isEmpty) {
+    if (source.isEmpty && matchStatus == 'none' && couponEligible.isEmpty) {
       return const SizedBox.shrink();
     }
 
@@ -427,8 +433,9 @@ class CartPriceSourceChip extends StatelessWidget {
       child: Wrap(
         spacing: 6,
         runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
-          if (source == 'app_screenshot_matched')
+          if (item.isPriceMatched || source == 'app_screenshot_matched')
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
@@ -437,7 +444,7 @@ class CartPriceSourceChip extends StatelessWidget {
                 border: Border.all(color: const Color(0xFF059669).withOpacity(0.5)),
               ),
               child: const Text(
-                'تمت مطابقة أسعار تطبيق شي إن ✅',
+                'تمت مطابقة أسعار التطبيق',
                 style: TextStyle(
                   fontSize: 9.5,
                   fontWeight: FontWeight.w900,
@@ -445,7 +452,44 @@ class CartPriceSourceChip extends StatelessWidget {
                 ),
               ),
             )
-          else if (source == 'app_live')
+          else if (item.isAwaitingPriceConfirmation || source == 'web_pending_confirmation') ...<Widget>[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFD97706).withOpacity(0.5)),
+              ),
+              child: const Text(
+                'بانتظار تأكيد السعر',
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w900,
+                  color: Color(0xFF92400E),
+                ),
+              ),
+            ),
+            if (onConfirmPriceTap != null)
+              InkWell(
+                onTap: onConfirmPriceTap,
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF7C3AED),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Text(
+                    'تأكيد بضغطة',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w900,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+          ] else if (source == 'app_live')
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(

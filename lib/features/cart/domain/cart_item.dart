@@ -23,7 +23,8 @@ class CartItem {
     this.nonRefundable = false,
     this.nonRefundableReason = '',
     this.retailPriceSar = 0,
-  });
+    double? webPrice,
+  }) : webPrice = (webPrice != null && webPrice > 0) ? webPrice : sourcePrice;
 
   final String lineId;
   final String goodsId;
@@ -53,6 +54,43 @@ class CartItem {
   /// سعر القائمة قبل الخصم (لعرضه مشطوباً). صفر = لا خصم معروف.
   final double retailPriceSar;
 
+  /// سعر الويب المستورد قبل مطابقة تطبيق شي إن (يُحفظ منفصلاً للمقارنة والتدقيق).
+  final double webPrice;
+
+  double get effectiveWebPrice {
+    if (webPrice > 0) return webPrice;
+    final double? optWeb = double.tryParse(
+      options['_webPriceSar'] ?? options['_webPriceBeforeMatchSar'] ?? '',
+    );
+    if (optWeb != null && optWeb > 0) return optWeb;
+    return sourcePrice;
+  }
+
+  String get priceMatchStatus {
+    final String raw = (options['_priceMatchStatus'] ?? '').trim();
+    if (raw.isNotEmpty) return raw;
+    if ((options['_priceSource'] ?? '').trim() == 'app_screenshot_matched') {
+      return 'matched';
+    }
+    return 'none';
+  }
+
+  bool get isPriceMatched =>
+      priceMatchStatus == 'matched' || priceMatchStatus == 'confirmed_manually';
+
+  bool get isAwaitingPriceConfirmation =>
+      priceMatchStatus == 'pending_confirmation';
+
+  bool get needsAppPriceMatch =>
+      sourceStore.toUpperCase() == 'SHEIN' && priceMatchStatus == 'none';
+
+  double get priceMatchScore =>
+      double.tryParse((options['_priceMatchScore'] ?? '').trim()) ?? 0.0;
+
+  String get priceMatchDecision => (options['_priceMatchDecision'] ?? '').trim();
+  String get priceMatchReason => (options['_priceMatchReason'] ?? '').trim();
+  String get priceMatchNote => (options['_priceMatchNote'] ?? '').trim();
+
   bool get hasDiscount => retailPriceSar > sourcePrice + 0.01;
 
   double get unitPriceLocal => sourcePrice * exchangeRate;
@@ -78,6 +116,7 @@ class CartItem {
     bool? nonRefundable,
     String? nonRefundableReason,
     double? retailPriceSar,
+    double? webPrice,
   }) {
     return CartItem(
       lineId: lineId ?? this.lineId,
@@ -99,6 +138,7 @@ class CartItem {
       nonRefundable: nonRefundable ?? this.nonRefundable,
       nonRefundableReason: nonRefundableReason ?? this.nonRefundableReason,
       retailPriceSar: retailPriceSar ?? this.retailPriceSar,
+      webPrice: webPrice ?? this.webPrice,
     );
   }
 
@@ -123,6 +163,7 @@ class CartItem {
       'nonRefundable': nonRefundable,
       'nonRefundableReason': nonRefundableReason,
       'retailPriceSar': retailPriceSar,
+      'web_price': effectiveWebPrice,
     };
   }
 
@@ -151,6 +192,7 @@ class CartItem {
       nonRefundable: (map['nonRefundable'] as bool?) ?? false,
       nonRefundableReason: map['nonRefundableReason'] as String? ?? '',
       retailPriceSar: (map['retailPriceSar'] as num?)?.toDouble() ?? 0.0,
+      webPrice: ((map['web_price'] ?? map['webPriceSar']) as num?)?.toDouble(),
     );
   }
 

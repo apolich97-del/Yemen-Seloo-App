@@ -250,6 +250,10 @@ class OrderItem {
   final bool isFlashOrExcluded;
   final bool isPreorder;
   final String sellerType; // shein | external | ''
+  final double webPrice;
+  final String priceMatchStatus;
+  final double priceMatchScore;
+  final String priceMatchDecision;
 
   const OrderItem({
     required this.sku,
@@ -272,6 +276,10 @@ class OrderItem {
     this.isFlashOrExcluded = false,
     this.isPreorder = false,
     this.sellerType = '',
+    this.webPrice = 0,
+    this.priceMatchStatus = '',
+    this.priceMatchScore = 0,
+    this.priceMatchDecision = '',
   });
 
   bool get isNonRefundable =>
@@ -317,6 +325,10 @@ class OrderItem {
         isFlashOrExcluded: isFlashOrExcluded ?? this.isFlashOrExcluded,
         isPreorder: isPreorder ?? this.isPreorder,
         sellerType: sellerType ?? this.sellerType,
+        webPrice: webPrice,
+        priceMatchStatus: priceMatchStatus,
+        priceMatchScore: priceMatchScore,
+        priceMatchDecision: priceMatchDecision,
       );
 
   factory OrderItem.fromMap(Map<String, dynamic> m) => OrderItem(
@@ -340,6 +352,10 @@ class OrderItem {
         isFlashOrExcluded: (m['isFlashOrExcluded'] as bool?) ?? false,
         isPreorder: (m['isPreorder'] as bool?) ?? false,
         sellerType: (m['sellerType'] ?? '') as String,
+        webPrice: ((m['web_price'] ?? m['webPriceSar']) as num?)?.toDouble() ?? 0,
+        priceMatchStatus: (m['priceMatchStatus'] ?? '') as String,
+        priceMatchScore: (m['priceMatchScore'] as num?)?.toDouble() ?? 0,
+        priceMatchDecision: (m['priceMatchDecision'] ?? '') as String,
       );
 
   Map<String, dynamic> toMap() => {
@@ -363,6 +379,10 @@ class OrderItem {
         'isFlashOrExcluded': isFlashOrExcluded,
         'isPreorder': isPreorder,
         'sellerType': sellerType,
+        'web_price': webPrice > 0 ? webPrice : unitPriceSar,
+        if (priceMatchStatus.isNotEmpty) 'priceMatchStatus': priceMatchStatus,
+        if (priceMatchScore > 0) 'priceMatchScore': priceMatchScore,
+        if (priceMatchDecision.isNotEmpty) 'priceMatchDecision': priceMatchDecision,
       };
 }
 
@@ -566,6 +586,9 @@ class Order {
   final String createdByStaffName;
   final String createdByStaffUid;
   final String customerPhoneNormalized;
+  final bool reviewRequired;
+  final String priceMatchAuditId;
+  final Map<String, dynamic> priceMatchSummary;
 
   const Order({
     required this.id,
@@ -653,6 +676,9 @@ class Order {
     this.createdByStaffName = '',
     this.createdByStaffUid = '',
     this.customerPhoneNormalized = '',
+    this.reviewRequired = false,
+    this.priceMatchAuditId = '',
+    this.priceMatchSummary = const <String, dynamic>{},
   });
 
   bool get hasWhatsAppSent => whatsappSentAt != null;
@@ -846,6 +872,10 @@ class Order {
       createdByStaffName: (m['createdByStaffName'] ?? '').toString(),
       createdByStaffUid: (m['createdByStaffUid'] ?? '').toString(),
       customerPhoneNormalized: (m['customerPhoneNormalized'] ?? '').toString(),
+      reviewRequired: (m['review_required'] as bool?) ?? false,
+      priceMatchAuditId: (m['price_match_audit_id'] ?? '').toString(),
+      priceMatchSummary: Map<String, dynamic>.from(
+          (m['price_match_summary'] as Map?) ?? const <String, dynamic>{}),
     );
   }
 }

@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart' hide Order;
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:get/get.dart';
+import 'package:get_storage/get_storage.dart';
 
 import '../models/app_settings.dart';
 import '../models/cart.dart';
@@ -155,6 +156,25 @@ class OrderService extends GetxService {
         .trim()
         .toUpperCase();
 
+    String matchAuditId = '';
+    Map<String, dynamic> matchSummary = <String, dynamic>{};
+    try {
+      final box = GetStorage();
+      matchAuditId = (box.read('seloo_last_price_match_audit_id') ?? '').toString().trim();
+      final rawSummary = box.read('seloo_last_price_match_summary');
+      if (rawSummary is String && rawSummary.trim().isNotEmpty) {
+        final decoded = jsonDecode(rawSummary);
+        if (decoded is Map) matchSummary = Map<String, dynamic>.from(decoded);
+      } else if (rawSummary is Map) {
+        matchSummary = Map<String, dynamic>.from(rawSummary);
+      }
+    } catch (_) {}
+    final bool reviewRequired = matchAuditId.isNotEmpty ||
+        lines.any((l) =>
+            l.priceMatchStatus == 'matched' ||
+            l.priceMatchStatus == 'pending_confirmation' ||
+            l.priceMatchStatus == 'confirmed_manually');
+
     final orderData = <String, dynamic>{
       'orderNo': orderNo,
       'userId': _uid,
@@ -180,6 +200,12 @@ class OrderService extends GetxService {
             'size': l.size,
             'qty': l.qty,
             'unitPriceSar': l.unitPriceSar,
+            'web_price': l.effectiveWebPrice,
+            if (l.priceMatchStatus != 'none') 'priceMatchStatus': l.priceMatchStatus,
+            if (l.priceMatchScore > 0) 'priceMatchScore': l.priceMatchScore,
+            if (l.priceMatchDecision.isNotEmpty) 'priceMatchDecision': l.priceMatchDecision,
+            if (l.priceMatchReason.isNotEmpty) 'priceMatchReason': l.priceMatchReason,
+            if (l.priceMatchNote.isNotEmpty) 'priceMatchNote': l.priceMatchNote,
             'productUrl': l.goodsId.trim().isNotEmpty ? 'https://m.shein.com/ar/pdsearch/${l.goodsId.trim()}/' : '',
             'nonRefundable': l.isNonRefundable,
             'nonRefundableReason': l.effectiveNonRefundableReason,
@@ -233,6 +259,9 @@ class OrderService extends GetxService {
           'note': payment != null ? 'تم رفع بيانات الحوالة' : 'تم إنشاء الطلب',
         }
       ],
+      'review_required': reviewRequired,
+      if (matchAuditId.isNotEmpty) 'price_match_audit_id': matchAuditId,
+      if (matchSummary.isNotEmpty) 'price_match_summary': matchSummary,
       'revision': 1,
       'editingLocked': payment != null,
       'createdAt': FieldValue.serverTimestamp(),

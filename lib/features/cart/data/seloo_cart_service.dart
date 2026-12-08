@@ -145,10 +145,21 @@ class SelooCartService {
             newQuantity = SelooConfig.maxQuantityPerLine;
           }
 
+          final Map<String, String> nextOpts = Map<String, String>.from(
+            draft.options.isNotEmpty ? draft.options : oldItem.options,
+          );
+          final double nextWebPrice = draft.sourcePrice > 0
+              ? draft.sourcePrice
+              : oldItem.effectiveWebPrice;
+          if (nextWebPrice > 0) {
+            nextOpts['_webPriceSar'] = nextWebPrice.toStringAsFixed(2);
+          }
+          nextOpts['_priceMatchStatus'] = 'none';
           currentItems[existingIndex] = oldItem.copyWith(
             quantity: newQuantity,
             sourcePrice: draft.sourcePrice > 0 ? draft.sourcePrice : oldItem.sourcePrice,
-            options: draft.options.isNotEmpty ? draft.options : oldItem.options,
+            webPrice: nextWebPrice,
+            options: nextOpts,
             imageUrl: oldItem.imageUrl.trim().isEmpty ? _cleanImage(draft.imageUrl) : oldItem.imageUrl,
             sku: oldItem.sku.trim().isEmpty && draft.sku.trim().isNotEmpty ? draft.sku.trim() : oldItem.sku,
           );
@@ -227,6 +238,7 @@ class SelooCartService {
             imageUrl: _cleanImage(draft.imageUrl),
             sourceUrl: draft.productUrl,
             sourcePrice: draft.sourcePrice,
+            webPrice: draft.sourcePrice,
             sourceCurrency: draft.sourceCurrency,
             exchangeRate: _liveSettings().rateNorth,
             nonRefundable: SelooRefundPolicy.detectNonRefundable(draft.title),

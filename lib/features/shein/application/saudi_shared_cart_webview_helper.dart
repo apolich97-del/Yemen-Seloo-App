@@ -293,6 +293,8 @@ class SaudiSharedCartWebViewHelper {
           size: size,
           options: <String, String>{
             '_priceSource': 'app_live',
+            '_webPriceSar': price.toStringAsFixed(2),
+            '_priceMatchStatus': 'none',
             '_isCouponEligible': isCouponEligible ? 'true' : 'false',
             if (pageUrl.isNotEmpty) '_saudiSourceUrl': saudiOrigin,
           },
@@ -356,6 +358,7 @@ class SaudiSharedCartWebViewHelper {
               : old.imageUrl,
           sourceUrl: draft.productUrl.isNotEmpty ? draft.productUrl : old.sourceUrl,
           sourcePrice: draft.sourcePrice,
+          webPrice: draft.sourcePrice,
           retailPriceSar: draft.retailPriceSar > draft.sourcePrice
               ? draft.retailPriceSar
               : old.retailPriceSar,
@@ -377,6 +380,7 @@ class SaudiSharedCartWebViewHelper {
             imageUrl: draft.imageUrl,
             sourceUrl: draft.productUrl,
             sourcePrice: draft.sourcePrice,
+            webPrice: draft.sourcePrice,
             retailPriceSar: draft.retailPriceSar,
             sourceCurrency: 'SAR',
             exchangeRate: defaultRate,

@@ -2,6 +2,7 @@ import 'package:get/get.dart';
 
 import '../../features/auth/login_screen.dart';
 import '../../features/cart/presentation/cart_screen.dart';
+import '../../features/shein/presentation/app_price_match_screen.dart';
 import '../../features/checkout/presentation/checkout_screen.dart';
 import '../../features/orders/my_orders_screen.dart';
 import '../../features/orders/order_detail_screen.dart';
@@ -44,6 +45,7 @@ class AppRoutes {
   static const myReceipts = '/my-receipts';
   static const admin = '/admin';
   static const notifications = '/notifications';
+  static const appPriceMatch = '/app-price-match';
 }
 
 class InitialBinding extends Bindings {
@@ -102,5 +104,6 @@ class AppPages {
     ),
     GetPage(name: AppRoutes.admin, page: () => const AdminShell()),
     GetPage(name: AppRoutes.notifications, page: () => const NotificationsScreen()),
+    GetPage(name: AppRoutes.appPriceMatch, page: () => const AppPriceMatchScreen()),
   ];
 }

@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:firebase_ai/firebase_ai.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:hive/hive.dart';
@@ -12,14 +14,14 @@ import '../../cart/data/seloo_cart_service.dart';
 import '../../cart/domain/cart_item.dart';
 import 'smart_splitter_engine.dart';
 
-/// عنصر مستهدف لمطابقة سعره من لقطة شاشة تطبيق شي إن.
+/// عنصر مستهدف لمطابقة سعره عبر خادم يمن سيلو (Cloud Function + Gemini 3.5 Flash Lite).
 class ScreenshotSyncTargetItem {
   const ScreenshotSyncTargetItem({
     required this.lineId,
     required this.goodsId,
     required this.sku,
     required this.title,
-    required this.currentPriceSar,
+    required this.webPriceSar,
     required this.qty,
     this.color = '',
     this.size = '',
@@ -30,11 +32,13 @@ class ScreenshotSyncTargetItem {
   final String goodsId;
   final String sku;
   final String title;
-  final double currentPriceSar;
+  final double webPriceSar;
   final int qty;
   final String color;
   final String size;
   final bool isCouponEligible;
+
+  double get currentPriceSar => webPriceSar;
 
   factory ScreenshotSyncTargetItem.fromCartItem(CartItem item) {
     return ScreenshotSyncTargetItem(
@@ -42,7 +46,7 @@ class ScreenshotSyncTargetItem {
       goodsId: item.goodsId,
       sku: item.sku,
       title: item.title,
-      currentPriceSar: item.sourcePrice,
+      webPriceSar: item.effectiveWebPrice,
       qty: item.quantity.clamp(1, 99),
       color: item.color,
       size: item.size,
@@ -59,502 +63,410 @@ class ScreenshotSyncTargetItem {
       goodsId: RegExp(r'\d{6,}').firstMatch(item.sku)?.group(0) ?? '',
       sku: item.sku,
       title: item.title,
-      currentPriceSar: item.unitPriceSar,
+      webPriceSar: item.unitPriceSar,
       qty: item.qty.clamp(1, 99),
       size: item.size,
       isCouponEligible: item.isCouponEligible,
     );
   }
 
-  Map<String, dynamic> toPromptMap(int index) => <String, dynamic>{
-        'index': index,
+  Map<String, dynamic> toServerPayload() => <String, dynamic>{
         'lineId': lineId,
         'goodsId': goodsId,
         'sku': sku,
         'title': title,
-        'color': color,
-        'size': size,
+        'variant': <String>[color, size].where((e) => e.trim().isNotEmpty).join(' / '),
         'qty': qty,
-        'currentWebPriceSar': double.parse(currentPriceSar.toStringAsFixed(2)),
+        'webPrice': double.parse(webPriceSar.toStringAsFixed(2)),
       };
 }
 
-/// نتيجة مطابقة قطعة واحدة من لقطة شاشة تطبيق شي إن.
+/// نتيجة تقييم عنصر واحد من الخادم بعد المطابقة وقواعد السلامة.
 class CartScreenshotMatchedItem {
   const CartScreenshotMatchedItem({
     required this.lineId,
     required this.goodsId,
     required this.sku,
     required this.title,
-    required this.unitPriceSar,
+    required this.webPriceSar,
+    required this.approvedPriceSar,
     required this.qty,
-    required this.isCouponEligible,
-    this.matchedNote = '',
+    required this.status,
+    required this.decision,
+    this.matchedTitle = '',
+    this.matchedVariant = '',
+    this.extractedFinalPrice = 0,
+    this.extractedStruckPrice = 0,
+    this.similarityScore = 0,
+    this.secondBestScore = 0,
+    this.candidateMargin = 0,
+    this.reason = '',
+    this.note = '',
+    this.isCouponEligible = true,
   });
 
   final String lineId;
   final String goodsId;
   final String sku;
   final String title;
-  final double unitPriceSar;
+  final double webPriceSar;
+  final double approvedPriceSar;
   final int qty;
+
+  /// `matched` أو `pending_confirmation`
+  final String status;
+  final String decision;
+  final String matchedTitle;
+  final String matchedVariant;
+  final double extractedFinalPrice;
+  final double extractedStruckPrice;
+  final double similarityScore;
+  final double secondBestScore;
+  final double candidateMargin;
+  final String reason;
+  final String note;
   final bool isCouponEligible;
-  final String matchedNote;
+
+  bool get isMatched => status == 'matched';
+  bool get isPendingConfirmation => status != 'matched';
+  double get unitPriceSar => approvedPriceSar;
 }
 
-/// النتيجة الشاملة لمطابقة لقطات شاشة تطبيق شي إن والتحقق من الإجمالي.
+/// النتيجة الشاملة الراجعة من Cloud Function `matchSheinAppPrices`.
 class CartScreenshotPriceSyncResult {
   const CartScreenshotPriceSyncResult({
     required this.success,
     required this.message,
     required this.matchedItems,
-    required this.extractedBagTotalSar,
-    required this.computedItemsTotalSar,
-    required this.totalDiffSar,
-    required this.totalVerified,
-    required this.updatedCount,
-    required this.excludedCount,
+    required this.webTotalSar,
+    required this.approvedTotalSar,
+    required this.matchedCount,
+    required this.pendingCount,
     required this.imageCount,
+    this.auditId = '',
+    this.reviewRequired = false,
+    this.storagePaths = const <String>[],
+    this.model = 'gemini-3.5-flash-lite',
     this.cancelled = false,
   });
 
   final bool success;
   final String message;
   final List<CartScreenshotMatchedItem> matchedItems;
-  final double extractedBagTotalSar;
-  final double computedItemsTotalSar;
-  final double totalDiffSar;
-  final bool totalVerified;
-  final int updatedCount;
-  final int excludedCount;
+  final double webTotalSar;
+  final double approvedTotalSar;
+  final int matchedCount;
+  final int pendingCount;
   final int imageCount;
+  final String auditId;
+  final bool reviewRequired;
+  final List<String> storagePaths;
+  final String model;
   final bool cancelled;
 
-  static const String matchedBadgeText = 'تمت مطابقة أسعار تطبيق شي إن ✅';
+  double get totalDiffSar =>
+      double.parse((webTotalSar - approvedTotalSar).toStringAsFixed(2));
+  bool get totalVerified => matchedCount > 0 && pendingCount == 0;
+
+  static const String matchedBadgeText = 'تمت مطابقة أسعار التطبيق';
+  static const String pendingBadgeText = 'بانتظار تأكيد السعر';
 }
 
-/// خدمة مستقلة لمطابقة أسعار سلة تطبيق شي إن الحقيقي من لقطة أو لقطات الشاشة (حتى 5 صور)
-/// باستخدام Gemini 2.5 Flash عبر Firebase AI Logic (مجاني على خطة Spark)،
-/// مع التحقق من الإجمالي أسفل السلة (فارق <= 0.50 ر.س) وتصنيف «عناصر أخرى».
+/// خدمة مطابقة أسعار تطبيق SHEIN عبر Cloud Function و Storage الخاص:
+/// 1) اختيار 1–5 لقطات شاشة مصغّرة إلى عرض أقصى 1080 بكسل.
+/// 2) رفع اللقطات إلى Firebase Storage الخاص بالعميل (`shein_price_matches/{uid}/...`).
+/// 3) استدعاء الدالة السحابية `matchSheinAppPrices` (Gemini 3.5 Flash Lite + المطابقة + قواعد السلامة).
+/// 4) حفظ `web_price` منفصلاً واعتماد الأسعار المرجعة مع علامة `review_required`.
 class CartScreenshotPriceSyncService {
-  CartScreenshotPriceSyncService({ImagePicker? picker})
-      : _picker = picker ?? ImagePicker();
+  CartScreenshotPriceSyncService({
+    ImagePicker? picker,
+    FirebaseFunctions? functions,
+    FirebaseStorage? storage,
+    FirebaseAuth? auth,
+  })  : _picker = picker ?? ImagePicker(),
+        _functions = functions,
+        _storage = storage,
+        _auth = auth;
 
+  static const int minImages = 1;
   static const int maxImages = 5;
-  static const double maxAllowedTotalDiffSar = 0.50;
+  static const double maxImageWidthPx = 1080;
+  static const int uploadImageQuality = 85;
+  static const String serverCallableName = 'matchSheinAppPrices';
 
   final ImagePicker _picker;
+  final FirebaseFunctions? _functions;
+  final FirebaseStorage? _storage;
+  final FirebaseAuth? _auth;
 
-  static String _stripJsonFences(String rawText) {
-    var cleaned = rawText.trim();
-    if (cleaned.startsWith('```')) {
-      cleaned = cleaned
-          .replaceFirst(RegExp(r'^```(?:json)?\s*'), '')
-          .replaceFirst(RegExp(r'\s*```$'), '')
-          .trim();
-    }
-    return cleaned;
+  FirebaseFunctions get _fn =>
+      _functions ?? FirebaseFunctions.instanceFor(region: 'europe-west1');
+  FirebaseStorage get _st => _storage ?? FirebaseStorage.instance;
+  FirebaseAuth get _firebaseAuth => _auth ?? FirebaseAuth.instance;
+
+  /// يتحقق مما إذا كانت السلة تحتوي منتجات SHEIN لم تُنفَّذ لها خطوة مطابقة اللقطات بعد.
+  static bool hasUnmatchedSheinItems(List<CartItem> items) {
+    return items.any((CartItem item) => item.needsAppPriceMatch);
   }
 
-  static String _normTitle(String raw) {
-    return raw
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^\p{L}\p{N}\s]+', unicode: true), ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+  static bool isCartReadyForCheckout(List<CartItem> items) {
+    if (items.isEmpty) return false;
+    return !hasUnmatchedSheinItems(items);
   }
 
   static double _toDouble(dynamic raw) {
     if (raw is num) {
       final double v = raw.toDouble();
-      return v.isFinite && v > 0 ? v : 0.0;
+      return v.isFinite && v >= 0 ? v : 0.0;
     }
     final String cleaned = '${raw ?? ''}'
         .replaceAll(RegExp(r'[^0-9.,]'), '')
         .replaceAll(',', '')
         .trim();
     final double parsed = double.tryParse(cleaned) ?? 0.0;
-    return parsed.isFinite && parsed > 0 ? parsed : 0.0;
+    return parsed.isFinite && parsed >= 0 ? parsed : 0.0;
   }
 
-  static bool _isTruthyEligible(dynamic raw) {
-    if (raw is bool) return raw;
-    if (raw is num) return raw != 0;
-    final String s = '${raw ?? ''}'.trim().toLowerCase();
-    if (s == 'false' || s == '0' || s == 'no') return false;
-    return true;
+  /// اختيار من 1 إلى 5 لقطات شاشة وتصغيرها إلى 1080 بكسل قبل الرفع.
+  Future<List<XFile>> pickResizedScreenshots({int maxCount = maxImages}) async {
+    final int cap = maxCount.clamp(minImages, maxImages);
+    final List<XFile> picked = await _picker.pickMultiImage(
+      maxWidth: maxImageWidthPx,
+      imageQuality: uploadImageQuality,
+      limit: cap,
+    );
+    if (picked.length > cap) {
+      return picked.sublist(0, cap);
+    }
+    return picked;
   }
 
-  static ScreenshotSyncTargetItem? _findBestTarget(
-    Map<String, dynamic> entry,
-    List<ScreenshotSyncTargetItem> targets,
-    Set<int> usedIndices,
-  ) {
-    final String lineId = '${entry['lineId'] ?? ''}'.trim();
-    final String sku = '${entry['sku'] ?? ''}'.trim();
-    final String goodsId =
-        '${entry['goodsId'] ?? ''}'.replaceAll(RegExp(r'\D'), '').trim();
-    final String titleNorm = _normTitle('${entry['title'] ?? ''}');
-    final int? idxHint = (entry['index'] as num?)?.toInt();
-
-    if (lineId.isNotEmpty) {
-      for (int i = 0; i < targets.length; i++) {
-        if (!usedIndices.contains(i) && targets[i].lineId == lineId) {
-          usedIndices.add(i);
-          return targets[i];
-        }
-      }
-    }
-
-    if (sku.isNotEmpty && !sku.startsWith('SH-') && !sku.startsWith('YS-')) {
-      for (int i = 0; i < targets.length; i++) {
-        if (!usedIndices.contains(i) &&
-            targets[i].sku.trim().toLowerCase() == sku.toLowerCase()) {
-          usedIndices.add(i);
-          return targets[i];
-        }
-      }
-    }
-
-    if (goodsId.length >= 5) {
-      for (int i = 0; i < targets.length; i++) {
-        if (!usedIndices.contains(i) && targets[i].goodsId.trim() == goodsId) {
-          usedIndices.add(i);
-          return targets[i];
-        }
-      }
-    }
-
-    if (titleNorm.length >= 4) {
-      int bestIdx = -1;
-      int bestScore = 0;
-      final List<String> tokens =
-          titleNorm.split(' ').where((t) => t.length >= 2).toList();
-      for (int i = 0; i < targets.length; i++) {
-        if (usedIndices.contains(i)) continue;
-        final String candNorm = _normTitle(targets[i].title);
-        if (candNorm == titleNorm) {
-          usedIndices.add(i);
-          return targets[i];
-        }
-        int overlap = 0;
-        for (final String tok in tokens) {
-          if (candNorm.contains(tok)) overlap++;
-        }
-        if (overlap > bestScore) {
-          bestScore = overlap;
-          bestIdx = i;
-        }
-      }
-      if (bestIdx != -1 && bestScore >= 2) {
-        usedIndices.add(bestIdx);
-        return targets[bestIdx];
-      }
-    }
-
-    if (idxHint != null &&
-        idxHint >= 0 &&
-        idxHint < targets.length &&
-        !usedIndices.contains(idxHint)) {
-      usedIndices.add(idxHint);
-      return targets[idxHint];
-    }
-
-    return null;
-  }
-
-  /// يحلل استجابة Gemini 2.5 Flash، يطابق الأسعار النهائية (متجاهلاً الأسعار المشطوبة)،
-  /// ويفحص تطابق المجموع الجديد مع الإجمالي السفلي في الصورة بفارق <= 0.50 ر.س.
-  static CartScreenshotPriceSyncResult parseAndVerifyResponse({
-    required String rawJson,
+  /// تحليل مخرجات الدالة السحابية وتحويلها إلى نتيجة منظمة (قابلة للاختبار كوحدة نقية).
+  static CartScreenshotPriceSyncResult parseServerResponse({
+    required Map<String, dynamic> responseData,
     required List<ScreenshotSyncTargetItem> targets,
-    int imageCount = 1,
+    int imageCount = 0,
+    List<String> storagePaths = const <String>[],
   }) {
-    if (targets.isEmpty) {
-      return CartScreenshotPriceSyncResult(
-        success: false,
-        message: 'لا توجد قطع في السلة لمطابقتها.',
-        matchedItems: const <CartScreenshotMatchedItem>[],
-        extractedBagTotalSar: 0,
-        computedItemsTotalSar: 0,
-        totalDiffSar: 0,
-        totalVerified: false,
-        updatedCount: 0,
-        excludedCount: 0,
-        imageCount: imageCount,
+    final Map<String, ScreenshotSyncTargetItem> targetByLine =
+        <String, ScreenshotSyncTargetItem>{
+      for (final t in targets) t.lineId: t,
+    };
+
+    final List<dynamic> rawResults =
+        (responseData['results'] as List?) ?? const <dynamic>[];
+    final List<CartScreenshotMatchedItem> parsedItems =
+        <CartScreenshotMatchedItem>[];
+
+    for (final dynamic entry in rawResults) {
+      if (entry is! Map) continue;
+      final Map<String, dynamic> m = Map<String, dynamic>.from(entry);
+      final String lineId = '${m['lineId'] ?? ''}'.trim();
+      final ScreenshotSyncTargetItem? target = targetByLine[lineId];
+      final double webPrice = _toDouble(m['web_price'] ?? m['webPrice']) > 0
+          ? _toDouble(m['web_price'] ?? m['webPrice'])
+          : (target?.webPriceSar ?? 0.0);
+      final double approvedPrice = _toDouble(m['approvedPrice']) > 0
+          ? _toDouble(m['approvedPrice'])
+          : webPrice;
+      final int qty = ((m['qty'] as num?)?.toInt() ?? target?.qty ?? 1)
+          .clamp(1, 99);
+      final String status =
+          '${m['status'] ?? 'pending_confirmation'}'.trim() == 'matched'
+              ? 'matched'
+              : 'pending_confirmation';
+
+      parsedItems.add(
+        CartScreenshotMatchedItem(
+          lineId: lineId,
+          goodsId: '${m['goodsId'] ?? target?.goodsId ?? ''}'.trim(),
+          sku: target?.sku ?? '',
+          title: '${m['webTitle'] ?? target?.title ?? ''}'.trim(),
+          webPriceSar: double.parse(webPrice.toStringAsFixed(2)),
+          approvedPriceSar: double.parse(approvedPrice.toStringAsFixed(2)),
+          qty: qty,
+          status: status,
+          decision: '${m['decision'] ?? ''}'.trim(),
+          matchedTitle: '${m['matchedTitle'] ?? ''}'.trim(),
+          matchedVariant: '${m['matchedVariant'] ?? ''}'.trim(),
+          extractedFinalPrice: _toDouble(m['extractedFinalPrice']),
+          extractedStruckPrice: _toDouble(m['extractedStruckPrice']),
+          similarityScore: _toDouble(m['similarityScore']),
+          secondBestScore: _toDouble(m['secondBestScore']),
+          candidateMargin: _toDouble(m['candidateMargin']),
+          reason: '${m['reason'] ?? ''}'.trim(),
+          note: '${m['note'] ?? ''}'.trim(),
+          isCouponEligible: target?.isCouponEligible ?? true,
+        ),
       );
     }
 
-    final String cleaned = _stripJsonFences(rawJson);
-    if (cleaned.isEmpty) {
-      return CartScreenshotPriceSyncResult(
-        success: false,
-        message: 'لم يُعد الذكاء الاصطناعي بيانات قابلة للقراءة من الصورة.',
-        matchedItems: const <CartScreenshotMatchedItem>[],
-        extractedBagTotalSar: 0,
-        computedItemsTotalSar: 0,
-        totalDiffSar: 0,
-        totalVerified: false,
-        updatedCount: 0,
-        excludedCount: 0,
-        imageCount: imageCount,
-      );
-    }
+    final int matchedCount = (responseData['matchedCount'] as num?)?.toInt() ??
+        parsedItems.where((CartScreenshotMatchedItem e) => e.isMatched).length;
+    final int pendingCount = (responseData['pendingCount'] as num?)?.toInt() ??
+        parsedItems
+            .where((CartScreenshotMatchedItem e) => e.isPendingConfirmation)
+            .length;
+    final double webTotalSar = _toDouble(responseData['webTotalSar']) > 0
+        ? _toDouble(responseData['webTotalSar'])
+        : parsedItems.fold<double>(
+            0.0,
+            (double sum, CartScreenshotMatchedItem it) =>
+                sum + it.webPriceSar * it.qty,
+          );
+    final double approvedTotalSar =
+        _toDouble(responseData['approvedTotalSar']) > 0
+            ? _toDouble(responseData['approvedTotalSar'])
+            : parsedItems.fold<double>(
+                0.0,
+                (double sum, CartScreenshotMatchedItem it) =>
+                    sum + it.approvedPriceSar * it.qty,
+              );
 
-    final dynamic decoded = jsonDecode(cleaned);
-    double extractedBagTotal = 0.0;
-    List<dynamic> rawList = const <dynamic>[];
-    if (decoded is Map) {
-      final Map<String, dynamic> map = Map<String, dynamic>.from(decoded);
-      extractedBagTotal = _toDouble(
-        map['bagTotalSar'] ??
-            map['cartTotalSar'] ??
-            map['estimatedTotalSar'] ??
-            map['totalSar'],
-      );
-      if (map['items'] is List) {
-        rawList = map['items'] as List<dynamic>;
-      }
-    } else if (decoded is List) {
-      rawList = decoded;
-    }
+    final String auditId = '${responseData['auditId'] ?? ''}'.trim();
+    final bool reviewRequired =
+        responseData['review_required'] == true || matchedCount > 0;
+    final String model =
+        '${responseData['model'] ?? 'gemini-3.5-flash-lite'}'.trim();
 
-    final Set<int> usedIndices = <int>{};
-    final List<CartScreenshotMatchedItem> matched = <CartScreenshotMatchedItem>[];
-    final Map<String, CartScreenshotMatchedItem> matchedByLine =
-        <String, CartScreenshotMatchedItem>{};
-
-    for (final dynamic rawEntry in rawList) {
-      if (rawEntry is! Map) continue;
-      final Map<String, dynamic> entry = Map<String, dynamic>.from(rawEntry);
-      final ScreenshotSyncTargetItem? target =
-          _findBestTarget(entry, targets, usedIndices);
-      if (target == null) continue;
-
-      final double rawUnit = _toDouble(
-        entry['unitPriceSar'] ??
-            entry['finalPriceSar'] ??
-            entry['priceSar'] ??
-            entry['actualPriceSar'],
-      );
-      final double rawLine = _toDouble(entry['lineTotalSar']);
-      final int qty =
-          ((entry['qty'] as num?)?.toInt() ?? target.qty).clamp(1, 99);
-
-      double resolvedUnit = rawUnit;
-      if (resolvedUnit <= 0 && rawLine > 0) {
-        resolvedUnit = rawLine / qty;
-      }
-      if (resolvedUnit <= 0) continue;
-
-      final String sectionLabel =
-          '${entry['section'] ?? entry['category'] ?? ''}'.toLowerCase();
-      final bool underOtherSection = sectionLabel.contains('عناصر أخرى') ||
-          sectionLabel.contains('other items') ||
-          sectionLabel.contains('غير مؤهل') ||
-          entry['isOtherItems'] == true ||
-          entry['otherItems'] == true;
-      final bool eligible =
-          !underOtherSection && _isTruthyEligible(entry['isCouponEligible']);
-
-      final CartScreenshotMatchedItem matchedItem = CartScreenshotMatchedItem(
-        lineId: target.lineId,
-        goodsId: target.goodsId,
-        sku: target.sku,
-        title: target.title,
-        unitPriceSar: double.parse(resolvedUnit.toStringAsFixed(2)),
-        qty: qty,
-        isCouponEligible: eligible,
-        matchedNote: '${entry['note'] ?? entry['notes'] ?? ''}'.trim(),
-      );
-      matched.add(matchedItem);
-      matchedByLine[target.lineId] = matchedItem;
-    }
-
-    double computedTotal = 0.0;
-    int excludedCount = 0;
-    for (final ScreenshotSyncTargetItem t in targets) {
-      final CartScreenshotMatchedItem? m = matchedByLine[t.lineId];
-      final double unit = m != null ? m.unitPriceSar : t.currentPriceSar;
-      final int qty = m != null ? m.qty : t.qty;
-      final bool eligible = m != null ? m.isCouponEligible : t.isCouponEligible;
-      if (!eligible) excludedCount++;
-      computedTotal += unit * qty;
-    }
-
-    final double roundedComputed = double.parse(computedTotal.toStringAsFixed(2));
-    final double roundedBagTotal =
-        double.parse(extractedBagTotal.toStringAsFixed(2));
-    final double diff = roundedBagTotal > 0
-        ? double.parse((roundedComputed - roundedBagTotal).abs().toStringAsFixed(2))
-        : 0.0;
-    final bool verified = matched.isNotEmpty &&
-        roundedBagTotal > 0 &&
-        diff <= maxAllowedTotalDiffSar;
-
-    final String msg;
-    if (matched.isEmpty) {
-      msg = 'لم تتم مطابقة أي قطعة من لقطات الشاشة — تأكد من وضوح الأسعار والأسماء';
-    } else if (verified) {
-      msg = '${CartScreenshotPriceSyncResult.matchedBadgeText} · '
-          'طوبقت ${matched.length} قطعة بإجمالي '
-          '${roundedComputed.toStringAsFixed(2)} ر.س '
-          '(إجمالي التطبيق ${roundedBagTotal.toStringAsFixed(2)} ر.س، فرق ${diff.toStringAsFixed(2)} ر.س)';
-    } else if (roundedBagTotal <= 0) {
-      msg = 'طوبقت ${matched.length} قطعة (${roundedComputed.toStringAsFixed(2)} ر.س) '
-          'لكن لم يظهر الإجمالي النهائي أسفل السلة في اللقطات';
-    } else {
-      msg = 'مجموع القطع (${roundedComputed.toStringAsFixed(2)} ر.س) '
-          'يختلف عن إجمالي السلة بالصورة (${roundedBagTotal.toStringAsFixed(2)} ر.س) '
-          'بفارق ${diff.toStringAsFixed(2)} ر.س (> 0.50 ر.س)';
-    }
+    final String msg = pendingCount == 0 && matchedCount > 0
+        ? 'تمت مطابقة أسعار التطبيق لـ $matchedCount قطعة بنجاح (${approvedTotalSar.toStringAsFixed(2)} ر.س بدلاً من ${webTotalSar.toStringAsFixed(2)} ر.س).'
+        : 'تمت مطابقة $matchedCount قطعة، وبقي $pendingCount قطعة بانتظار تأكيد السعر بضغطة.';
 
     return CartScreenshotPriceSyncResult(
-      success: matched.isNotEmpty,
+      success: parsedItems.isNotEmpty,
       message: msg,
-      matchedItems: matched,
-      extractedBagTotalSar: roundedBagTotal,
-      computedItemsTotalSar: roundedComputed,
-      totalDiffSar: diff,
-      totalVerified: verified,
-      updatedCount: matched.length,
-      excludedCount: excludedCount,
+      matchedItems: parsedItems,
+      webTotalSar: double.parse(webTotalSar.toStringAsFixed(2)),
+      approvedTotalSar: double.parse(approvedTotalSar.toStringAsFixed(2)),
+      matchedCount: matchedCount,
+      pendingCount: pendingCount,
       imageCount: imageCount,
+      auditId: auditId,
+      reviewRequired: reviewRequired,
+      storagePaths: storagePaths,
+      model: model,
     );
   }
 
-  static String _mimeTypeFor(String path, Uint8List bytes) {
-    final String lower = path.toLowerCase();
-    if (lower.endsWith('.png') ||
-        (bytes.length >= 4 &&
-            bytes[0] == 0x89 &&
-            bytes[1] == 0x50 &&
-            bytes[2] == 0x4E &&
-            bytes[3] == 0x47)) {
-      return 'image/png';
-    }
-    if (lower.endsWith('.webp')) return 'image/webp';
-    return 'image/jpeg';
-  }
-
-  /// يحلل حتى 5 لقطات شاشة من تطبيق شي إن الحقيقي عبر Gemini 2.5 Flash.
-  Future<CartScreenshotPriceSyncResult> analyzeScreenshots({
-    required List<({String path, Uint8List bytes})> images,
+  /// رفع لقطات الشاشة (1–5 صور مصغّرة إلى 1080px) إلى Storage الخاص ثم استدعاء الخادم.
+  Future<CartScreenshotPriceSyncResult> uploadAndMatchFiles({
+    required List<XFile> files,
     required List<ScreenshotSyncTargetItem> targets,
+    void Function(String stageText)? onProgress,
+    bool applyToStorage = true,
   }) async {
-    if (targets.isEmpty) {
+    if (files.isEmpty) {
       return const CartScreenshotPriceSyncResult(
         success: false,
-        message: 'السلة فارغة — استورد القطع أولاً ثم طابق بلقطة الشاشة.',
+        message: 'اختر من 1 إلى 5 لقطات شاشة لسلة تطبيق SHEIN.',
         matchedItems: <CartScreenshotMatchedItem>[],
-        extractedBagTotalSar: 0,
-        computedItemsTotalSar: 0,
-        totalDiffSar: 0,
-        totalVerified: false,
-        updatedCount: 0,
-        excludedCount: 0,
-        imageCount: 0,
-      );
-    }
-
-    final List<({String path, Uint8List bytes})> capped =
-        images.take(maxImages).toList();
-    if (capped.isEmpty) {
-      return const CartScreenshotPriceSyncResult(
-        success: false,
-        message: 'لم تُختر أي لقطة شاشة.',
-        matchedItems: <CartScreenshotMatchedItem>[],
-        extractedBagTotalSar: 0,
-        computedItemsTotalSar: 0,
-        totalDiffSar: 0,
-        totalVerified: false,
-        updatedCount: 0,
-        excludedCount: 0,
+        webTotalSar: 0,
+        approvedTotalSar: 0,
+        matchedCount: 0,
+        pendingCount: 0,
         imageCount: 0,
         cancelled: true,
       );
     }
+    if (targets.isEmpty) {
+      return const CartScreenshotPriceSyncResult(
+        success: false,
+        message: 'لا توجد منتجات في السلة لمطابقتها.',
+        matchedItems: <CartScreenshotMatchedItem>[],
+        webTotalSar: 0,
+        approvedTotalSar: 0,
+        matchedCount: 0,
+        pendingCount: 0,
+        imageCount: 0,
+      );
+    }
 
-    final GenerativeModel model = FirebaseAI.googleAI().generativeModel(
-      model: 'gemini-2.5-flash',
-      generationConfig: GenerationConfig(responseMimeType: 'application/json'),
+    final User? user = _firebaseAuth.currentUser;
+    if (user == null) {
+      return const CartScreenshotPriceSyncResult(
+        success: false,
+        message: 'يجب تسجيل الدخول أولاً لرفع اللقطات ومطابقة الأسعار.',
+        matchedItems: <CartScreenshotMatchedItem>[],
+        webTotalSar: 0,
+        approvedTotalSar: 0,
+        matchedCount: 0,
+        pendingCount: 0,
+        imageCount: 0,
+      );
+    }
+
+    final List<XFile> capped = files.take(maxImages).toList();
+    final String sessionId =
+        'pm_${DateTime.now().millisecondsSinceEpoch}_${user.uid.substring(0, user.uid.length.clamp(0, 6))}';
+    final List<String> storagePaths = <String>[];
+
+    onProgress?.call('جارٍ رفع ${capped.length} لقطات شاشة إلى Storage الخاص...');
+    for (int i = 0; i < capped.length; i++) {
+      final Uint8List bytes = await capped[i].readAsBytes();
+      final String path = 'shein_price_matches/${user.uid}/${sessionId}_$i.jpg';
+      final Reference ref = _st.ref(path);
+      await ref.putData(
+        bytes,
+        SettableMetadata(
+          contentType: 'image/jpeg',
+          customMetadata: <String, String>{
+            'uid': user.uid,
+            'sessionId': sessionId,
+            'maxWidth': '1080',
+          },
+        ),
+      );
+      storagePaths.add(path);
+    }
+
+    onProgress?.call('جارٍ تحليل اللقطات ومطابقة الأسعار على الخادم...');
+    final HttpsCallableResult<dynamic> callableRes = await _fn
+        .httpsCallable(
+          serverCallableName,
+          options: HttpsCallableOptions(timeout: const Duration(seconds: 120)),
+        )
+        .call(<String, dynamic>{
+      'storagePaths': storagePaths,
+      'items': targets
+          .map((ScreenshotSyncTargetItem t) => t.toServerPayload())
+          .toList(),
+    });
+
+    final Map<String, dynamic> responseData = Map<String, dynamic>.from(
+      (callableRes.data as Map?) ?? <String, dynamic>{},
     );
 
-    final List<Map<String, dynamic>> targetJson = <Map<String, dynamic>>[
-      for (int i = 0; i < targets.length; i++) targets[i].toPromptMap(i),
-    ];
-
-    final String prompt = '''
-أنت مدقق تسعير دقيق لسلة تطبيق شي إن السعودي (SHEIN App · SAR).
-لديك ${capped.length} لقطة شاشة من سلة تطبيق شي إن الحقيقي (قد تكون طويلة أو مقسمة) مع قائمة القطع المستوردة بالأسفل.
-
-المطلوب بدقة متناهية:
-1. طابق كل قطعة من القائمة الظاهرة في لقطات الشاشة (باستخدام العنوان/الوصف/اللون/المقاس/الكمية).
-2. استخرج **السعر الفعلي النهائي للوحدة الواحدة بالريال السعودي** (`unitPriceSar`) الظاهر باللون الرئيسي/العريض بعد خصومات التطبيق (مثل -19%، -23%، سعر العرض في السلة).
-   - **تجاهل تماماً** الأسعار المشطوبة (`strikethrough` / السعر الأصلي قبل الخصم).
-   - إذا كان السعر المعروض هو إجمالي الكمية لأكثر من قطعة (`qty > 1`)، اقسمه على `qty` لإرجاع سعر الوحدة الواحدة.
-3. إذا كانت القطعة واقعة تحت قسم **«عناصر أخرى»** أو «Other Items» أو مكتوب عليها غير مؤهلة للكوبون، اجعل `"isCouponEligible": false`، وإلا `true`.
-4. استخرج **الإجمالي النهائي أسفل سلة تطبيق شي إن** (`bagTotalSar`) بالريال السعودي (مثل المجموع المقدر/إجمالي السلة النهائي). إذا لم يظهر الإجمالي في أي لقطة اجعله `0`.
-
-قائمة القطع المستوردة:
-${jsonEncode(targetJson)}
-
-أعد JSON فقط بهذا الشكل الدقيق دون أي نص إضافي:
-{
-  "bagTotalSar": 0.0,
-  "items": [
-    {
-      "index": 0,
-      "lineId": "...",
-      "goodsId": "...",
-      "sku": "...",
-      "title": "...",
-      "unitPriceSar": 0.0,
-      "qty": 1,
-      "isCouponEligible": true,
-      "section": ""
-    }
-  ]
-}
-''';
-
-    final List<Part> parts = <Part>[
-      TextPart(prompt),
-      for (final img in capped)
-        InlineDataPart(_mimeTypeFor(img.path, img.bytes), img.bytes),
-    ];
-
-    final GenerateContentResponse response =
-        await model.generateContent(<Content>[Content.multi(parts)]);
-    return parseAndVerifyResponse(
-      rawJson: response.text ?? '{}',
+    final CartScreenshotPriceSyncResult result = parseServerResponse(
+      responseData: responseData,
       targets: targets,
       imageCount: capped.length,
+      storagePaths: storagePaths,
     );
+
+    if (applyToStorage && result.matchedItems.isNotEmpty) {
+      await applyMatchedPricesToStorage(result);
+    }
+
+    return result;
   }
 
-  /// يلتقط حتى 5 لقطات شاشة عبر `pickMultiImage` ويحللها، ويطبّق التحديث فوراً عند تحقق شرط <= 0.50 ر.س
-  /// (أو عندما يكون `applyEvenIfUnverified = true`).
+  /// التقط حتى 5 لقطات مصغّرة إلى 1080px وابدأ المطابقة عبر الخادم مباشرة.
   Future<CartScreenshotPriceSyncResult> pickAndSyncFromScreenshots({
     List<ScreenshotSyncTargetItem>? targets,
     bool autoApplyWhenVerified = true,
-    bool applyEvenIfUnverified = false,
+    void Function(String stageText)? onProgress,
   }) async {
-    final List<XFile> picked = await _picker.pickMultiImage(
-      imageQuality: 90,
-      limit: maxImages,
-    );
+    final List<XFile> picked = await pickResizedScreenshots();
     if (picked.isEmpty) {
       return const CartScreenshotPriceSyncResult(
         success: false,
         message: 'تم إلغاء اختيار لقطات الشاشة.',
         matchedItems: <CartScreenshotMatchedItem>[],
-        extractedBagTotalSar: 0,
-        computedItemsTotalSar: 0,
-        totalDiffSar: 0,
-        totalVerified: false,
-        updatedCount: 0,
-        excludedCount: 0,
+        webTotalSar: 0,
+        approvedTotalSar: 0,
+        matchedCount: 0,
+        pendingCount: 0,
         imageCount: 0,
         cancelled: true,
       );
@@ -568,67 +480,56 @@ ${jsonEncode(targetJson)}
                 .map(ScreenshotSyncTargetItem.fromCartItem)
                 .toList();
 
-    final List<({String path, Uint8List bytes})> loaded =
-        <({String path, Uint8List bytes})>[];
-    for (final XFile xf in picked.take(maxImages)) {
-      final Uint8List bytes = await xf.readAsBytes();
-      loaded.add((path: xf.path, bytes: bytes));
-    }
-
-    final CartScreenshotPriceSyncResult result = await analyzeScreenshots(
-      images: loaded,
+    return uploadAndMatchFiles(
+      files: picked,
       targets: effectiveTargets,
+      onProgress: onProgress,
+      applyToStorage: autoApplyWhenVerified,
     );
-
-    if (result.matchedItems.isNotEmpty &&
-        ((autoApplyWhenVerified && result.totalVerified) ||
-            applyEvenIfUnverified)) {
-      await applyMatchedPricesToStorage(result);
-    }
-
-    return result;
   }
 
-  /// يطبّق الأسعار المطابقة من لقطة الشاشة على سلة يمن سيلو، سلة المقسم (Hive)، وعداد السلة فوراً.
+  /// يحفظ الأسعار المعتمدة من الخادم في السلة مع إبقاء `web_price` في حقل منفصل.
   Future<int> applyMatchedPricesToStorage(
     CartScreenshotPriceSyncResult result,
   ) async {
     if (result.matchedItems.isEmpty) return 0;
 
     final Map<String, CartScreenshotMatchedItem> byLine =
-        <String, CartScreenshotMatchedItem>{};
-    final Map<String, CartScreenshotMatchedItem> bySku =
-        <String, CartScreenshotMatchedItem>{};
-    final Map<String, CartScreenshotMatchedItem> byGid =
-        <String, CartScreenshotMatchedItem>{};
-    for (final CartScreenshotMatchedItem m in result.matchedItems) {
-      if (m.lineId.isNotEmpty) byLine[m.lineId] = m;
-      if (m.sku.isNotEmpty) bySku[m.sku.trim().toLowerCase()] = m;
-      if (m.goodsId.isNotEmpty) byGid[m.goodsId.trim()] = m;
-    }
+        <String, CartScreenshotMatchedItem>{
+      for (final m in result.matchedItems)
+        if (m.lineId.isNotEmpty) m.lineId: m,
+    };
 
     int updated = 0;
     final SelooCartService cartService = SelooCartService();
     final List<CartItem> stored = cartService.loadItems();
+
     for (int i = 0; i < stored.length; i++) {
       final CartItem item = stored[i];
-      final CartScreenshotMatchedItem? hit = byLine[item.lineId] ??
-          bySku[item.sku.trim().toLowerCase()] ??
-          byGid[item.goodsId.trim()];
-      if (hit == null || hit.unitPriceSar <= 0) continue;
+      final CartScreenshotMatchedItem? hit = byLine[item.lineId];
+      if (hit == null) continue;
 
-      final double prevWebPrice = item.sourcePrice;
+      final double preservedWebPrice =
+          hit.webPriceSar > 0 ? hit.webPriceSar : item.effectiveWebPrice;
       final Map<String, String> opts = Map<String, String>.from(item.options)
-        ..['_priceSource'] = 'app_screenshot_matched'
-        ..['_isCouponEligible'] = hit.isCouponEligible ? 'true' : 'false'
+        ..['_webPriceSar'] = preservedWebPrice.toStringAsFixed(2)
+        ..['_priceMatchStatus'] = hit.status
+        ..['_priceMatchDecision'] = hit.decision
+        ..['_priceMatchScore'] = hit.similarityScore.toStringAsFixed(4)
+        ..['_priceMatchReason'] = hit.reason
+        ..['_priceMatchNote'] = hit.note
+        ..['_priceSource'] = hit.isMatched
+            ? 'app_screenshot_matched'
+            : 'web_pending_confirmation'
         ..['_appMatchedAt'] = DateTime.now().toIso8601String();
-      if (prevWebPrice > 0 && (prevWebPrice - hit.unitPriceSar).abs() >= 0.01) {
-        opts['_webPriceBeforeMatchSar'] = prevWebPrice.toStringAsFixed(2);
+      if (hit.extractedFinalPrice > 0) {
+        opts['_candidateAppPriceSar'] =
+            hit.extractedFinalPrice.toStringAsFixed(2);
       }
 
       stored[i] = item.copyWith(
-        sourcePrice: hit.unitPriceSar,
-        quantity: hit.qty > 0 ? hit.qty : item.quantity,
+        sourcePrice: hit.isMatched ? hit.approvedPriceSar : preservedWebPrice,
+        webPrice: preservedWebPrice,
         options: opts,
       );
       updated++;
@@ -639,55 +540,59 @@ ${jsonEncode(targetJson)}
     }
 
     try {
-      final Box<dynamic> box = await Hive.openBox<dynamic>('ys_v3_config');
-      final dynamic rawLive = box.get('last_live_cart');
+      final box = GetStorage();
+      box.write('seloo_app_price_match_completed', true);
+      if (result.auditId.isNotEmpty) {
+        box.write('seloo_last_price_match_audit_id', result.auditId);
+      }
+      box.write('seloo_last_price_match_review_required', result.reviewRequired);
+      box.write(
+        'seloo_last_price_match_summary',
+        jsonEncode(<String, dynamic>{
+          'auditId': result.auditId,
+          'model': result.model,
+          'review_required': result.reviewRequired,
+          'storagePaths': result.storagePaths,
+          'webTotalSar': result.webTotalSar,
+          'approvedTotalSar': result.approvedTotalSar,
+          'matchedCount': result.matchedCount,
+          'pendingCount': result.pendingCount,
+          'matchedAt': DateTime.now().toIso8601String(),
+        }),
+      );
+      box.write('seloo_last_price_source', 'app_screenshot_matched');
+      if (result.approvedTotalSar > 0) {
+        box.write('seloo_last_live_total_sar', result.approvedTotalSar);
+      }
+
+      final Box<dynamic> hiveBox = await Hive.openBox<dynamic>('ys_v3_config');
+      final dynamic rawLive = hiveBox.get('last_live_cart');
       if (rawLive is Map && rawLive['items'] is List) {
         final Map<String, dynamic> liveMap = Map<String, dynamic>.from(rawLive);
+        final Map<String, CartScreenshotMatchedItem> byGid =
+            <String, CartScreenshotMatchedItem>{
+          for (final m in result.matchedItems)
+            if (m.goodsId.isNotEmpty) m.goodsId: m,
+        };
         final List<Map<String, dynamic>> liveItems = <Map<String, dynamic>>[];
-        double eligibleTotal = 0.0;
-        double excludedTotal = 0.0;
-        int eligibleCount = 0;
-        int excludedCount = 0;
         for (final dynamic rawIt in (liveMap['items'] as List)) {
           if (rawIt is! Map) continue;
           final Map<String, dynamic> itMap = Map<String, dynamic>.from(rawIt);
-          final String itSku = '${itMap['sku'] ?? ''}'.trim().toLowerCase();
-          final String itGid =
+          final String gid =
               '${itMap['goodsId'] ?? ''}'.replaceAll(RegExp(r'\D'), '').trim();
-          final CartScreenshotMatchedItem? hit =
-              bySku[itSku] ?? byGid[itGid];
-          if (hit != null && hit.unitPriceSar > 0) {
-            itMap['cartPriceSar'] = hit.unitPriceSar;
-            itMap['qty'] = hit.qty;
-            itMap['isCouponEligible'] = hit.isCouponEligible;
+          final CartScreenshotMatchedItem? hit = byGid[gid];
+          if (hit != null && hit.isMatched && hit.approvedPriceSar > 0) {
+            itMap['web_price'] = hit.webPriceSar;
+            itMap['cartPriceSar'] = hit.approvedPriceSar;
             itMap['priceSource'] = 'app_screenshot_matched';
-          }
-          final double p = _toDouble(itMap['cartPriceSar']);
-          final int q = ((itMap['qty'] as num?)?.toInt() ?? 1).clamp(1, 99);
-          if (itMap['isCouponEligible'] == false) {
-            excludedTotal += p * q;
-            excludedCount++;
-          } else {
-            eligibleTotal += p * q;
-            eligibleCount++;
           }
           liveItems.add(itMap);
         }
         liveMap['items'] = liveItems;
-        liveMap['eligibleCount'] = eligibleCount;
-        liveMap['excludedCount'] = excludedCount;
-        liveMap['totalEligibleSar'] =
-            double.parse(eligibleTotal.toStringAsFixed(2));
-        liveMap['totalExcludedSar'] =
-            double.parse(excludedTotal.toStringAsFixed(2));
         liveMap['priceSource'] = 'app_screenshot_matched';
-        await box.put('last_live_cart', liveMap);
+        await hiveBox.put('last_live_cart', liveMap);
       }
-      GetStorage().write('seloo_last_price_source', 'app_screenshot_matched');
-      if (result.computedItemsTotalSar > 0) {
-        GetStorage()
-            .write('seloo_last_live_total_sar', result.computedItemsTotalSar);
-      }
+
       if (Get.isRegistered<CartCounter>()) {
         await Get.find<CartCounter>().onItemAdded();
         await Get.find<CartCounter>().refreshQuote();
@@ -695,5 +600,66 @@ ${jsonEncode(targetJson)}
     } catch (_) {}
 
     return updated;
+  }
+
+  /// تأكيد سعر عنصر «بانتظار تأكيد السعر» بضغطة واحدة دون إيقاف الطلب.
+  Future<bool> confirmPendingItemPrice({
+    required String lineId,
+    double? confirmedPriceSar,
+  }) async {
+    final SelooCartService cartService = SelooCartService();
+    final List<CartItem> items = cartService.loadItems();
+    final int idx = items.indexWhere((CartItem e) => e.lineId == lineId);
+    if (idx == -1) return false;
+
+    final CartItem cur = items[idx];
+    final double webPrice = cur.effectiveWebPrice;
+    final double finalPrice = (confirmedPriceSar != null && confirmedPriceSar > 0)
+        ? confirmedPriceSar
+        : cur.sourcePrice;
+    final Map<String, String> opts = Map<String, String>.from(cur.options)
+      ..['_webPriceSar'] = webPrice.toStringAsFixed(2)
+      ..['_priceMatchStatus'] = 'confirmed_manually'
+      ..['_priceSource'] = 'app_screenshot_matched'
+      ..['_priceMatchNote'] = 'تم تأكيد السعر يدوياً من العميل بضغطة';
+
+    items[idx] = cur.copyWith(
+      sourcePrice: finalPrice,
+      webPrice: webPrice,
+      options: opts,
+    );
+    await cartService.saveItems(items);
+    if (Get.isRegistered<CartCounter>()) {
+      await Get.find<CartCounter>().onItemAdded();
+      await Get.find<CartCounter>().refreshQuote();
+    }
+    return true;
+  }
+
+  /// تأكيد جميع العناصر المعلقة بضغطة واحدة.
+  Future<int> confirmAllPendingItems() async {
+    final SelooCartService cartService = SelooCartService();
+    final List<CartItem> items = cartService.loadItems();
+    int confirmed = 0;
+    for (int i = 0; i < items.length; i++) {
+      final CartItem cur = items[i];
+      if (!cur.isAwaitingPriceConfirmation) continue;
+      final double webPrice = cur.effectiveWebPrice;
+      final Map<String, String> opts = Map<String, String>.from(cur.options)
+        ..['_webPriceSar'] = webPrice.toStringAsFixed(2)
+        ..['_priceMatchStatus'] = 'confirmed_manually'
+        ..['_priceSource'] = 'app_screenshot_matched'
+        ..['_priceMatchNote'] = 'تم تأكيد السعر يدوياً من العميل بضغطة';
+      items[i] = cur.copyWith(webPrice: webPrice, options: opts);
+      confirmed++;
+    }
+    if (confirmed > 0) {
+      await cartService.saveItems(items);
+      if (Get.isRegistered<CartCounter>()) {
+        await Get.find<CartCounter>().onItemAdded();
+        await Get.find<CartCounter>().refreshQuote();
+      }
+    }
+    return confirmed;
   }
 }
