@@ -2,6 +2,84 @@ export const GEMINI_PRICE_MATCH_MODEL = 'gemini-3.5-flash-lite';
 export const MIN_MATCH_SCORE = 0.30;
 export const MIN_CANDIDATE_MARGIN = 0.05;
 
+export const CAPTURE_SOURCE_SCREENSHOT = 'screenshot';
+export const CAPTURE_SOURCE_ACCESSIBILITY = 'accessibility';
+export const CAPTURE_SOURCE_MANUAL = 'manual';
+
+export const MAX_SCAN_ITEMS = 50;
+
+const ACCESSIBILITY_REVIEW_SAMPLE_RATE = 0.1;
+
+function stableHash(value) {
+  const text = String(value ?? '');
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) {
+    hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+  }
+  return hash;
+}
+
+/**
+ * سياسة الثقة لكل مصدر التقاط.
+ * accessibility: نص مقروء من واجهة شي إن مباشرة، اعتماد تلقائي مع عيّنة مراجعة 10%.
+ * screenshot: استخراج بصري، يبقى review_required كما هو دون تغيير.
+ * manual: إدخال العميل، لا اعتماد إلا بعد تأكيد صريح.
+ */
+export function resolveCaptureSource(sourceRaw) {
+  const name = String(sourceRaw ?? '').trim().toLowerCase();
+  if (name === CAPTURE_SOURCE_ACCESSIBILITY) {
+    return {
+      name,
+      autoApprove: true,
+      alwaysReview: false,
+      reviewSampleRate: ACCESSIBILITY_REVIEW_SAMPLE_RATE,
+    };
+  }
+  if (name === CAPTURE_SOURCE_MANUAL) {
+    return { name, autoApprove: false, alwaysReview: true, reviewSampleRate: 1 };
+  }
+  return {
+    name: CAPTURE_SOURCE_SCREENSHOT,
+    autoApprove: true,
+    alwaysReview: true,
+    reviewSampleRate: 1,
+  };
+}
+
+export function shouldFlagForReview(policy, seed) {
+  if (policy.alwaysReview) return true;
+  if (!(policy.reviewSampleRate > 0)) return false;
+  const bucket = stableHash(seed) % 1000;
+  return bucket < Math.round(policy.reviewSampleRate * 1000);
+}
+
+/**
+ * تحقق من العناصر القادمة من الماسح (بدون صور وبدون Gemini).
+ */
+export function sanitizeScanItems(rawItems, maxItems = MAX_SCAN_ITEMS) {
+  if (!Array.isArray(rawItems)) {
+    return { items: [], error: 'قائمة العناصر المقروءة غير صالحة.' };
+  }
+  if (rawItems.length < 1 || rawItems.length > maxItems) {
+    return { items: [], error: `يرجى إرسال من 1 إلى ${maxItems} عنصراً مقروءاً.` };
+  }
+  const items = [];
+  for (let i = 0; i < rawItems.length; i++) {
+    const raw = rawItems[i] || {};
+    const title = String(raw.title ?? '').trim().slice(0, 300);
+    const finalPrice = round2(Number(raw.final_price) || 0);
+    if (!title) return { items: [], error: `العنصر رقم ${i + 1} بلا عنوان.` };
+    if (!(finalPrice > 0)) return { items: [], error: `العنصر رقم ${i + 1} بسعر غير صالح.` };
+    items.push({
+      title,
+      final_price: finalPrice,
+      struck_price: round2(Math.max(0, Number(raw.struck_price) || 0)),
+      variant: String(raw.variant ?? '').trim().slice(0, 120),
+    });
+  }
+  return { items, error: '' };
+}
+
 export function round2(value) {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
@@ -232,7 +310,9 @@ export function evaluateGuardrails(webPrice, finalPrice, struckPrice = 0) {
   };
 }
 
-export function runPriceMatchPipeline(targets, extractedItems) {
+export function runPriceMatchPipeline(targets, extractedItems, options = {}) {
+  const sourcePolicy = resolveCaptureSource(options.source);
+  const reviewSeed = String(options.reviewSeed ?? '');
   const sanitizedExtracted = extractedItems
     .map((raw, idx) => ({
       index: idx,
@@ -303,6 +383,7 @@ export function runPriceMatchPipeline(targets, extractedItems) {
       approvedTotalSar += webPrice * qty;
       return {
         lineId: target.lineId,
+        source: sourcePolicy.name,
         goodsId: target.goodsId,
         webTitle: target.title,
         web_price: webPrice,
@@ -323,6 +404,7 @@ export function runPriceMatchPipeline(targets, extractedItems) {
       approvedTotalSar += webPrice * qty;
       return {
         lineId: target.lineId,
+        source: sourcePolicy.name,
         goodsId: target.goodsId,
         webTitle: target.title,
         web_price: webPrice,
@@ -347,6 +429,7 @@ export function runPriceMatchPipeline(targets, extractedItems) {
       approvedTotalSar += webPrice * qty;
       return {
         lineId: target.lineId,
+        source: sourcePolicy.name,
         goodsId: target.goodsId,
         webTitle: target.title,
         web_price: webPrice,
@@ -369,6 +452,7 @@ export function runPriceMatchPipeline(targets, extractedItems) {
     approvedTotalSar += guard.approvedPrice * qty;
     return {
       lineId: target.lineId,
+      source: sourcePolicy.name,
       goodsId: target.goodsId,
       webTitle: target.title,
       web_price: webPrice,
@@ -393,7 +477,8 @@ export function runPriceMatchPipeline(targets, extractedItems) {
     approvedTotalSar: round2(approvedTotalSar),
     matchedCount,
     pendingCount,
-    reviewRequired: true,
+    reviewRequired: shouldFlagForReview(sourcePolicy, reviewSeed),
+    source: sourcePolicy.name,
   };
 }
 
