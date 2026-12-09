@@ -5,6 +5,7 @@ import {
   GEMINI_RESPONSE_SCHEMA,
   round2,
   runPriceMatchPipeline,
+  sanitizeScanItems,
 } from './price_match_core.mjs';
 
 const FIREBASE_JWKS = createRemoteJWKSet(
@@ -195,10 +196,14 @@ export default {
       return jsonResponse({ error: 'Invalid JSON request body' }, 400, origin);
     }
 
+    // مصدر الالتقاط: screenshot (افتراضي) أو accessibility (ماسح شجرة وصول شي إن).
+    const source = String(bodyJson?.source || 'screenshot').trim().toLowerCase();
+    const isScanSource = source === 'accessibility';
+
     const rawImages = Array.isArray(bodyJson?.images) ? bodyJson.images : [];
     const rawItems = Array.isArray(bodyJson?.items) ? bodyJson.items : [];
 
-    if (rawImages.length < 1 || rawImages.length > MAX_IMAGES) {
+    if (!isScanSource && (rawImages.length < 1 || rawImages.length > MAX_IMAGES)) {
       return jsonResponse({ error: 'يرجى إرسال من 1 إلى 5 لقطات شاشة.' }, 400, origin);
     }
     if (rawItems.length < 1 || rawItems.length > MAX_ITEMS) {
@@ -206,7 +211,7 @@ export default {
     }
 
     const images = [];
-    for (let i = 0; i < rawImages.length; i++) {
+    for (let i = 0; !isScanSource && i < rawImages.length; i++) {
       const img = rawImages[i] || {};
       const mimeTypeRaw = String(img.mimeType || 'image/jpeg').split(';')[0].trim().toLowerCase();
       const mimeType = mimeTypeRaw === 'image/jpg' ? 'image/jpeg' : mimeTypeRaw;
@@ -235,57 +240,69 @@ export default {
       return jsonResponse({ error: 'لا توجد عناصر صالحة في السلة للمطابقة.' }, 400, origin);
     }
 
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_PRICE_MATCH_MODEL}:generateContent`;
-    const geminiParts = [
-      ...images.map((img) => ({
-        inlineData: {
-          mimeType: img.mimeType,
-          data: img.dataBase64,
-        },
-      })),
-      {
-        text: `${GEMINI_EXTRACTION_PROMPT}\nعدد الصور المرفقة: ${images.length}`,
-      },
-    ];
-
-    const geminiRes = await fetch(geminiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': String(env.GEMINI_API_KEY),
-      },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: geminiParts }],
-        generationConfig: {
-          temperature: 0,
-          responseMimeType: 'application/json',
-          responseSchema: GEMINI_RESPONSE_SCHEMA,
-        },
-      }),
-    });
-
-    if (!geminiRes.ok) {
-      const errDetail = await geminiRes.text();
-      return jsonResponse(
+    let extractedItems;
+    if (isScanSource) {
+      const scan = sanitizeScanItems(bodyJson?.extractedItems);
+      if (scan.error) {
+        return jsonResponse({ error: scan.error }, 400, origin);
+      }
+      extractedItems = scan.items;
+    } else {
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_PRICE_MATCH_MODEL}:generateContent`;
+      const geminiParts = [
+        ...images.map((img) => ({
+          inlineData: {
+            mimeType: img.mimeType,
+            data: img.dataBase64,
+          },
+        })),
         {
-          error: `تعذّر استخراج الأسعار عبر Gemini (${geminiRes.status})`,
-          detail: errDetail.slice(0, 400),
+          text: `${GEMINI_EXTRACTION_PROMPT}\nعدد الصور المرفقة: ${images.length}`,
         },
-        502,
-        origin
-      );
+      ];
+
+      const geminiRes = await fetch(geminiUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': String(env.GEMINI_API_KEY),
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: geminiParts }],
+          generationConfig: {
+            temperature: 0,
+            responseMimeType: 'application/json',
+            responseSchema: GEMINI_RESPONSE_SCHEMA,
+          },
+        }),
+      });
+
+      if (!geminiRes.ok) {
+        const errDetail = await geminiRes.text();
+        return jsonResponse(
+          {
+            error: `تعذّر استخراج الأسعار عبر Gemini (${geminiRes.status})`,
+            detail: errDetail.slice(0, 400),
+          },
+          502,
+          origin
+        );
+      }
+
+      const geminiJson = await geminiRes.json();
+      const parts = geminiJson?.candidates?.[0]?.content?.parts;
+      const rawText = Array.isArray(parts)
+        ? parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n')
+        : '';
+      const extractedItems = parseGeminiItemsJson(rawText);
     }
 
-    const geminiJson = await geminiRes.json();
-    const parts = geminiJson?.candidates?.[0]?.content?.parts;
-    const rawText = Array.isArray(parts)
-      ? parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n')
-      : '';
-    const extractedItems = parseGeminiItemsJson(rawText);
-
-    const pipelineResult = runPriceMatchPipeline(targets, extractedItems);
-
     const auditId = `pm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+
+    const pipelineResult = runPriceMatchPipeline(targets, extractedItems, {
+      source,
+      reviewSeed: auditId,
+    });
     const storagePaths = [];
     const accessToken = await getGoogleAccessToken(env.FIREBASE_SERVICE_ACCOUNT);
     const createdAtIso = new Date().toISOString();
@@ -306,7 +323,11 @@ export default {
     const auditFields = toFirestoreFields({
       auditId,
       userId: uid,
-      model: GEMINI_PRICE_MATCH_MODEL,
+      model: isScanSource ? 'accessibility-scan' : GEMINI_PRICE_MATCH_MODEL,
+      source,
+      sheinAppVersion: String(bodyJson?.sheinAppVersion ?? '').slice(0, 40),
+      appVersion: String(bodyJson?.appVersion ?? '').slice(0, 40),
+      captureDurationMs: Math.max(0, Math.round(Number(bodyJson?.captureDurationMs) || 0)),
       storagePaths,
       extractedCount: extractedItems.length,
       extractedItems,
@@ -314,7 +335,7 @@ export default {
       approvedTotalSar: pipelineResult.approvedTotalSar,
       matchedCount: pipelineResult.matchedCount,
       pendingCount: pipelineResult.pendingCount,
-      review_required: true,
+      review_required: pipelineResult.reviewRequired,
       results: pipelineResult.results,
     });
     auditFields.createdAt = { timestampValue: createdAtIso };
@@ -328,8 +349,9 @@ export default {
     return jsonResponse(
       {
         auditId,
-        model: GEMINI_PRICE_MATCH_MODEL,
-        review_required: true,
+        source,
+        model: isScanSource ? 'accessibility-scan' : GEMINI_PRICE_MATCH_MODEL,
+        review_required: pipelineResult.reviewRequired,
         storagePaths,
         webTotalSar: pipelineResult.webTotalSar,
         approvedTotalSar: pipelineResult.approvedTotalSar,
