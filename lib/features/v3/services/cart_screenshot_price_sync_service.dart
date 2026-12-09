@@ -11,7 +11,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../cart/application/cart_counter.dart';
 import '../../cart/data/seloo_cart_service.dart';
 import '../../cart/domain/cart_item.dart';
-import 'order_splitting_service.dart';
+import 'smart_splitter_engine.dart';
 import 'public_tracking_service.dart';
 
 /// عنصر مستهدف لمطابقة سعره مع تطبيق SHEIN على الخادم.
@@ -441,7 +441,7 @@ class CartScreenshotPriceSyncService {
 
     String? idToken;
     if (_idTokenProvider != null) {
-      idToken = await _idTokenProvider!.call();
+      idToken = await _idTokenProvider.call();
     } else {
       final User? user = _firebaseAuth.currentUser;
       idToken = await user?.getIdToken();
