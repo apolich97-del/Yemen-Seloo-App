@@ -9,6 +9,7 @@ on:
       - 'firestore.indexes.json'
       - 'storage.rules'
       - 'firebase.json'
+      - 'functions/**'
       - 'web_portal/**'
       - '.github/workflows/deploy-firebase.yml'
 
@@ -133,3 +134,26 @@ jobs:
         run: |
           firebase deploy --only hosting,firestore --project yemen-seloo-app --non-interactive
           firebase deploy --only storage --project yemen-seloo-app --non-interactive || echo "::warning::Storage rules deploy skipped (ensure Firebase Storage is initialized in console)"
+
+      - name: Build & Test Cloud Functions
+        working-directory: functions
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
+
+      - name: Sync GEMINI_API_KEY & Deploy Cloud Functions
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/sa.json
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set +x
+          if [ -n "${GEMINI_API_KEY:-}" ]; then
+            printf '%s' "$GEMINI_API_KEY" | firebase functions:secrets:set GEMINI_API_KEY --data-file=- --project yemen-seloo-app --force
+            echo "Synced GEMINI_API_KEY from GitHub Secrets to Firebase Secret Manager."
+          fi
+          if firebase functions:secrets:access GEMINI_API_KEY --project yemen-seloo-app >/dev/null 2>&1; then
+            firebase deploy --only functions,storage,firestore --project yemen-seloo-app --non-interactive --force
+          else
+            echo "::warning::GEMINI_API_KEY_NOT_CONFIGURED: أضف سر GEMINI_API_KEY في GitHub Secrets أو Secret Manager لتفعيل نشر Cloud Functions."
+          fi
