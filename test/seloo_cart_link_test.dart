@@ -1,4 +1,9 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart' as http_testing;
+import 'package:image_picker/image_picker.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yemen_seloo/core/theme/app_theme.dart';
 import 'package:yemen_seloo/features/cart/data/seloo_cart_link.dart';
@@ -524,6 +529,79 @@ void main() {
       expect(normalized, startsWith('https://m.shein.com/ar/pdsearch/331861892/'));
       expect(normalized, contains('currency=SAR'));
       expect(normalized, contains('country=SA'));
+    });
+
+    test('يرسل لقطات الشاشة بتوكن Firebase إلى الخادم المجاني بدون Firebase Storage أو Blaze', () async {
+      String? capturedAuth;
+      Map<String, dynamic>? capturedBody;
+
+      final mockClient = http_testing.MockClient((http.Request req) async {
+        capturedAuth = req.headers['Authorization'];
+        capturedBody = jsonDecode(req.body) as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'auditId': 'pm_free_1',
+            'model': 'gemini-3.5-flash-lite',
+            'review_required': true,
+            'storagePaths': <String>['price_match_audits/pm_free_1/screenshots/shot_1'],
+            'webTotalSar': 54.00,
+            'approvedTotalSar': 48.00,
+            'matchedCount': 1,
+            'pendingCount': 0,
+            'results': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'lineId': 'line_1',
+                'goodsId': '331861892',
+                'webTitle': 'بوت مطاطي نسائي مقاوم للماء',
+                'web_price': 54.00,
+                'approvedPrice': 48.00,
+                'qty': 1,
+                'status': 'matched',
+                'decision': 'matched',
+                'similarityScore': 0.93,
+              },
+            ],
+          }),
+          200,
+          headers: <String, String>{'content-type': 'application/json'},
+        );
+      });
+
+      final service = CartScreenshotPriceSyncService(
+        httpClient: mockClient,
+        idTokenProvider: () async => 'mock_firebase_id_token',
+        workerUrlOverride: 'https://yemen-seloo-price-match.example.workers.dev',
+      );
+
+      final xfile = XFile.fromData(
+        Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]),
+        name: 'shot_1.jpg',
+        mimeType: 'image/jpeg',
+      );
+
+      final result = await service.uploadAndMatchFiles(
+        files: <XFile>[xfile],
+        targets: const <ScreenshotSyncTargetItem>[
+          ScreenshotSyncTargetItem(
+            lineId: 'line_1',
+            goodsId: '331861892',
+            sku: 'I25091234',
+            title: 'بوت مطاطي نسائي مقاوم للماء',
+            webPriceSar: 54.00,
+            qty: 1,
+          ),
+        ],
+        applyToStorage: false,
+      );
+
+      expect(capturedAuth, 'Bearer mock_firebase_id_token');
+      expect((capturedBody?['images'] as List).length, 1);
+      expect(result.success, isTrue);
+      expect(result.auditId, 'pm_free_1');
+      expect(result.approvedTotalSar, 48.00);
+      expect(result.webTotalSar, 54.00);
+      expect(result.matchedItems[0].isMatched, isTrue);
+      expect(result.storagePaths, contains('price_match_audits/pm_free_1/screenshots/shot_1'));
     });
   });
 

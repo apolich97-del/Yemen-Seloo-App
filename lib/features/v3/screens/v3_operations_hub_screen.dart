@@ -83,6 +83,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
   // 5) Remote Config (shein_bridge & R2 Worker URL)
   final TextEditingController _r2UrlCtrl = TextEditingController();
   final TextEditingController _fcmUrlCtrl = TextEditingController();
+  final TextEditingController _priceMatchUrlCtrl = TextEditingController();
   String _lastProofUrl = '';
 
   @override
@@ -105,6 +106,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
     _driverCommCtrl.dispose();
     _r2UrlCtrl.dispose();
     _fcmUrlCtrl.dispose();
+    _priceMatchUrlCtrl.dispose();
     super.dispose();
   }
 
@@ -137,6 +139,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
     if (!mounted) return;
     _r2UrlCtrl.text = (cfg['r2WorkerUrl'] ?? '').toString();
     _fcmUrlCtrl.text = (cfg['fcmWorkerUrl'] ?? '').toString();
+    _priceMatchUrlCtrl.text = (cfg['priceMatchWorkerUrl'] ?? '').toString();
   }
 
   Future<void> _loadCachedCouponsAndCart() async {
@@ -1635,11 +1638,23 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  TextField(
+                    controller: _priceMatchUrlCtrl,
+                    textDirection: TextDirection.ltr,
+                    decoration: const InputDecoration(
+                      labelText: 'خادم مطابقة أسعار التطبيق المجاني (Price-Match Worker)',
+                      hintText: 'https://yemen-seloo-price-match.your-subdomain.workers.dev',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   ElevatedButton.icon(
                     onPressed: () async {
                       await _trackingService.saveSheinBridgeConfig(<String, dynamic>{
                         'r2WorkerUrl': _r2UrlCtrl.text.trim(),
                         'fcmWorkerUrl': _fcmUrlCtrl.text.trim(),
+                        'priceMatchWorkerUrl': _priceMatchUrlCtrl.text.trim(),
                       });
                       Get.snackbar(
                         'تم الحفظ ✓',

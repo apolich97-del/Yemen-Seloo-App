@@ -1,0 +1,344 @@
+import { createRemoteJWKSet, jwtVerify, SignJWT, importPKCS8 } from 'jose';
+import {
+  GEMINI_EXTRACTION_PROMPT,
+  GEMINI_PRICE_MATCH_MODEL,
+  GEMINI_RESPONSE_SCHEMA,
+  round2,
+  runPriceMatchPipeline,
+} from './price_match_core.mjs';
+
+const FIREBASE_JWKS = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
+);
+
+const MAX_IMAGES = 5;
+const MAX_ITEMS = 120;
+const MAX_IMAGE_BASE64_CHARS = 1_100_000; // ~800 KB decoded
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+function corsHeaders(origin = '*') {
+  return {
+    'Access-Control-Allow-Origin': origin || '*',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Max-Age': '86400',
+  };
+}
+
+function jsonResponse(payload, status = 200, origin = '*') {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...corsHeaders(origin),
+    },
+  });
+}
+
+function parseGeminiItemsJson(rawText) {
+  let cleaned = String(rawText ?? '').trim();
+  if (!cleaned) return [];
+  cleaned = cleaned
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const parsed = JSON.parse(cleaned);
+    const arr = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.items)
+        ? parsed.items
+        : [];
+    return arr
+      .filter((x) => x && typeof x === 'object')
+      .map((row) => ({
+        title: String(row.title ?? '').trim(),
+        final_price: round2(Number(row.final_price) || 0),
+        struck_price: round2(Number(row.struck_price) || 0),
+        variant: String(row.variant ?? '').trim(),
+      }))
+      .filter((x) => x.title.length > 0 && x.final_price > 0);
+  } catch {
+    return [];
+  }
+}
+
+async function getGoogleAccessToken(saJsonString) {
+  const sa = typeof saJsonString === 'string' ? JSON.parse(saJsonString) : saJsonString;
+  const privateKey = await importPKCS8(String(sa.private_key).replace(/\\n/g, '\n'), 'RS256');
+  const assertion = await new SignJWT({
+    scope: 'https://www.googleapis.com/auth/datastore',
+  })
+    .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
+    .setIssuer(sa.client_email)
+    .setAudience('https://oauth2.googleapis.com/token')
+    .setIssuedAt()
+    .setExpirationTime('1h')
+    .sign(privateKey);
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.access_token) {
+    throw new Error(data.error_description || data.error || 'OAuth token exchange failed');
+  }
+  return data.access_token;
+}
+
+function toFirestoreValue(val) {
+  if (val === null || val === undefined) {
+    return { nullValue: null };
+  }
+  if (typeof val === 'boolean') {
+    return { booleanValue: val };
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { doubleValue: 0 };
+    if (Number.isInteger(val)) return { integerValue: String(val) };
+    return { doubleValue: val };
+  }
+  if (typeof val === 'string') {
+    return { stringValue: val };
+  }
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.map((item) => toFirestoreValue(item)),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    const fields = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v === undefined) continue;
+      fields[k] = toFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function toFirestoreFields(obj) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined) continue;
+    fields[k] = toFirestoreValue(v);
+  }
+  return fields;
+}
+
+async function createFirestoreDoc(projectId, accessToken, docPath, fieldsObj) {
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${docPath}`;
+  const res = await fetch(url, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields: fieldsObj }),
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Firestore write failed (${res.status}): ${errText.slice(0, 300)}`);
+  }
+  return res.json();
+}
+
+export default {
+  async fetch(request, env) {
+    const origin = request.headers.get('Origin') || '*';
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+    }
+    if (request.method !== 'POST') {
+      return jsonResponse({ error: 'Method Not Allowed' }, 405, origin);
+    }
+
+    const projectId = env.FIREBASE_PROJECT_ID || 'yemen-seloo-app';
+    if (!env.GEMINI_API_KEY) {
+      return jsonResponse({ error: 'Missing GEMINI_API_KEY secret on server' }, 500, origin);
+    }
+    if (!env.FIREBASE_SERVICE_ACCOUNT) {
+      return jsonResponse({ error: 'Missing FIREBASE_SERVICE_ACCOUNT secret on server' }, 500, origin);
+    }
+
+    const authHeader = request.headers.get('Authorization') || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!idToken) {
+      return jsonResponse({ error: 'يجب تسجيل الدخول لإتمام مطابقة أسعار التطبيق.' }, 401, origin);
+    }
+
+    let uid = '';
+    try {
+      const { payload } = await jwtVerify(idToken, FIREBASE_JWKS, {
+        issuer: `https://securetoken.google.com/${projectId}`,
+        audience: projectId,
+      });
+      if (!payload.sub) {
+        return jsonResponse({ error: 'Invalid Firebase token subject' }, 401, origin);
+      }
+      uid = String(payload.sub);
+    } catch {
+      return jsonResponse({ error: 'جلسة الدخول غير صالحة — أعد تسجيل الدخول.' }, 401, origin);
+    }
+
+    let bodyJson;
+    try {
+      bodyJson = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON request body' }, 400, origin);
+    }
+
+    const rawImages = Array.isArray(bodyJson?.images) ? bodyJson.images : [];
+    const rawItems = Array.isArray(bodyJson?.items) ? bodyJson.items : [];
+
+    if (rawImages.length < 1 || rawImages.length > MAX_IMAGES) {
+      return jsonResponse({ error: 'يرجى إرسال من 1 إلى 5 لقطات شاشة.' }, 400, origin);
+    }
+    if (rawItems.length < 1 || rawItems.length > MAX_ITEMS) {
+      return jsonResponse({ error: 'قائمة عناصر السلة غير صالحة.' }, 400, origin);
+    }
+
+    const images = [];
+    for (let i = 0; i < rawImages.length; i++) {
+      const img = rawImages[i] || {};
+      const mimeTypeRaw = String(img.mimeType || 'image/jpeg').split(';')[0].trim().toLowerCase();
+      const mimeType = mimeTypeRaw === 'image/jpg' ? 'image/jpeg' : mimeTypeRaw;
+      const dataBase64 = String(img.dataBase64 || '').replace(/\s+/g, '');
+      if (!ALLOWED_MIME_TYPES.has(mimeType) || !dataBase64) {
+        return jsonResponse({ error: `صيغة أو بيانات الصورة رقم ${i + 1} غير صالحة.` }, 400, origin);
+      }
+      if (dataBase64.length > MAX_IMAGE_BASE64_CHARS) {
+        return jsonResponse({ error: `حجم الصورة رقم ${i + 1} كبير جداً بعد التصغير.` }, 413, origin);
+      }
+      images.push({ mimeType, dataBase64 });
+    }
+
+    const targets = rawItems
+      .map((entry) => ({
+        lineId: String(entry?.lineId ?? '').trim().slice(0, 120),
+        goodsId: String(entry?.goodsId ?? '').trim().slice(0, 64),
+        title: String(entry?.title ?? '').trim().slice(0, 300),
+        variant: String(entry?.variant ?? '').trim().slice(0, 120),
+        qty: Math.max(1, Math.min(99, Math.round(Number(entry?.qty) || 1))),
+        webPrice: round2(Math.max(0, Number(entry?.webPrice) || 0)),
+      }))
+      .filter((t) => t.lineId.length > 0 && t.title.length > 0);
+
+    if (targets.length === 0) {
+      return jsonResponse({ error: 'لا توجد عناصر صالحة في السلة للمطابقة.' }, 400, origin);
+    }
+
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_PRICE_MATCH_MODEL}:generateContent`;
+    const geminiParts = [
+      ...images.map((img) => ({
+        inlineData: {
+          mimeType: img.mimeType,
+          data: img.dataBase64,
+        },
+      })),
+      {
+        text: `${GEMINI_EXTRACTION_PROMPT}\nعدد الصور المرفقة: ${images.length}`,
+      },
+    ];
+
+    const geminiRes = await fetch(geminiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': String(env.GEMINI_API_KEY),
+      },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: geminiParts }],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseSchema: GEMINI_RESPONSE_SCHEMA,
+        },
+      }),
+    });
+
+    if (!geminiRes.ok) {
+      const errDetail = await geminiRes.text();
+      return jsonResponse(
+        {
+          error: `تعذّر استخراج الأسعار عبر Gemini (${geminiRes.status})`,
+          detail: errDetail.slice(0, 400),
+        },
+        502,
+        origin
+      );
+    }
+
+    const geminiJson = await geminiRes.json();
+    const parts = geminiJson?.candidates?.[0]?.content?.parts;
+    const rawText = Array.isArray(parts)
+      ? parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n')
+      : '';
+    const extractedItems = parseGeminiItemsJson(rawText);
+
+    const pipelineResult = runPriceMatchPipeline(targets, extractedItems);
+
+    const auditId = `pm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    const storagePaths = [];
+    const accessToken = await getGoogleAccessToken(env.FIREBASE_SERVICE_ACCOUNT);
+    const createdAtIso = new Date().toISOString();
+
+    for (let i = 0; i < images.length; i++) {
+      const shotPath = `price_match_audits/${auditId}/screenshots/shot_${i + 1}`;
+      storagePaths.push(shotPath);
+      const shotFields = {
+        userId: { stringValue: uid },
+        index: { integerValue: String(i + 1) },
+        mimeType: { stringValue: images[i].mimeType },
+        imageBytes: { bytesValue: images[i].dataBase64 },
+        createdAt: { timestampValue: createdAtIso },
+      };
+      await createFirestoreDoc(projectId, accessToken, shotPath, shotFields);
+    }
+
+    const auditFields = toFirestoreFields({
+      auditId,
+      userId: uid,
+      model: GEMINI_PRICE_MATCH_MODEL,
+      storagePaths,
+      extractedCount: extractedItems.length,
+      extractedItems,
+      webTotalSar: pipelineResult.webTotalSar,
+      approvedTotalSar: pipelineResult.approvedTotalSar,
+      matchedCount: pipelineResult.matchedCount,
+      pendingCount: pipelineResult.pendingCount,
+      review_required: true,
+      results: pipelineResult.results,
+    });
+    auditFields.createdAt = { timestampValue: createdAtIso };
+    await createFirestoreDoc(
+      projectId,
+      accessToken,
+      `price_match_audits/${auditId}`,
+      auditFields
+    );
+
+    return jsonResponse(
+      {
+        auditId,
+        model: GEMINI_PRICE_MATCH_MODEL,
+        review_required: true,
+        storagePaths,
+        webTotalSar: pipelineResult.webTotalSar,
+        approvedTotalSar: pipelineResult.approvedTotalSar,
+        matchedCount: pipelineResult.matchedCount,
+        pendingCount: pipelineResult.pendingCount,
+        results: pipelineResult.results,
+      },
+      200,
+      origin
+    );
+  },
+};

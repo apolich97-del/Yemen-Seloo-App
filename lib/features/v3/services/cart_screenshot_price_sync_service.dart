@@ -1,20 +1,20 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:hive/hive.dart';
+import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
 import '../../cart/application/cart_counter.dart';
 import '../../cart/data/seloo_cart_service.dart';
 import '../../cart/domain/cart_item.dart';
-import 'smart_splitter_engine.dart';
+import 'order_splitting_service.dart';
+import 'public_tracking_service.dart';
 
-/// عنصر مستهدف لمطابقة سعره عبر خادم يمن سيلو (Cloud Function + Gemini 3.5 Flash Lite).
+/// عنصر مستهدف لمطابقة سعره مع تطبيق SHEIN على الخادم.
 class ScreenshotSyncTargetItem {
   const ScreenshotSyncTargetItem({
     required this.lineId,
@@ -75,7 +75,8 @@ class ScreenshotSyncTargetItem {
         'goodsId': goodsId,
         'sku': sku,
         'title': title,
-        'variant': <String>[color, size].where((e) => e.trim().isNotEmpty).join(' / '),
+        'variant':
+            <String>[color, size].where((e) => e.trim().isNotEmpty).join(' / '),
         'qty': qty,
         'webPrice': double.parse(webPriceSar.toStringAsFixed(2)),
       };
@@ -132,7 +133,7 @@ class CartScreenshotMatchedItem {
   double get unitPriceSar => approvedPriceSar;
 }
 
-/// النتيجة الشاملة الراجعة من Cloud Function `matchSheinAppPrices`.
+/// النتيجة الشاملة الراجعة من الخادم المجاني (`priceMatchWorkerUrl`).
 class CartScreenshotPriceSyncResult {
   const CartScreenshotPriceSyncResult({
     required this.success,
@@ -172,37 +173,42 @@ class CartScreenshotPriceSyncResult {
   static const String pendingBadgeText = 'بانتظار تأكيد السعر';
 }
 
-/// خدمة مطابقة أسعار تطبيق SHEIN عبر Cloud Function و Storage الخاص:
+/// خدمة مطابقة أسعار تطبيق SHEIN عبر الخادم المجاني (Cloudflare Worker + Firebase Spark):
 /// 1) اختيار 1–5 لقطات شاشة مصغّرة إلى عرض أقصى 1080 بكسل.
-/// 2) رفع اللقطات إلى Firebase Storage الخاص بالعميل (`shein_price_matches/{uid}/...`).
-/// 3) استدعاء الدالة السحابية `matchSheinAppPrices` (Gemini 3.5 Flash Lite + المطابقة + قواعد السلامة).
+/// 2) إرسال اللقطات المصغّرة إلى خادم المطابقة مع توكن المصادقة (Firebase Auth ID Token).
+/// 3) الخادم يستدعي `gemini-3.5-flash-lite` بمفتاح سري، ويطبّق المطابقة وقواعد السلامة،
+///    ويحفظ اللقطات وسجل التدقيق في Firestore (`price_match_audits/{auditId}`).
 /// 4) حفظ `web_price` منفصلاً واعتماد الأسعار المرجعة مع علامة `review_required`.
 class CartScreenshotPriceSyncService {
   CartScreenshotPriceSyncService({
     ImagePicker? picker,
-    FirebaseFunctions? functions,
-    FirebaseStorage? storage,
     FirebaseAuth? auth,
+    PublicTrackingService? configService,
+    http.Client? httpClient,
+    Future<String?> Function()? idTokenProvider,
+    String? workerUrlOverride,
   })  : _picker = picker ?? ImagePicker(),
-        _functions = functions,
-        _storage = storage,
-        _auth = auth;
+        _auth = auth,
+        _configService = configService,
+        _httpClient = httpClient ?? http.Client(),
+        _idTokenProvider = idTokenProvider,
+        _workerUrlOverride = workerUrlOverride;
 
   static const int minImages = 1;
   static const int maxImages = 5;
   static const double maxImageWidthPx = 1080;
-  static const int uploadImageQuality = 85;
-  static const String serverCallableName = 'matchSheinAppPrices';
+  static const int uploadImageQuality = 75;
+  static const String defaultPriceMatchWorkerUrl = '';
 
   final ImagePicker _picker;
-  final FirebaseFunctions? _functions;
-  final FirebaseStorage? _storage;
   final FirebaseAuth? _auth;
+  final PublicTrackingService? _configService;
+  final http.Client _httpClient;
+  final Future<String?> Function()? _idTokenProvider;
+  final String? _workerUrlOverride;
 
-  FirebaseFunctions get _fn =>
-      _functions ?? FirebaseFunctions.instanceFor(region: 'europe-west1');
-  FirebaseStorage get _st => _storage ?? FirebaseStorage.instance;
   FirebaseAuth get _firebaseAuth => _auth ?? FirebaseAuth.instance;
+  PublicTrackingService get _cfg => _configService ?? PublicTrackingService();
 
   /// يتحقق مما إذا كانت السلة تحتوي منتجات SHEIN لم تُنفَّذ لها خطوة مطابقة اللقطات بعد.
   static bool hasUnmatchedSheinItems(List<CartItem> items) {
@@ -227,7 +233,32 @@ class CartScreenshotPriceSyncService {
     return parsed.isFinite && parsed >= 0 ? parsed : 0.0;
   }
 
-  /// اختيار من 1 إلى 5 لقطات شاشة وتصغيرها إلى 1080 بكسل قبل الرفع.
+  static String _inferMimeType(String pathOrName, Uint8List bytes) {
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'image/png';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    final String low = pathOrName.toLowerCase();
+    if (low.endsWith('.png')) return 'image/png';
+    if (low.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  }
+
+  /// اختيار من 1 إلى 5 لقطات شاشة وتصغيرها إلى 1080 بكسل قبل الإرسال.
   Future<List<XFile>> pickResizedScreenshots({int maxCount = maxImages}) async {
     final int cap = maxCount.clamp(minImages, maxImages);
     final List<XFile> picked = await _picker.pickMultiImage(
@@ -241,7 +272,28 @@ class CartScreenshotPriceSyncService {
     return picked;
   }
 
-  /// تحليل مخرجات الدالة السحابية وتحويلها إلى نتيجة منظمة (قابلة للاختبار كوحدة نقية).
+  Future<String> _resolveWorkerUrl() async {
+    final String overrideUrl = (_workerUrlOverride ?? '').trim();
+    if (overrideUrl.isNotEmpty) return overrideUrl;
+
+    try {
+      final Map<String, dynamic> cached =
+          await _cfg.getSheinBridgeConfigCached();
+      final String cachedUrl =
+          (cached['priceMatchWorkerUrl'] ?? '').toString().trim();
+      if (cachedUrl.isNotEmpty) return cachedUrl;
+
+      final Map<String, dynamic> fresh =
+          await _cfg.getSheinBridgeConfigCached(forceRefresh: true);
+      final String freshUrl =
+          (fresh['priceMatchWorkerUrl'] ?? '').toString().trim();
+      if (freshUrl.isNotEmpty) return freshUrl;
+    } catch (_) {}
+
+    return defaultPriceMatchWorkerUrl;
+  }
+
+  /// تحليل مخرجات الخادم وتحويلها إلى نتيجة منظمة (قابلة للاختبار كوحدة نقية).
   static CartScreenshotPriceSyncResult parseServerResponse({
     required Map<String, dynamic> responseData,
     required List<ScreenshotSyncTargetItem> targets,
@@ -328,6 +380,11 @@ class CartScreenshotPriceSyncService {
         responseData['review_required'] == true || matchedCount > 0;
     final String model =
         '${responseData['model'] ?? 'gemini-3.5-flash-lite'}'.trim();
+    final List<String> resolvedStoragePaths = storagePaths.isNotEmpty
+        ? storagePaths
+        : ((responseData['storagePaths'] as List?) ?? const <dynamic>[])
+            .map((dynamic e) => '$e')
+            .toList();
 
     final String msg = pendingCount == 0 && matchedCount > 0
         ? 'تمت مطابقة أسعار التطبيق لـ $matchedCount قطعة بنجاح (${approvedTotalSar.toStringAsFixed(2)} ر.س بدلاً من ${webTotalSar.toStringAsFixed(2)} ر.س).'
@@ -344,12 +401,12 @@ class CartScreenshotPriceSyncService {
       imageCount: imageCount,
       auditId: auditId,
       reviewRequired: reviewRequired,
-      storagePaths: storagePaths,
+      storagePaths: resolvedStoragePaths,
       model: model,
     );
   }
 
-  /// رفع لقطات الشاشة (1–5 صور مصغّرة إلى 1080px) إلى Storage الخاص ثم استدعاء الخادم.
+  /// إرسال 1–5 لقطات مصغّرة (1080px) إلى الخادم المجاني للمطابقة والتدقيق.
   Future<CartScreenshotPriceSyncResult> uploadAndMatchFiles({
     required List<XFile> files,
     required List<ScreenshotSyncTargetItem> targets,
@@ -366,13 +423,13 @@ class CartScreenshotPriceSyncService {
         matchedCount: 0,
         pendingCount: 0,
         imageCount: 0,
-        cancelled: true,
       );
     }
+
     if (targets.isEmpty) {
       return const CartScreenshotPriceSyncResult(
         success: false,
-        message: 'لا توجد منتجات في السلة لمطابقتها.',
+        message: 'السلة فارغة — استورد منتجات SHEIN أولاً.',
         matchedItems: <CartScreenshotMatchedItem>[],
         webTotalSar: 0,
         approvedTotalSar: 0,
@@ -382,11 +439,17 @@ class CartScreenshotPriceSyncService {
       );
     }
 
-    final User? user = _firebaseAuth.currentUser;
-    if (user == null) {
+    String? idToken;
+    if (_idTokenProvider != null) {
+      idToken = await _idTokenProvider!.call();
+    } else {
+      final User? user = _firebaseAuth.currentUser;
+      idToken = await user?.getIdToken();
+    }
+    if (idToken == null || idToken.trim().isEmpty) {
       return const CartScreenshotPriceSyncResult(
         success: false,
-        message: 'يجب تسجيل الدخول أولاً لرفع اللقطات ومطابقة الأسعار.',
+        message: 'يجب تسجيل الدخول أولاً لحفظ اللقطات وإتمام المطابقة.',
         matchedItems: <CartScreenshotMatchedItem>[],
         webTotalSar: 0,
         approvedTotalSar: 0,
@@ -396,52 +459,95 @@ class CartScreenshotPriceSyncService {
       );
     }
 
-    final List<XFile> capped = files.take(maxImages).toList();
-    final String sessionId =
-        'pm_${DateTime.now().millisecondsSinceEpoch}_${user.uid.substring(0, user.uid.length.clamp(0, 6))}';
-    final List<String> storagePaths = <String>[];
-
-    onProgress?.call('جارٍ رفع ${capped.length} لقطات شاشة إلى Storage الخاص...');
-    for (int i = 0; i < capped.length; i++) {
-      final Uint8List bytes = await capped[i].readAsBytes();
-      final String path = 'shein_price_matches/${user.uid}/${sessionId}_$i.jpg';
-      final Reference ref = _st.ref(path);
-      await ref.putData(
-        bytes,
-        SettableMetadata(
-          contentType: 'image/jpeg',
-          customMetadata: <String, String>{
-            'uid': user.uid,
-            'sessionId': sessionId,
-            'maxWidth': '1080',
-          },
-        ),
+    final String workerUrl = await _resolveWorkerUrl();
+    if (workerUrl.isEmpty) {
+      return const CartScreenshotPriceSyncResult(
+        success: false,
+        message:
+            'خادم مطابقة الأسعار المجاني غير مفعّل بعد — أضف رابط Worker في إعدادات السحابة الحرة (priceMatchWorkerUrl).',
+        matchedItems: <CartScreenshotMatchedItem>[],
+        webTotalSar: 0,
+        approvedTotalSar: 0,
+        matchedCount: 0,
+        pendingCount: 0,
+        imageCount: 0,
       );
-      storagePaths.add(path);
+    }
+
+    final List<XFile> capped =
+        files.length > maxImages ? files.sublist(0, maxImages) : files;
+    final List<Map<String, String>> encodedImages = <Map<String, String>>[];
+
+    for (int i = 0; i < capped.length; i++) {
+      onProgress?.call('جارٍ تجهيز اللقطة ${i + 1} من ${capped.length}...');
+      final XFile file = capped[i];
+      final Uint8List bytes = await file.readAsBytes();
+      if (bytes.isEmpty) continue;
+      encodedImages.add(<String, String>{
+        'mimeType': _inferMimeType(file.path.isNotEmpty ? file.path : file.name, bytes),
+        'dataBase64': base64Encode(bytes),
+      });
+    }
+
+    if (encodedImages.isEmpty) {
+      return const CartScreenshotPriceSyncResult(
+        success: false,
+        message: 'تعذّر قراءة الصور المختارة.',
+        matchedItems: <CartScreenshotMatchedItem>[],
+        webTotalSar: 0,
+        approvedTotalSar: 0,
+        matchedCount: 0,
+        pendingCount: 0,
+        imageCount: 0,
+      );
     }
 
     onProgress?.call('جارٍ تحليل اللقطات ومطابقة الأسعار على الخادم...');
-    final HttpsCallableResult<dynamic> callableRes = await _fn
-        .httpsCallable(
-          serverCallableName,
-          options: HttpsCallableOptions(timeout: const Duration(seconds: 120)),
+    final http.Response res = await _httpClient
+        .post(
+          Uri.parse(workerUrl),
+          headers: <String, String>{
+            'Authorization': 'Bearer ${idToken.trim()}',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(<String, dynamic>{
+            'images': encodedImages,
+            'items': targets
+                .map((ScreenshotSyncTargetItem t) => t.toServerPayload())
+                .toList(),
+          }),
         )
-        .call(<String, dynamic>{
-      'storagePaths': storagePaths,
-      'items': targets
-          .map((ScreenshotSyncTargetItem t) => t.toServerPayload())
-          .toList(),
-    });
+        .timeout(const Duration(seconds: 90));
 
-    final Map<String, dynamic> responseData = Map<String, dynamic>.from(
-      (callableRes.data as Map?) ?? <String, dynamic>{},
-    );
+    Map<String, dynamic> responseData = <String, dynamic>{};
+    try {
+      final dynamic decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        responseData = Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      final String errMsg = (responseData['error'] ??
+              'فشل الخادم في مطابقة الأسعار (رمز ${res.statusCode}).')
+          .toString()
+          .trim();
+      return CartScreenshotPriceSyncResult(
+        success: false,
+        message: errMsg,
+        matchedItems: const <CartScreenshotMatchedItem>[],
+        webTotalSar: 0,
+        approvedTotalSar: 0,
+        matchedCount: 0,
+        pendingCount: 0,
+        imageCount: capped.length,
+      );
+    }
 
     final CartScreenshotPriceSyncResult result = parseServerResponse(
       responseData: responseData,
       targets: targets,
       imageCount: capped.length,
-      storagePaths: storagePaths,
     );
 
     if (applyToStorage && result.matchedItems.isNotEmpty) {

@@ -642,6 +642,14 @@ service cloud.firestore {
     match /price_match_audits/{auditId} {
       allow read: if auth() && (resource.data.userId == me() || staff());
       allow create, update, delete: if false;
+
+      match /screenshots/{shotId} {
+        allow read: if auth() && (
+          staff() ||
+          get(/databases/$(database)/documents/price_match_audits/$(auditId)).data.userId == me()
+        );
+        allow create, update, delete: if false;
+      }
     }
 
     match /{document=**} { allow read, write: if false; }

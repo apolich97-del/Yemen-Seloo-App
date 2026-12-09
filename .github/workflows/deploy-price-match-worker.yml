@@ -1,0 +1,155 @@
+name: Deploy Free Cloudflare Price-Match Worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'cloudflare/**'
+      - '.github/workflows/deploy-price-match-worker.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  deploy_worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Cloudflare Worker dependencies & run tests
+        working-directory: cloudflare
+        run: |
+          npm install --no-audit --no-fund
+          node --check price_match_worker.js
+          node --test test/price_match_core.test.mjs
+
+      - name: Deploy Free Price-Match Worker & Save URL in Firestore
+        working-directory: cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          set +x
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN غير مضاف في GitHub Secrets — أضفه لنشر الخادم المجاني تلقائياً."
+            exit 0
+          fi
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const { execSync, spawnSync } = require("child_process");
+
+            async function cfApi(path, method = "GET", body = null) {
+              const res = await fetch("https://api.cloudflare.com/client/v4" + path, {
+                method,
+                headers: {
+                  Authorization: "Bearer " + process.env.CLOUDFLARE_API_TOKEN,
+                  "Content-Type": "application/json",
+                },
+                body: body ? JSON.stringify(body) : undefined,
+              });
+              const data = await res.json();
+              if (!res.ok || data.success === false) {
+                throw new Error("Cloudflare API " + path + " failed: " + JSON.stringify(data.errors || data));
+              }
+              return data.result;
+            }
+
+            async function getGoogleAccessToken(saJson) {
+              const sa = JSON.parse(saJson);
+              const now = Math.floor(Date.now() / 1000);
+              const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+              const payload = Buffer.from(JSON.stringify({
+                iss: sa.client_email,
+                scope: "https://www.googleapis.com/auth/datastore",
+                aud: "https://oauth2.googleapis.com/token",
+                iat: now,
+                exp: now + 3600,
+              })).toString("base64url");
+              const sig = crypto.createSign("RSA-SHA256").update(header + "." + payload).sign(sa.private_key, "base64url");
+              const res = await fetch("https://oauth2.googleapis.com/token", {
+                method: "POST",
+                headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({
+                  grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                  assertion: header + "." + payload + "." + sig,
+                }),
+              });
+              const tok = await res.json();
+              if (!tok.access_token) throw new Error("Google OAuth failed");
+              return tok.access_token;
+            }
+
+            async function main() {
+              const accounts = await cfApi("/accounts");
+              if (!Array.isArray(accounts) || accounts.length === 0) {
+                throw new Error("No Cloudflare account found for this token");
+              }
+              const accountId = accounts[0].id;
+              process.env.CLOUDFLARE_ACCOUNT_ID = accountId;
+              console.log("Using Cloudflare account:", accountId);
+
+              execSync("npx wrangler deploy --config wrangler-price-match.toml", {
+                stdio: "inherit",
+                env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: accountId },
+              });
+
+              if (process.env.GEMINI_API_KEY) {
+                const r1 = spawnSync("npx", ["wrangler", "secret", "put", "GEMINI_API_KEY", "--config", "wrangler-price-match.toml"], {
+                  input: process.env.GEMINI_API_KEY,
+                  stdio: ["pipe", "inherit", "inherit"],
+                  env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: accountId },
+                });
+                if (r1.status !== 0) throw new Error("Failed setting GEMINI_API_KEY secret on Worker");
+              } else {
+                console.log("::warning::GEMINI_API_KEY secret missing in GitHub Secrets");
+              }
+
+              if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+                const r2 = spawnSync("npx", ["wrangler", "secret", "put", "FIREBASE_SERVICE_ACCOUNT", "--config", "wrangler-price-match.toml"], {
+                  input: process.env.FIREBASE_SERVICE_ACCOUNT,
+                  stdio: ["pipe", "inherit", "inherit"],
+                  env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: accountId },
+                });
+                if (r2.status !== 0) throw new Error("Failed setting FIREBASE_SERVICE_ACCOUNT secret on Worker");
+              }
+
+              let subdomain = "";
+              try {
+                const subRes = await cfApi(`/accounts/${accountId}/workers/subdomain`);
+                subdomain = subRes && subRes.subdomain ? subRes.subdomain : "";
+              } catch (e) {
+                console.log("Subdomain lookup notice:", e.message);
+              }
+
+              if (subdomain && process.env.FIREBASE_SERVICE_ACCOUNT) {
+                const workerUrl = `https://yemen-seloo-price-match.${subdomain}.workers.dev`;
+                console.log("Deployed Worker URL:", workerUrl);
+                const accessToken = await getGoogleAccessToken(process.env.FIREBASE_SERVICE_ACCOUNT);
+                const fsUrl = "https://firestore.googleapis.com/v1/projects/yemen-seloo-app/databases/(default)/documents/app_config/shein_bridge?updateMask.fieldPaths=priceMatchWorkerUrl&updateMask.fieldPaths=updatedAt";
+                const patchRes = await fetch(fsUrl, {
+                  method: "PATCH",
+                  headers: {
+                    Authorization: "Bearer " + accessToken,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    fields: {
+                      priceMatchWorkerUrl: { stringValue: workerUrl },
+                      updatedAt: { timestampValue: new Date().toISOString() },
+                    },
+                  }),
+                });
+                console.log("Saved priceMatchWorkerUrl to Firestore app_config/shein_bridge:", patchRes.status);
+              }
+            }
+            main().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          '

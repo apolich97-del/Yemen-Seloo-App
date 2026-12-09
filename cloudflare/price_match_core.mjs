@@ -1,0 +1,429 @@
+export const GEMINI_PRICE_MATCH_MODEL = 'gemini-3.5-flash-lite';
+export const MIN_MATCH_SCORE = 0.30;
+export const MIN_CANDIDATE_MARGIN = 0.05;
+
+export function round2(value) {
+  return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+}
+
+export function round4(value) {
+  return Math.round((Number(value) + Number.EPSILON) * 10000) / 10000;
+}
+
+const ARABIC_DIACRITICS_REGEX = /[\u064B-\u065F\u0670\u06D6-\u06ED]/g;
+const TATWEEL_REGEX = /\u0640/g;
+const ARABIC_INDIC_MAP = {
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9',
+  '۰': '0',
+  '۱': '1',
+  '۲': '2',
+  '۳': '3',
+  '۴': '4',
+  '۵': '5',
+  '۶': '6',
+  '۷': '7',
+  '۸': '8',
+  '۹': '9',
+};
+
+export function normalizeArabicText(input) {
+  if (!input) return '';
+  let text = String(input)
+    .normalize('NFKC')
+    .replace(ARABIC_DIACRITICS_REGEX, '')
+    .replace(TATWEEL_REGEX, '');
+
+  text = text.replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_INDIC_MAP[ch] ?? ch);
+  text = text
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي');
+
+  text = text.toLowerCase();
+  text = text.replace(/[^\p{L}\p{N}\s]/gu, ' ');
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+export function charTrigramCosine(aRaw, bRaw) {
+  const a = normalizeArabicText(aRaw);
+  const b = normalizeArabicText(bRaw);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+
+  const padA = `  ${a}  `;
+  const padB = `  ${b}  `;
+  const vecA = new Map();
+  const vecB = new Map();
+
+  for (let i = 0; i <= padA.length - 3; i++) {
+    const g = padA.slice(i, i + 3);
+    vecA.set(g, (vecA.get(g) ?? 0) + 1);
+  }
+  for (let i = 0; i <= padB.length - 3; i++) {
+    const g = padB.slice(i, i + 3);
+    vecB.set(g, (vecB.get(g) ?? 0) + 1);
+  }
+
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (const [g, countA] of vecA.entries()) {
+    normA += countA * countA;
+    const countB = vecB.get(g);
+    if (countB) dot += countA * countB;
+  }
+  for (const countB of vecB.values()) {
+    normB += countB * countB;
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+export function wordJaccard(aRaw, bRaw) {
+  const aTokens = normalizeArabicText(aRaw).split(' ').filter(Boolean);
+  const bTokens = normalizeArabicText(bRaw).split(' ').filter(Boolean);
+  if (aTokens.length === 0 || bTokens.length === 0) return 0;
+  const setA = new Set(aTokens);
+  const setB = new Set(bTokens);
+  let intersection = 0;
+  for (const t of setA) {
+    if (setB.has(t)) intersection++;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+function lcsMatchesCount(a, b, aStart, aEnd, bStart, bEnd) {
+  let bestLen = 0;
+  let bestA = aStart;
+  let bestB = bStart;
+  const dp = new Array(bEnd - bStart + 1).fill(0);
+
+  for (let i = aStart; i < aEnd; i++) {
+    let prev = 0;
+    for (let j = bStart; j < bEnd; j++) {
+      const idx = j - bStart + 1;
+      const saved = dp[idx];
+      if (a[i] === b[j]) {
+        dp[idx] = prev + 1;
+        if (dp[idx] > bestLen) {
+          bestLen = dp[idx];
+          bestA = i - bestLen + 1;
+          bestB = j - bestLen + 1;
+        }
+      } else {
+        dp[idx] = 0;
+      }
+      prev = saved;
+    }
+  }
+
+  if (bestLen === 0) return 0;
+  let total = bestLen;
+  if (bestA > aStart && bestB > bStart) {
+    total += lcsMatchesCount(a, b, aStart, bestA, bStart, bestB);
+  }
+  if (bestA + bestLen < aEnd && bestB + bestLen < bEnd) {
+    total += lcsMatchesCount(a, b, bestA + bestLen, aEnd, bestB + bestLen, bEnd);
+  }
+  return total;
+}
+
+export function sequenceRatio(aRaw, bRaw) {
+  const a = normalizeArabicText(aRaw);
+  const b = normalizeArabicText(bRaw);
+  const totalLen = a.length + b.length;
+  if (totalLen === 0) return 0;
+  if (a === b) return 1;
+  const matches = lcsMatchesCount(a, b, 0, a.length, 0, b.length);
+  return (2 * matches) / totalLen;
+}
+
+export function computeTitleSimilarity(webTitle, appTitle) {
+  const tri = charTrigramCosine(webTitle, appTitle);
+  const jac = wordJaccard(webTitle, appTitle);
+  const seq = sequenceRatio(webTitle, appTitle);
+  const score = 0.55 * tri + 0.30 * jac + 0.15 * seq;
+  return {
+    score: round4(score),
+    trigram: round4(tri),
+    jaccard: round4(jac),
+    sequence: round4(seq),
+  };
+}
+
+export function evaluateGuardrails(webPrice, finalPrice, struckPrice = 0) {
+  const safeWeb = round2(Math.max(0, Number(webPrice) || 0));
+  const safeFinal = round2(Math.max(0, Number(finalPrice) || 0));
+  const safeStruck = round2(Math.max(0, Number(struckPrice) || 0));
+
+  if (!(safeFinal > 0)) {
+    return {
+      accepted: false,
+      decision: 'rejected_invalid_price',
+      approvedPrice: safeWeb,
+      reason: 'السعر النهائي المستخرج غير صالح',
+    };
+  }
+
+  if (safeStruck > safeFinal) {
+    const discountRatio = (safeStruck - safeFinal) / safeStruck;
+    if (discountRatio > 0.5) {
+      return {
+        accepted: false,
+        decision: 'rejected_excessive_discount',
+        approvedPrice: safeWeb,
+        reason: `نسبة الخصم المستخرجة (${Math.round(discountRatio * 100)}%) تتجاوز 50% مقارنة بالسعر المشطوب`,
+      };
+    }
+  }
+
+  if (safeWeb > 0) {
+    if (safeFinal < safeWeb * 0.5) {
+      return {
+        accepted: false,
+        decision: 'rejected_low_ratio',
+        approvedPrice: safeWeb,
+        reason: 'السعر المستخرج أقل من 50% من سعر الويب',
+      };
+    }
+    if (safeFinal > safeWeb * 1.5) {
+      return {
+        accepted: false,
+        decision: 'rejected_high_ratio',
+        approvedPrice: safeWeb,
+        reason: 'السعر المستخرج يتجاوز 1.5× سعر الويب',
+      };
+    }
+    if (safeFinal > safeWeb) {
+      const increaseRatio = (safeFinal - safeWeb) / safeWeb;
+      if (increaseRatio <= 0.05) {
+        return {
+          accepted: true,
+          decision: 'matched_with_small_increase_note',
+          approvedPrice: safeFinal,
+          note: `السعر في التطبيق أعلى بنسبة ${(increaseRatio * 100).toFixed(1)}% (ضمن سقف +5%) وتم اعتماده مع الملاحظة`,
+        };
+      }
+      return {
+        accepted: false,
+        decision: 'manual_confirmation_required',
+        approvedPrice: safeWeb,
+        reason: `السعر في التطبيق أعلى بنسبة ${(increaseRatio * 100).toFixed(1)}% (أعلى من +5%) ويتطلب تأكيداً يدوياً`,
+      };
+    }
+  }
+
+  return {
+    accepted: true,
+    decision: 'matched',
+    approvedPrice: safeFinal,
+  };
+}
+
+export function runPriceMatchPipeline(targets, extractedItems) {
+  const sanitizedExtracted = extractedItems
+    .map((raw, idx) => ({
+      index: idx,
+      title: String(raw?.title ?? '').trim(),
+      final_price: round2(Number(raw?.final_price) || 0),
+      struck_price: round2(Number(raw?.struck_price) || 0),
+      variant: String(raw?.variant ?? '').trim(),
+    }))
+    .filter((item) => item.title.length > 0 && item.final_price > 0);
+
+  const pairScores = [];
+  for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+    const target = targets[tIdx];
+    const targetComposite = [target.title, target.variant].filter(Boolean).join(' ');
+    for (let sIdx = 0; sIdx < sanitizedExtracted.length; sIdx++) {
+      const shot = sanitizedExtracted[sIdx];
+      const shotComposite = [shot.title, shot.variant].filter(Boolean).join(' ');
+      const titleOnly = computeTitleSimilarity(target.title, shot.title).score;
+      const withVariant = computeTitleSimilarity(targetComposite, shotComposite).score;
+      const score = round4(Math.max(titleOnly, withVariant));
+      pairScores.push({ targetIndex: tIdx, shotIndex: sIdx, score });
+    }
+  }
+
+  pairScores.sort((a, b) => b.score - a.score);
+
+  const usedTargets = new Set();
+  const usedShots = new Set();
+  const assignedShotByTarget = new Map();
+
+  for (const pair of pairScores) {
+    if (pair.score < MIN_MATCH_SCORE) break;
+    if (usedTargets.has(pair.targetIndex) || usedShots.has(pair.shotIndex)) continue;
+
+    let secondBest = 0;
+    for (const alt of pairScores) {
+      if (alt.targetIndex !== pair.targetIndex) continue;
+      if (alt.shotIndex === pair.shotIndex) continue;
+      if (usedShots.has(alt.shotIndex)) continue;
+      secondBest = alt.score;
+      break;
+    }
+
+    const margin = round4(pair.score - secondBest);
+    usedTargets.add(pair.targetIndex);
+    usedShots.add(pair.shotIndex);
+    assignedShotByTarget.set(pair.targetIndex, {
+      shotIndex: pair.shotIndex,
+      score: pair.score,
+      secondBestScore: secondBest,
+      margin,
+    });
+  }
+
+  let webTotalSar = 0;
+  let approvedTotalSar = 0;
+  let matchedCount = 0;
+  let pendingCount = 0;
+
+  const results = targets.map((target, tIdx) => {
+    const qty = Math.max(1, Math.min(99, Math.round(Number(target.qty) || 1)));
+    const webPrice = round2(Math.max(0, Number(target.webPrice) || 0));
+    webTotalSar += webPrice * qty;
+
+    const assignment = assignedShotByTarget.get(tIdx);
+    if (!assignment) {
+      pendingCount++;
+      approvedTotalSar += webPrice * qty;
+      return {
+        lineId: target.lineId,
+        goodsId: target.goodsId,
+        webTitle: target.title,
+        web_price: webPrice,
+        approvedPrice: webPrice,
+        qty,
+        status: 'pending_confirmation',
+        decision: 'unmatched',
+        similarityScore: 0,
+        secondBestScore: 0,
+        candidateMargin: 0,
+        reason: 'لم يتم العثور على تطابق واضح لهذا المنتج في لقطات الشاشة',
+      };
+    }
+
+    const shot = sanitizedExtracted[assignment.shotIndex];
+    if (assignment.margin < MIN_CANDIDATE_MARGIN) {
+      pendingCount++;
+      approvedTotalSar += webPrice * qty;
+      return {
+        lineId: target.lineId,
+        goodsId: target.goodsId,
+        webTitle: target.title,
+        web_price: webPrice,
+        approvedPrice: webPrice,
+        qty,
+        status: 'pending_confirmation',
+        decision: 'ambiguous',
+        matchedTitle: shot.title,
+        matchedVariant: shot.variant,
+        extractedFinalPrice: shot.final_price,
+        extractedStruckPrice: shot.struck_price,
+        similarityScore: assignment.score,
+        secondBestScore: assignment.secondBestScore,
+        candidateMargin: assignment.margin,
+        reason: `النتيجة غامضة (فارق التشابه ${assignment.margin.toFixed(2)} أقل من 0.05) — يتطلب تأكيداً يدوياً`,
+      };
+    }
+
+    const guard = evaluateGuardrails(webPrice, shot.final_price, shot.struck_price);
+    if (!guard.accepted) {
+      pendingCount++;
+      approvedTotalSar += webPrice * qty;
+      return {
+        lineId: target.lineId,
+        goodsId: target.goodsId,
+        webTitle: target.title,
+        web_price: webPrice,
+        approvedPrice: webPrice,
+        qty,
+        status: 'pending_confirmation',
+        decision: guard.decision,
+        matchedTitle: shot.title,
+        matchedVariant: shot.variant,
+        extractedFinalPrice: shot.final_price,
+        extractedStruckPrice: shot.struck_price,
+        similarityScore: assignment.score,
+        secondBestScore: assignment.secondBestScore,
+        candidateMargin: assignment.margin,
+        reason: guard.reason,
+      };
+    }
+
+    matchedCount++;
+    approvedTotalSar += guard.approvedPrice * qty;
+    return {
+      lineId: target.lineId,
+      goodsId: target.goodsId,
+      webTitle: target.title,
+      web_price: webPrice,
+      approvedPrice: guard.approvedPrice,
+      qty,
+      status: 'matched',
+      decision: guard.decision,
+      matchedTitle: shot.title,
+      matchedVariant: shot.variant,
+      extractedFinalPrice: shot.final_price,
+      extractedStruckPrice: shot.struck_price,
+      similarityScore: assignment.score,
+      secondBestScore: assignment.secondBestScore,
+      candidateMargin: assignment.margin,
+      note: guard.note,
+    };
+  });
+
+  return {
+    results,
+    webTotalSar: round2(webTotalSar),
+    approvedTotalSar: round2(approvedTotalSar),
+    matchedCount,
+    pendingCount,
+    reviewRequired: true,
+  };
+}
+
+export const GEMINI_EXTRACTION_PROMPT = [
+  'أنت محلل فواتير وسلة تسوق لتطبيق SHEIN السعودية (بالريال السعودي SAR).',
+  'استخرج فقط بنود المنتجات المرئية بوضوح في لقطات الشاشة المرفقة وأعد JSON مطابقاً للمخطط فقط.',
+  'قواعد صارمة جداً:',
+  '1) final_price هو السعر النهائي للوحدة الواحدة الظاهر للمنتج بالريال السعودي (SAR) بعد خصم المنتج المباشر فقط.',
+  '2) تجاهل الأسعار المشطوبة تماماً من final_price؛ وإن ظهر سعر مشطوب بجوار المنتج فضعه في struck_price وإلا 0.',
+  '3) تجاهل رسوم الشحن، الإجمالي الكلي للسلة، والخصومات العامة أو الكوبونات السفلية.',
+  '4) لا تخمّن أي سعر غير مرئي بوضوح في الصور — أدرج فقط المنتجات التي يظهر اسمها وسعرها بوضوح.',
+  '5) اكتب title كما يظهر في الصورة (بالعربية أو الإنجليزية)، وضع اللون/المقاس إن ظهر في variant.',
+].join('\n');
+
+export const GEMINI_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    items: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          title: { type: 'STRING' },
+          final_price: { type: 'NUMBER' },
+          struck_price: { type: 'NUMBER' },
+          variant: { type: 'STRING' },
+        },
+        required: ['title', 'final_price'],
+      },
+    },
+  },
+  required: ['items'],
+};
