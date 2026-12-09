@@ -165,9 +165,6 @@ export default {
     if (!env.GEMINI_API_KEY) {
       return jsonResponse({ error: 'Missing GEMINI_API_KEY secret on server' }, 500, origin);
     }
-    if (!env.FIREBASE_SERVICE_ACCOUNT) {
-      return jsonResponse({ error: 'Missing FIREBASE_SERVICE_ACCOUNT secret on server' }, 500, origin);
-    }
 
     const authHeader = request.headers.get('Authorization') || '';
     const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -304,10 +301,11 @@ export default {
       reviewSeed: auditId,
     });
     const storagePaths = [];
-    const accessToken = await getGoogleAccessToken(env.FIREBASE_SERVICE_ACCOUNT);
+    const auditEnabled = Boolean(env.FIREBASE_SERVICE_ACCOUNT);
+    const accessToken = auditEnabled ? await getGoogleAccessToken(env.FIREBASE_SERVICE_ACCOUNT) : '';
     const createdAtIso = new Date().toISOString();
 
-    for (let i = 0; i < images.length; i++) {
+    for (let i = 0; auditEnabled && i < images.length; i++) {
       const shotPath = `price_match_audits/${auditId}/screenshots/shot_${i + 1}`;
       storagePaths.push(shotPath);
       const shotFields = {
@@ -339,12 +337,14 @@ export default {
       results: pipelineResult.results,
     });
     auditFields.createdAt = { timestampValue: createdAtIso };
-    await createFirestoreDoc(
-      projectId,
-      accessToken,
-      `price_match_audits/${auditId}`,
-      auditFields
-    );
+    if (auditEnabled) {
+      await createFirestoreDoc(
+        projectId,
+        accessToken,
+        `price_match_audits/${auditId}`,
+        auditFields
+      );
+    }
 
     return jsonResponse(
       {
