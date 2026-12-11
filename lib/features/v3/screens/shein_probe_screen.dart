@@ -144,8 +144,7 @@ class _SheinProbeScreenState extends State<SheinProbeScreen>
 
   _ProbeSummary _buildSummary(String raw) {
     final List<String> lines = raw
-        .split('
-')
+        .split('\n')
         .map((String l) => l.trim())
         .where((String l) => l.isNotEmpty)
         .toList();

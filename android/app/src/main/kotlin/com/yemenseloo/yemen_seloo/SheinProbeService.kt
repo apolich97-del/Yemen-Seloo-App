@@ -142,8 +142,7 @@ class SheinProbeService : AccessibilityService() {
                 dir.mkdirs()
             }
             val outFile = File(dir, OUTPUT_FILE_NAME)
-            outFile.writeText(seenLines.joinToString("
-"), Charsets.UTF_8)
+            outFile.writeText(seenLines.joinToString("\n"), Charsets.UTF_8)
         } catch (_: Throwable) {
         }
     }
@@ -151,9 +150,8 @@ class SheinProbeService : AccessibilityService() {
     private fun cleanField(raw: String?): String {
         if (raw == null) return ""
         return raw
-            .replace("", " ")
-            .replace("
-", " ")
+            .replace("\r", " ")
+            .replace("\n", " ")
             .replace("|", "/")
             .trim()
     }
