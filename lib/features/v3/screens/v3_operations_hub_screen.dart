@@ -21,6 +21,8 @@ import '../widgets/contextual_guide_widgets.dart';
 import '../services/local_inventory_and_whatsapp.dart';
 import 'smart_sorter_camera_screen.dart';
 import 'work_guide_screen.dart';
+import '../../../core/dev/shein_probe_flag.dart';
+import 'shein_probe_screen.dart';
 
 class V3OperationsHubScreen extends StatefulWidget {
   const V3OperationsHubScreen({super.key});
@@ -46,6 +48,30 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
   final ContextualGuideService _guideService = ContextualGuideService();
 
   int _tabIndex = 0;
+
+  int _versionTapCount = 0;
+  DateTime? _versionWindowStart;
+
+  void _onVersionTap() {
+    if (!kSheinProbeEnabled) return;
+    final DateTime now = DateTime.now();
+    if (_versionWindowStart == null ||
+        now.difference(_versionWindowStart!) > const Duration(seconds: 3)) {
+      _versionWindowStart = now;
+      _versionTapCount = 1;
+      return;
+    }
+    _versionTapCount++;
+    if (_versionTapCount >= 7) {
+      _versionTapCount = 0;
+      _versionWindowStart = null;
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const SheinProbeScreen(),
+        ),
+      );
+    }
+  }
 
   // 1) Smart Splitter State
   List<VirtualCoupon> _coupons = <VirtualCoupon>[];
@@ -1663,6 +1689,26 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                     },
                     icon: const Icon(Icons.cloud_done_outlined),
                     label: const Text('حفظ إعدادات R2 والجسر'),
+                  ),
+                  const SizedBox(height: 8),
+                  Center(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _onVersionTap,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          'الإصدار: 1.0 · V3.2',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey.shade500,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ],
               ),

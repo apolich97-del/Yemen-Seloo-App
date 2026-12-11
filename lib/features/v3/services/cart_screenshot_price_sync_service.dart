@@ -14,6 +14,9 @@ import '../../cart/domain/cart_item.dart';
 import 'smart_splitter_engine.dart';
 import 'public_tracking_service.dart';
 
+const String kDefaultPriceMatchWorkerUrl =
+    'https://yemen-seloo-price-match.yemen-seloo.workers.dev';
+
 /// عنصر مستهدف لمطابقة سعره مع تطبيق SHEIN على الخادم.
 class ScreenshotSyncTargetItem {
   const ScreenshotSyncTargetItem({
@@ -290,7 +293,7 @@ class CartScreenshotPriceSyncService {
       if (freshUrl.isNotEmpty) return freshUrl;
     } catch (_) {}
 
-    return defaultPriceMatchWorkerUrl;
+    return kDefaultPriceMatchWorkerUrl;
   }
 
   /// تحليل مخرجات الخادم وتحويلها إلى نتيجة منظمة (قابلة للاختبار كوحدة نقية).

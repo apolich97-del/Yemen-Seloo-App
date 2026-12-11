@@ -33,12 +33,35 @@ jobs:
 
       - name: إعادة إنشاء android/
         run: |
+          rm -rf /tmp/seloo_android_preserve
+          mkdir -p /tmp/seloo_android_preserve
+          for f in \
+            android/app/src/main/kotlin/com/yemenseloo/yemen_seloo/MainActivity.kt \
+            android/app/src/main/kotlin/com/yemenseloo/yemen_seloo/SheinProbeService.kt \
+            android/app/src/main/res/xml/accessibility_service_config.xml \
+            android/app/src/main/res/values/strings.xml; do
+            if [ -f "$f" ]; then
+              cp "$f" /tmp/seloo_android_preserve/
+            fi
+          done
           rm -rf android/
           flutter create . \
             --platforms=android \
             --org com.yemenseloo \
             --project-name yemen_seloo \
             --no-pub
+          mkdir -p android/app/src/main/kotlin/com/yemenseloo/yemen_seloo android/app/src/main/res/xml android/app/src/main/res/values
+          for f in MainActivity.kt SheinProbeService.kt; do
+            if [ -f "/tmp/seloo_android_preserve/$f" ]; then
+              cp "/tmp/seloo_android_preserve/$f" android/app/src/main/kotlin/com/yemenseloo/yemen_seloo/
+            fi
+          done
+          if [ -f /tmp/seloo_android_preserve/accessibility_service_config.xml ]; then
+            cp /tmp/seloo_android_preserve/accessibility_service_config.xml android/app/src/main/res/xml/
+          fi
+          if [ -f /tmp/seloo_android_preserve/strings.xml ]; then
+            cp /tmp/seloo_android_preserve/strings.xml android/app/src/main/res/values/
+          fi
           rm -f test/widget_test.dart
       - name: إضافة قواعد ProGuard/R8 لـ ML Kit
         run: |
@@ -194,7 +217,51 @@ jobs:
                  'yemenseloo']))
           PYEOF
 
-      - name: قناة استقبال الروابط (MainActivity)
+      - name: تسجيل خدمة فحص شجرة الوصول (SheinProbeService)
+        run: |
+          python3 << 'PYEOF'
+          import textwrap
+          from pathlib import Path
+
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          s = p.read_text(encoding='utf-8')
+
+          service_block = textwrap.dedent('''                  <service
+                      android:name=".SheinProbeService"
+                      android:label="@string/shein_probe_service_label"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+          ''')
+          if 'SheinProbeService' not in s:
+              s = s.replace('    </application>', service_block + '    </application>', 1)
+
+          if 'com.zzkko' not in s:
+              if '<queries>' in s:
+                  s = s.replace('<queries>', '<queries>\n        <package android:name="com.zzkko" />', 1)
+              else:
+                  queries_block = textwrap.dedent('''              <queries>
+                  <package android:name="com.zzkko" />
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <category android:name="android.intent.category.BROWSABLE" />
+                      <data android:scheme="https" />
+                  </intent>
+              </queries>
+          ''')
+                  s = s.replace('<application', queries_block + '    <application', 1)
+
+          p.write_text(s, encoding='utf-8')
+          print('✓ SheinProbeService registered in AndroidManifest.xml')
+          PYEOF
+
+      - name: التحقق من قناة استقبال الروابط وقناة فحص شي إن (MainActivity)
         run: |
           python3 << 'PYEOF'
           from pathlib import Path
@@ -203,57 +270,10 @@ jobs:
           files = glob.glob('android/app/src/main/kotlin/**/MainActivity.kt', recursive=True)
           if not files:
               raise SystemExit('MainActivity.kt غير موجود')
-          path = Path(files[0])
-          old = path.read_text()
-          package = 'com.yemenseloo.yemen_seloo'
-          for line in old.splitlines():
-              if line.strip().startswith('package '):
-                  package = line.strip().split('package ')[1]
-                  break
-
-          code = """package %s
-
-          import android.content.Intent
-          import io.flutter.embedding.android.FlutterActivity
-          import io.flutter.embedding.engine.FlutterEngine
-          import io.flutter.plugin.common.MethodChannel
-
-          class MainActivity : FlutterActivity() {
-              private var channel: MethodChannel? = null
-              private var pendingLink: String? = null
-
-              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-                  super.configureFlutterEngine(flutterEngine)
-                  channel = MethodChannel(
-                      flutterEngine.dartExecutor.binaryMessenger,
-                      "seloo/deeplink"
-                  )
-                  channel!!.setMethodCallHandler { call, result ->
-                      if (call.method == "getInitialLink") {
-                          result.success(pendingLink ?: intent?.dataString)
-                          pendingLink = null
-                      } else {
-                          result.notImplemented()
-                      }
-                  }
-                  pendingLink = pendingLink ?: intent?.dataString
-              }
-
-              override fun onNewIntent(intent: Intent) {
-                  super.onNewIntent(intent)
-                  val url = intent.dataString
-                  val ch = channel
-                  if (url != null && ch != null) {
-                      ch.invokeMethod("onLink", url)
-                  } else if (url != null) {
-                      pendingLink = url
-                  }
-              }
-          }
-          """ % package
-
-          path.write_text(code.lstrip(), encoding='utf-8')
-          print('MainActivity محدّث:', path)
+          text = Path(files[0]).read_text(encoding='utf-8')
+          assert 'seloo/deeplink' in text, 'seloo/deeplink missing'
+          assert 'shein_probe' in text, 'shein_probe missing'
+          print('✓ MainActivity verified:', files[0])
           PYEOF
 
       - name: تعديل settings.gradle (Kotlin فقط)

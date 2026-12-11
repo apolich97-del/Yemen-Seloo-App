@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shein_probe_service_label">مسح أسعار شي إن</string>
+    <string name="shein_probe_service_description">مسح أسعار شي إن — أداة تشخيص لقراءة شجرة العرض داخل تطبيق شي إن</string>
+</resources>
