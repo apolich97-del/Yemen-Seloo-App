@@ -313,7 +313,9 @@ export function evaluateGuardrails(webPrice, finalPrice, struckPrice = 0) {
 export function runPriceMatchPipeline(targets, extractedItems, options = {}) {
   const sourcePolicy = resolveCaptureSource(options.source);
   const reviewSeed = String(options.reviewSeed ?? '');
-  const sanitizedExtracted = extractedItems
+  const stage = String(options.stage ?? 'initial_shared').trim().toLowerCase();
+  const page = sanitizePageFields(options.page);
+  const sanitizedRaw = extractedItems
     .map((raw, idx) => ({
       index: idx,
       title: String(raw?.title ?? '').trim(),
@@ -322,6 +324,16 @@ export function runPriceMatchPipeline(targets, extractedItems, options = {}) {
       variant: String(raw?.variant ?? '').trim(),
     }))
     .filter((item) => item.title.length > 0 && item.final_price > 0);
+
+  // إزالة تكرار القطع المتداخلة بين لقطتين متتاليتين: نفس العنوان والسعر والمقاس = قطعة واحدة.
+  const seenKeys = new Set();
+  const sanitizedExtracted = [];
+  for (const item of sanitizedRaw) {
+    const key = [normalizeArabicText(item.title), item.final_price, normalizeArabicText(item.variant)].join('|');
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    sanitizedExtracted.push(item);
+  }
 
   const pairScores = [];
   for (let tIdx = 0; tIdx < targets.length; tIdx++) {
@@ -471,6 +483,12 @@ export function runPriceMatchPipeline(targets, extractedItems, options = {}) {
     };
   });
 
+  const approval = stage === 'final_approved'
+    ? evaluateFinalApproval(page, approvedTotalSar)
+    : { pricingStage: 'initial_shared', rejectionReasons: [] };
+  const pricingStage = approval.pricingStage;
+  const rejectionReasons = approval.rejectionReasons;
+
   return {
     results,
     webTotalSar: round2(webTotalSar),
@@ -479,6 +497,10 @@ export function runPriceMatchPipeline(targets, extractedItems, options = {}) {
     pendingCount,
     reviewRequired: shouldFlagForReview(sourcePolicy, reviewSeed),
     source: sourcePolicy.name,
+    stage,
+    pricingStage,
+    rejectionReasons,
+    page,
   };
 }
 
@@ -491,6 +513,10 @@ export const GEMINI_EXTRACTION_PROMPT = [
   '3) تجاهل رسوم الشحن، الإجمالي الكلي للسلة، والخصومات العامة أو الكوبونات السفلية.',
   '4) لا تخمّن أي سعر غير مرئي بوضوح في الصور — أدرج فقط المنتجات التي يظهر اسمها وسعرها بوضوح.',
   '5) اكتب title كما يظهر في الصورة (بالعربية أو الإنجليزية)، وضع اللون/المقاس إن ظهر في variant.',
+  '6) في الحقل page اقرأ region من محدد الدولة في أعلى الصفحة كما يظهر، وcurrency_symbol من رمز العملة الظاهر.',
+  '7) اضبط guest_mode على true فقط إذا ظهرت دعوة لتسجيل الدخول مثل «تسجيل الدخول لمزامنة عربة التسوق»، أو إذا كانت الصفحة بلا حساب.',
+  '8) اقرأ cart_total من إجمالي الدفع أسفل السلة، واضبط has_pay_button على true فقط عند وجود زر «الدفع (N)».',
+  '9) تجاهل قسم «ربما يعجبك هذا أيضاً»، واضبط is_coupon_eligible على true للعنصر الذي تظهر تحته شارة «مؤهل للكوبون».',
 ].join('\n');
 
 export const GEMINI_RESPONSE_SCHEMA = {
@@ -505,10 +531,74 @@ export const GEMINI_RESPONSE_SCHEMA = {
           final_price: { type: 'NUMBER' },
           struck_price: { type: 'NUMBER' },
           variant: { type: 'STRING' },
+          is_coupon_eligible: { type: 'BOOLEAN' },
         },
         required: ['title', 'final_price'],
+      },
+    },
+    page: {
+      type: 'OBJECT',
+      properties: {
+        region: { type: 'STRING' },
+        currency_symbol: { type: 'STRING' },
+        guest_mode: { type: 'BOOLEAN' },
+        has_pay_button: { type: 'BOOLEAN' },
+        cart_total: { type: 'NUMBER' },
       },
     },
   },
   required: ['items'],
 };
+
+
+export function sanitizePageFields(raw) {
+  const p = raw || {};
+  return {
+    region: String(p.region ?? '').trim().slice(0, 60),
+    currency_symbol: String(p.currency_symbol ?? '').trim().slice(0, 20),
+    guest_mode: p.guest_mode === true,
+    has_pay_button: p.has_pay_button === true,
+    cart_total: round2(Number(p.cart_total) || 0),
+  };
+}
+
+export function extractPageFromPayload(rawText) {
+  try {
+    const parsed = JSON.parse(String(rawText ?? ''));
+    return sanitizePageFields(parsed?.page);
+  } catch {
+    return sanitizePageFields(null);
+  }
+}
+
+const SAUDI_REGION = /saudi|السعودية|\bsa\b/i;
+const SAR_CURRENCY = /sar|﷼|ر\.?س/i;
+
+export function evaluateFinalApproval(page, approvedTotalSar) {
+  const reasons = [];
+  const safe = sanitizePageFields(page);
+  if (!SAUDI_REGION.test(safe.region)) {
+    reasons.push('لم يتم التعرف على متجر السعودية في الصورة.');
+  }
+  if (!SAR_CURRENCY.test(safe.currency_symbol)) {
+    reasons.push('عملة الصفحة ليست الريال السعودي.');
+  }
+  if (safe.guest_mode !== true) {
+    reasons.push('السلة ليست في وضع الزائر أو لا يمكن تأكيد ذلك.');
+  }
+  if (safe.has_pay_button !== true) {
+    reasons.push('لم يظهر زر الدفع أو الإجمالي أسفل السلة.');
+  }
+  const total = round2(Number(safe.cart_total) || 0);
+  const approved = round2(Number(approvedTotalSar) || 0);
+  if (!(total > 0)) {
+    reasons.push('لم يتم قراءة إجمالي السلة.');
+  } else if (Math.abs(total - approved) > 0.5) {
+    reasons.push(`إجمالي السلة (${total}) لا يطابق مجموع القطع (${approved}).`);
+  }
+  return {
+    pricingStage: reasons.length ? 'needs_review' : 'final_approved',
+    rejectionReasons: reasons,
+    page: safe,
+  };
+}
