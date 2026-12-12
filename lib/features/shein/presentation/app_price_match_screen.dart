@@ -2,6 +2,9 @@ import 'dart:typed_data';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../../core/dev/shein_probe_flag.dart';
+import '../../v3/screens/shein_probe_screen.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:image_picker/image_picker.dart';
@@ -31,6 +34,9 @@ class AppPriceMatchScreen extends StatefulWidget {
 }
 
 class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
+  static const MethodChannel _sheinProbeChannel =
+      MethodChannel('shein_probe');
+
   late final CartScreenshotPriceSyncService _syncService;
   final List<({XFile file, Uint8List bytes})> _selectedImages =
       <({XFile file, Uint8List bytes})>[];
@@ -71,6 +77,15 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     if (url.isEmpty) url = 'https://m.shein.com/ar/';
     final Uri? uri = Uri.tryParse(url);
     if (uri == null) return;
+    // أولوية لتطبيق SHEIN الحقيقي، فسعر التطبيق يختلف عن سعر الويب.
+    try {
+      final bool opened = await _sheinProbeChannel.invokeMethod<bool>(
+            'openSheinWithLink',
+            <String, dynamic>{'url': url},
+          ) ??
+          false;
+      if (opened) return;
+    } catch (_) {}
     try {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {
@@ -293,6 +308,24 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
                         ),
                       ),
                     ),
+                    if (kSheinProbeEnabled)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: TextButton.icon(
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const SheinProbeScreen(),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.sensors, size: 16),
+                          label: const Text(
+                            'تشخيص قراءة شاشة شي إن',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -341,13 +374,33 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
                             final item = _selectedImages[idx];
                             return Stack(
                               children: <Widget>[
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: Image.memory(
-                                    item.bytes,
-                                    width: 82,
-                                    height: 112,
-                                    fit: BoxFit.cover,
+                                GestureDetector(
+                                  onTap: () {
+                                    showDialog<void>(
+                                      context: ctx,
+                                      builder: (BuildContext dctx) => Dialog(
+                                        backgroundColor: Colors.black,
+                                        insetPadding:
+                                            const EdgeInsets.all(8),
+                                        child: InteractiveViewer(
+                                          minScale: 1,
+                                          maxScale: 5,
+                                          child: Image.memory(
+                                            item.bytes,
+                                            fit: BoxFit.contain,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Image.memory(
+                                      item.bytes,
+                                      width: 82,
+                                      height: 112,
+                                      fit: BoxFit.cover,
+                                    ),
                                   ),
                                 ),
                                 Positioned(

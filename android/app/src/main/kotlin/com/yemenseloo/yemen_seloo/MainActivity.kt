@@ -63,6 +63,35 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "openSheinWithLink" -> {
+                    val link = (call.argument<String>("url") ?: "").trim()
+                    try {
+                        if (link.isEmpty()) {
+                            result.success(false)
+                        } else {
+                            val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).apply {
+                                setPackage("com.zzkko")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(appIntent)
+                            result.success(true)
+                        }
+                    } catch (_: Throwable) {
+                        try {
+                            val launch = packageManager.getLaunchIntentForPackage("com.zzkko")
+                            if (launch != null) {
+                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                if (link.isNotEmpty()) launch.putExtra(Intent.EXTRA_TEXT, link)
+                                startActivity(launch)
+                                result.success(true)
+                            } else {
+                                result.success(false)
+                            }
+                        } catch (_: Throwable) {
+                            result.success(false)
+                        }
+                    }
+                }
                 "openUrl" -> {
                     val url = (call.argument<String>("url") ?: (call.arguments as? String))?.trim().orEmpty()
                     if (url.isEmpty()) {
