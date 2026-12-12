@@ -4,7 +4,9 @@ import {
   computeTitleSimilarity,
   evaluateGuardrails,
   normalizeArabicText,
+  evaluateFinalApproval,
   resolveCaptureSource,
+  sanitizePageFields,
   runPriceMatchPipeline,
   sanitizeScanItems,
   shouldFlagForReview,
@@ -186,4 +188,76 @@ test('Scan source skips Gemini path and keeps the same 8/8 matching result', () 
   assert.equal(shotOut.source, 'screenshot');
   assert.equal(shotOut.reviewRequired, true);
   assert.equal(shotOut.approvedTotalSar, 248.44);
+});
+
+
+test('Final approval requires Saudi region, SAR currency, guest mode, pay button and matching total', () => {
+  const good = evaluateFinalApproval(
+    { region: 'Saudi Arabia', currency_symbol: '﷼', guest_mode: true, has_pay_button: true, cart_total: 248.44 },
+    248.44
+  );
+  assert.equal(good.pricingStage, 'final_approved');
+  assert.equal(good.rejectionReasons.length, 0);
+
+  const wrongRegion = evaluateFinalApproval(
+    { region: 'Bahrain', currency_symbol: 'BHD', guest_mode: true, has_pay_button: true, cart_total: 248.44 },
+    248.44
+  );
+  assert.equal(wrongRegion.pricingStage, 'needs_review');
+  assert.ok(wrongRegion.rejectionReasons.some((r) => /السعودية/.test(r)));
+  assert.ok(wrongRegion.rejectionReasons.some((r) => /الريال/.test(r)));
+
+  const loggedIn = evaluateFinalApproval(
+    { region: 'السعودية', currency_symbol: 'SAR', guest_mode: false, has_pay_button: true, cart_total: 248.44 },
+    248.44
+  );
+  assert.equal(loggedIn.pricingStage, 'needs_review');
+  assert.ok(loggedIn.rejectionReasons.some((r) => /الزائر/.test(r)));
+
+  const mismatch = evaluateFinalApproval(
+    { region: 'Saudi Arabia', currency_symbol: 'SAR', guest_mode: true, has_pay_button: true, cart_total: 261.69 },
+    248.44
+  );
+  assert.ok(mismatch.rejectionReasons.some((r) => /لا يطابق/.test(r)));
+
+  const noPay = evaluateFinalApproval(
+    { region: 'Saudi Arabia', currency_symbol: 'SAR', guest_mode: true, has_pay_button: false, cart_total: 248.44 },
+    248.44
+  );
+  assert.ok(noPay.rejectionReasons.some((r) => /زر الدفع/.test(r)));
+});
+
+test('Pipeline marks initial_shared without conditions and final_approved only when all four hold', () => {
+  const targets = [{ lineId: 'l1', goodsId: '1', title: 'قبعة بيريه للأطفال', variant: 'بني', qty: 1, webPrice: 16 }];
+  const items = [{ title: 'قبعة بيريه للأطفال', final_price: 12.96, struck_price: 16, variant: 'بني' }];
+  const page = { region: 'Saudi Arabia', currency_symbol: '﷼', guest_mode: true, has_pay_button: true, cart_total: 12.96 };
+
+  const initial = runPriceMatchPipeline(targets, items);
+  assert.equal(initial.pricingStage, 'initial_shared');
+
+  const approved = runPriceMatchPipeline(targets, items, { stage: 'final_approved', page });
+  assert.equal(approved.pricingStage, 'final_approved');
+  assert.equal(approved.matchedCount, 1);
+
+  const rejected = runPriceMatchPipeline(targets, items, { stage: 'final_approved', page: { ...page, guest_mode: false } });
+  assert.equal(rejected.pricingStage, 'needs_review');
+  assert.equal(rejected.matchedCount, 1);
+});
+
+test('Duplicate overlapping captures of the same imported line keep only the best score', () => {
+  const targets = [{ lineId: 'l1', goodsId: '1', title: 'بوت كاحل بني للفتيات', variant: 'EUR30', qty: 1, webPrice: 54 }];
+  const items = [
+    { title: 'بوت كاحل بني للفتيات', final_price: 43.74, struck_price: 54, variant: 'EUR30' },
+    { title: 'بوت كاحل بني للفتيات', final_price: 43.74, struck_price: 54, variant: 'EUR30' },
+  ];
+  const out = runPriceMatchPipeline(targets, items);
+  assert.equal(out.matchedCount, 1);
+  assert.equal(out.approvedTotalSar, 43.74);
+});
+
+test('sanitizePageFields defaults to a safe empty page', () => {
+  const empty = sanitizePageFields(null);
+  assert.equal(empty.region, '');
+  assert.equal(empty.guest_mode, false);
+  assert.equal(empty.cart_total, 0);
 });

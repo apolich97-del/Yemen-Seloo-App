@@ -3,8 +3,10 @@ import {
   GEMINI_EXTRACTION_PROMPT,
   GEMINI_PRICE_MATCH_MODEL,
   GEMINI_RESPONSE_SCHEMA,
+  extractPageFromPayload,
   round2,
   runPriceMatchPipeline,
+  sanitizePageFields,
   sanitizeScanItems,
 } from './price_match_core.mjs';
 
@@ -238,6 +240,7 @@ export default {
     }
 
     let extractedItems;
+    let page = sanitizePageFields(bodyJson?.page);
     if (isScanSource) {
       const scan = sanitizeScanItems(bodyJson?.extractedItems);
       if (scan.error) {
@@ -291,7 +294,8 @@ export default {
       const rawText = Array.isArray(parts)
         ? parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n')
         : '';
-      const extractedItems = parseGeminiItemsJson(rawText);
+      extractedItems = parseGeminiItemsJson(rawText);
+      page = extractPageFromPayload(rawText);
     }
 
     const auditId = `pm_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
@@ -299,6 +303,8 @@ export default {
     const pipelineResult = runPriceMatchPipeline(targets, extractedItems, {
       source,
       reviewSeed: auditId,
+      stage: String(bodyJson?.stage ?? 'initial_shared'),
+      page,
     });
     const storagePaths = [];
     const auditEnabled = Boolean(env.FIREBASE_SERVICE_ACCOUNT);
@@ -334,6 +340,10 @@ export default {
       matchedCount: pipelineResult.matchedCount,
       pendingCount: pipelineResult.pendingCount,
       review_required: pipelineResult.reviewRequired,
+      stage: pipelineResult.stage,
+      pricingStage: pipelineResult.pricingStage,
+      rejectionReasons: pipelineResult.rejectionReasons,
+      page: pipelineResult.page,
       results: pipelineResult.results,
     });
     auditFields.createdAt = { timestampValue: createdAtIso };
@@ -352,6 +362,9 @@ export default {
         source,
         model: isScanSource ? 'accessibility-scan' : GEMINI_PRICE_MATCH_MODEL,
         review_required: pipelineResult.reviewRequired,
+        stage: pipelineResult.stage,
+        pricingStage: pipelineResult.pricingStage,
+        rejectionReasons: pipelineResult.rejectionReasons,
         storagePaths,
         webTotalSar: pipelineResult.webTotalSar,
         approvedTotalSar: pipelineResult.approvedTotalSar,
