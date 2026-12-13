@@ -209,21 +209,26 @@ class SaudiSharedCartWebViewHelper {
         s.contains('saudi');
   }
 
+  static bool isPayloadAllowedForLiveImport(Map<String, dynamic> payload) {
+    final List<dynamic> rawItems =
+        (payload['items'] as List?) ?? const <dynamic>[];
+    return rawItems.isNotEmpty;
+  }
+
   static Future<({int importedCount, double totalSar})>
       importLiveCartPayloadToAppCart(
     Map<String, dynamic> payload,
   ) async {
-
-    try {
-      final box = await Hive.openBox<dynamic>('ys_v3_config');
-      await box.put('last_live_cart', payload);
-    } catch (_) {}
-
     final List<dynamic> rawItems =
         (payload['items'] as List?) ?? const <dynamic>[];
     if (rawItems.isEmpty) {
       return (importedCount: 0, totalSar: 0.0);
     }
+
+    try {
+      final box = await Hive.openBox<dynamic>('ys_v3_config');
+      await box.put('last_live_cart', payload);
+    } catch (_) {}
 
     final List<SheinDraft> drafts = <SheinDraft>[];
     final Set<String> seenDraftKeys = <String>{};

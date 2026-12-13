@@ -338,6 +338,23 @@ void main() {
       expect(SaudiSharedCartWebViewHelper.isSaudiCountryLabel('السعودية'), isTrue);
       expect(SaudiSharedCartWebViewHelper.isSaudiCountryLabel('SA'), isTrue);
 
+      expect(
+        SaudiSharedCartWebViewHelper.isPayloadAllowedForLiveImport(<String, dynamic>{
+          'saudiStore': false,
+          'detectedCountry': 'Bahrain',
+          'detectedCurrency': 'SAR',
+          'items': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'goodsId': '123456',
+              'title': 'فستان اختبار',
+              'cartPriceSar': 78.58,
+              'qty': 1,
+            },
+          ],
+        }),
+        isTrue,
+      );
+
       final res = await SaudiSharedCartWebViewHelper.importLiveCartPayloadToAppCart(
         <String, dynamic>{
           'saudiStore': false,
