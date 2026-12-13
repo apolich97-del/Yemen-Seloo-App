@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -1092,7 +1091,7 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     }
 
     if (uid == null || uid.trim().isEmpty) {
-      final bool staffEligible = VipDelegateService.isStaffRoleEligible(
+      final bool staffEligible = VipDelegateService.isStaffEligible(
         role: fallbackRole,
         roles: fallbackRoles,
       );
@@ -1110,11 +1109,11 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
         AsyncSnapshot<DocumentSnapshot<Map<String, dynamic>>> snap,
       ) {
         final Map<String, dynamic>? userData = snap.data?.data();
-        final bool staffEligible = VipDelegateService.isStaffRoleEligible(
+        final bool staffEligible = VipDelegateService.isStaffEligible(
               role: fallbackRole,
               roles: fallbackRoles,
             ) ||
-            VipDelegateService.isStaffRoleEligible(
+            VipDelegateService.isStaffEligible(
               role: '${userData?['role'] ?? 'customer'}',
               roles: userData?['roles'] is List
                   ? (userData!['roles'] as List)

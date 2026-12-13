@@ -12,6 +12,7 @@ import '../../core/services/auth_service.dart';
 import '../../core/services/customer_accounting_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_cached_image.dart';
+import 'presentation/vip_delegates_screen.dart';
 
 /// تبويب «العملاء»: قاعدة بيانات عملاء يمن سيلو + كشف الحساب المحاسبي + الائتمان الآجل.
 class CustomersTab extends StatefulWidget {

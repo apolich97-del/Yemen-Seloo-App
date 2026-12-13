@@ -38,7 +38,7 @@ class VipDelegateService {
   final PublicTrackingService? _trackingConfig;
 
   PublicTrackingService get _cfg =>
-      _trackingConfig ?? PublicTrackingService(db: _db);
+      _trackingConfig ?? PublicTrackingService(firestore: _db);
 
   static double parseThresholdSar(Map<String, dynamic>? cfg) {
     final dynamic raw = cfg?['vipScannerThresholdSar'];
