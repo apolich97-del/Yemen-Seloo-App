@@ -158,7 +158,11 @@ service cloud.firestore {
       allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin() || staff());
       allow create: if isSignedIn() && request.auth.uid == userId && (
         (request.resource.data.get('role', 'customer') == 'customer'
-          && request.resource.data.get('isActive', true) == true)
+          && request.resource.data.get('isActive', true) == true
+          && request.resource.data.get('customerTier', 'regular') == 'regular'
+          && request.resource.data.get('isScannerUnlocked', false) == false
+          && request.resource.data.get('totalPurchasedSar', 0) == 0
+          && request.resource.data.get('delegateBadgeApprovedBy', '') == '')
         || (inviteRole() != 'customer' && request.resource.data.get('role', '') == inviteRole())
         || isMainManager()
       );
@@ -172,14 +176,27 @@ service cloud.firestore {
         ]
       );
       allow update: if isSignedIn() && request.auth.uid == userId && (
-        !request.resource.data.diff(resource.data).affectedKeys()
-             .hasAny(['role', 'roles', 'isActive', 'permissions'])
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role', 'roles', 'isActive', 'permissions',
+          'customerTier', 'totalPurchasedSar', 'isScannerUnlocked', 'delegateBadgeApprovedBy'
+        ])
         || (inviteRole() != 'customer' && request.resource.data.get('role', '') == inviteRole())
         || isMainManager()
       );
+      allow update: if (isAdmin() || hasAnyRole(['cs', 'support']))
+        && resource.data.get('role', 'customer') == 'customer'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['customerTier', 'isScannerUnlocked', 'delegateBadgeApprovedBy', 'updatedAt'])
+        && request.resource.data.get('customerTier', 'regular') in ['regular', 'vip_delegate']
+        && request.resource.data.get('isScannerUnlocked', false) is bool;
+      allow update: if (isAdmin() || isAccountant())
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['totalPurchasedSar', 'updatedAt'])
+        && request.resource.data.totalPurchasedSar is number
+        && request.resource.data.totalPurchasedSar >= resource.data.get('totalPurchasedSar', 0);
       allow update: if staff()
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['staffNotes', 'notesUpdatedAt', 'notesUpdatedBy', 'customerTier', 'deferredCreditLimitSar']);
+             .hasOnly(['staffNotes', 'notesUpdatedAt', 'notesUpdatedBy', 'deferredCreditLimitSar']);
       allow list: if isAdmin() || staff();
       allow delete: if isAdmin();
       match /addresses/{a} { allow read, write: if isSignedIn() && (userId == me() || staff()); }

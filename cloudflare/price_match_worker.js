@@ -59,6 +59,9 @@ function parseGeminiItemsJson(rawText) {
         final_price: round2(Number(row.final_price) || 0),
         struck_price: round2(Number(row.struck_price) || 0),
         variant: String(row.variant ?? '').trim(),
+        ...(typeof row.is_coupon_eligible === 'boolean'
+          ? { is_coupon_eligible: row.is_coupon_eligible }
+          : {}),
       }))
       .filter((x) => x.title.length > 0 && x.final_price > 0);
   } catch {

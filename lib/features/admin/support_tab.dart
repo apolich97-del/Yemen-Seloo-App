@@ -9,6 +9,7 @@ import '../../core/models/order.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/theme/app_theme.dart';
 import 'order_preview_sheet.dart';
+import 'presentation/vip_delegates_screen.dart';
 import '../support/data/support_models.dart';
 import '../support/data/support_service.dart';
 
@@ -31,6 +32,20 @@ class _AdminSupportTabState extends State<AdminSupportTab> {
       length: 2,
       child: Column(
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+            child: SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => Get.to(() => const VipDelegatesScreen()),
+                icon: const Icon(Icons.workspace_premium_outlined, size: 18),
+                label: const Text(
+                  'بوابة مندوبي VIP والماسح الذكي',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                ),
+              ),
+            ),
+          ),
           TabBar(
             labelColor: T.primary,
             indicatorColor: AppColors.primary,

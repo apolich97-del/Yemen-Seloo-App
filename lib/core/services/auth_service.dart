@@ -40,6 +40,9 @@ class AppUser {
   final String preferredCurrency;
   final String staffNotes;
   final String customerTier;
+  final double totalPurchasedSar;
+  final bool isScannerUnlocked;
+  final String delegateBadgeApprovedBy;
   final double? deferredCreditLimitSar;
   final DateTime? lastOrderAt;
   final DateTime? createdAt;
@@ -59,7 +62,10 @@ class AppUser {
     this.addressLine = '',
     this.preferredCurrency = 'south',
     this.staffNotes = '',
-    this.customerTier = 'normal',
+    this.customerTier = 'regular',
+    this.totalPurchasedSar = 0.0,
+    this.isScannerUnlocked = false,
+    this.delegateBadgeApprovedBy = '',
     this.deferredCreditLimitSar,
     this.lastOrderAt,
     this.createdAt,
@@ -77,6 +83,9 @@ class AppUser {
       [city, district, addressLine].where((e) => e.trim().isNotEmpty).join(' — ');
 
   CustomerTier get tier => CustomerTierX.fromKey(customerTier);
+
+  bool get isVipDelegate =>
+      customerTier == 'vip_delegate' || isScannerUnlocked;
 
   double get effectiveCreditLimitSar =>
       deferredCreditLimitSar ?? tier.defaultCreditLimitSar;
@@ -152,6 +161,9 @@ class AppUser {
     String? preferredCurrency,
     String? staffNotes,
     String? customerTier,
+    double? totalPurchasedSar,
+    bool? isScannerUnlocked,
+    String? delegateBadgeApprovedBy,
     double? deferredCreditLimitSar,
   }) =>
       AppUser(
@@ -170,6 +182,10 @@ class AppUser {
         preferredCurrency: preferredCurrency ?? this.preferredCurrency,
         staffNotes: staffNotes ?? this.staffNotes,
         customerTier: customerTier ?? this.customerTier,
+        totalPurchasedSar: totalPurchasedSar ?? this.totalPurchasedSar,
+        isScannerUnlocked: isScannerUnlocked ?? this.isScannerUnlocked,
+        delegateBadgeApprovedBy:
+            delegateBadgeApprovedBy ?? this.delegateBadgeApprovedBy,
         deferredCreditLimitSar: deferredCreditLimitSar ?? this.deferredCreditLimitSar,
         lastOrderAt: lastOrderAt,
         createdAt: createdAt,
@@ -516,7 +532,12 @@ class AuthService extends GetxService {
         addressLine: addrLine,
         preferredCurrency: (d['preferredCurrency'] ?? 'south') as String,
         staffNotes: (d['staffNotes'] ?? '') as String,
-        customerTier: (d['customerTier'] ?? 'normal') as String,
+        customerTier: (d['customerTier'] ?? 'regular') as String,
+        totalPurchasedSar:
+            (d['totalPurchasedSar'] as num?)?.toDouble() ?? 0.0,
+        isScannerUnlocked: (d['isScannerUnlocked'] as bool?) ?? false,
+        delegateBadgeApprovedBy:
+            (d['delegateBadgeApprovedBy'] ?? '').toString(),
         deferredCreditLimitSar:
             (d['deferredCreditLimitSar'] as num?)?.toDouble(),
         lastOrderAt: _parseAuthDate(d['lastOrderAt']),
@@ -560,6 +581,35 @@ class AuthService extends GetxService {
     } catch (e) {
       debugPrint('refreshProfile: $e');
     }
+  }
+
+  Map<String, dynamic> _newCustomerDefaults() => <String, dynamic>{
+        'role': 'customer',
+        'isActive': true,
+        'customerTier': 'regular',
+        'totalPurchasedSar': 0.0,
+        'isScannerUnlocked': false,
+        'delegateBadgeApprovedBy': '',
+      };
+
+  Future<void> _ensureNewCustomerDefaultsIfMissing() async {
+    final u = _auth.currentUser;
+    if (u == null) return;
+    try {
+      final ref = _db.collection('users').doc(u.uid);
+      final snap = await ref.get();
+      if (!snap.exists) {
+        await ref.set({
+          ..._newCustomerDefaults(),
+          if ((u.phoneNumber ?? '').isNotEmpty) 'phone': u.phoneNumber,
+          if ((u.email ?? '').isNotEmpty)
+            'email': u.email!.trim().toLowerCase(),
+          'customerCode': _codeFor(u.uid),
+          'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+    } catch (_) {}
   }
 
   String _codeFor(String uid) =>
@@ -610,7 +660,9 @@ class AuthService extends GetxService {
     final u = _auth.currentUser;
     if (u == null) throw 'غير مسجل الدخول';
     final docRef = _db.collection('users').doc(u.uid);
+    final existingSnap = await docRef.get();
     final payload = <String, dynamic>{
+      if (!existingSnap.exists) ..._newCustomerDefaults(),
       'firstName': firstName.trim(),
       'lastName': lastName.trim(),
       'phone': (phone ?? '').trim(),
@@ -658,6 +710,7 @@ class AuthService extends GetxService {
         : _codeFor(u.uid);
 
     await ref.set({
+      if (!existing.exists) ..._newCustomerDefaults(),
       'firstName': cleanFirst,
       'lastName': cleanLast,
       'phone': cleanPhone,
@@ -757,7 +810,10 @@ class AuthService extends GetxService {
         idToken: auth.idToken,
       );
       await _auth.signInWithCredential(cred);
-      await _db.collection('users').doc(_auth.currentUser!.uid).set({
+      final uRef = _db.collection('users').doc(_auth.currentUser!.uid);
+      final uSnap = await uRef.get();
+      await uRef.set({
+        if (!uSnap.exists) ..._newCustomerDefaults(),
         'email': account.email.trim().toLowerCase(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
@@ -804,6 +860,7 @@ class AuthService extends GetxService {
       await _auth.signInWithCredential(
         PhoneAuthProvider.credential(verificationId: verificationId, smsCode: code),
       );
+      await _ensureNewCustomerDefaultsIfMissing();
       await refreshProfile();
       return true;
     } on FirebaseAuthException catch (e) {
@@ -844,9 +901,12 @@ class AuthService extends GetxService {
         return false;
       }
       await _auth.signInWithCustomToken(token);
-      await _db.collection('users').doc(_auth.currentUser!.uid).set({
+      final uRef = _db.collection('users').doc(_auth.currentUser!.uid);
+      final uSnap = await uRef.get();
+      await uRef.set({
+        if (!uSnap.exists) ..._newCustomerDefaults(),
         'phone': e164Phone,
-        'createdAt': FieldValue.serverTimestamp(),
+        if (!uSnap.exists) 'createdAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
       await refreshProfile();
       return true;

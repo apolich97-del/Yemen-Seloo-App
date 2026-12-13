@@ -152,6 +152,8 @@ class CartScreenshotPriceSyncResult {
     this.storagePaths = const <String>[],
     this.model = 'gemini-3.5-flash-lite',
     this.cancelled = false,
+    this.pricingStage = 'initial_shared',
+    this.rejectionReasons = const <String>[],
   });
 
   final bool success;
@@ -167,6 +169,12 @@ class CartScreenshotPriceSyncResult {
   final List<String> storagePaths;
   final String model;
   final bool cancelled;
+  final String pricingStage;
+  final List<String> rejectionReasons;
+
+  bool get isInitialShared => pricingStage == 'initial_shared';
+  bool get isFinalApproved => pricingStage == 'final_approved';
+  bool get needsReview => pricingStage == 'needs_review';
 
   double get totalDiffSar =>
       double.parse((webTotalSar - approvedTotalSar).toStringAsFixed(2));
@@ -351,7 +359,9 @@ class CartScreenshotPriceSyncService {
           candidateMargin: _toDouble(m['candidateMargin']),
           reason: '${m['reason'] ?? ''}'.trim(),
           note: '${m['note'] ?? ''}'.trim(),
-          isCouponEligible: target?.isCouponEligible ?? true,
+          isCouponEligible: m['is_coupon_eligible'] is bool
+              ? m['is_coupon_eligible'] as bool
+              : (target?.isCouponEligible ?? true),
         ),
       );
     }
@@ -383,6 +393,21 @@ class CartScreenshotPriceSyncService {
         responseData['review_required'] == true || matchedCount > 0;
     final String model =
         '${responseData['model'] ?? 'gemini-3.5-flash-lite'}'.trim();
+    final String rawPricingStage =
+        '${responseData['pricingStage'] ?? responseData['stage'] ?? 'initial_shared'}'
+            .trim()
+            .toLowerCase();
+    final String pricingStage =
+        (rawPricingStage == 'final_approved' ||
+                rawPricingStage == 'needs_review' ||
+                rawPricingStage == 'initial_shared')
+            ? rawPricingStage
+            : 'initial_shared';
+    final List<String> rejectionReasons =
+        ((responseData['rejectionReasons'] as List?) ?? const <dynamic>[])
+            .map((dynamic e) => '$e'.trim())
+            .where((String s) => s.isNotEmpty)
+            .toList();
     final List<String> resolvedStoragePaths = storagePaths.isNotEmpty
         ? storagePaths
         : ((responseData['storagePaths'] as List?) ?? const <dynamic>[])
@@ -406,6 +431,8 @@ class CartScreenshotPriceSyncService {
       reviewRequired: reviewRequired,
       storagePaths: resolvedStoragePaths,
       model: model,
+      pricingStage: pricingStage,
+      rejectionReasons: rejectionReasons,
     );
   }
 
@@ -415,6 +442,7 @@ class CartScreenshotPriceSyncService {
     required List<ScreenshotSyncTargetItem> targets,
     void Function(String stageText)? onProgress,
     bool applyToStorage = true,
+    String stage = 'initial_shared',
   }) async {
     if (files.isEmpty) {
       return const CartScreenshotPriceSyncResult(
@@ -514,6 +542,7 @@ class CartScreenshotPriceSyncService {
             'Content-Type': 'application/json',
           },
           body: jsonEncode(<String, dynamic>{
+            'stage': stage.trim().isEmpty ? 'initial_shared' : stage.trim(),
             'images': encodedImages,
             'items': targets
                 .map((ScreenshotSyncTargetItem t) => t.toServerPayload())
@@ -565,6 +594,7 @@ class CartScreenshotPriceSyncService {
     List<ScreenshotSyncTargetItem>? targets,
     bool autoApplyWhenVerified = true,
     void Function(String stageText)? onProgress,
+    String stage = 'initial_shared',
   }) async {
     final List<XFile> picked = await pickResizedScreenshots();
     if (picked.isEmpty) {
@@ -594,6 +624,7 @@ class CartScreenshotPriceSyncService {
       targets: effectiveTargets,
       onProgress: onProgress,
       applyToStorage: autoApplyWhenVerified,
+      stage: stage,
     );
   }
 
@@ -660,6 +691,8 @@ class CartScreenshotPriceSyncService {
         jsonEncode(<String, dynamic>{
           'auditId': result.auditId,
           'model': result.model,
+          'pricingStage': result.pricingStage,
+          'rejectionReasons': result.rejectionReasons,
           'review_required': result.reviewRequired,
           'storagePaths': result.storagePaths,
           'webTotalSar': result.webTotalSar,

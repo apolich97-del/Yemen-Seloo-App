@@ -14,6 +14,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/models/currency.dart';
 import '../../core/services/saved_accounts_service.dart';
 import '../../core/services/settings_service.dart';
+import '../../core/services/vip_delegate_service.dart';
 import '../../core/theme/theme_controller.dart';
 import '../cart/application/cart_counter.dart';
 import '../support/presentation/support_screen.dart';
@@ -118,6 +119,8 @@ class ProfileScreen extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           children: [
             _identity(u, auth),
+            const SizedBox(height: 12),
+            _vipDelegateGateCard(u),
             if (u.isStaff) ...[
               const SizedBox(height: 12),
               SectionCard(
@@ -483,6 +486,151 @@ class ProfileScreen extends StatelessWidget {
           ),
         ],
       );
+
+  /// بوابة VIP Delegate في الملف الشخصي (StreamBuilder دائم على وثيقة users/{uid}).
+  Widget _vipDelegateGateCard(AppUser u) {
+    if (u.isStaff) return const SizedBox.shrink();
+    return FutureBuilder<double>(
+      future: VipDelegateService().getVipScannerThresholdSar(),
+      builder: (BuildContext context, AsyncSnapshot<double> threshSnap) {
+        final double threshold =
+            threshSnap.data ?? VipDelegateService.defaultVipScannerThresholdSar;
+        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: FirebaseFirestore.instance
+              .collection('users')
+              .doc(u.uid)
+              .snapshots(),
+          builder: (
+            BuildContext context,
+            AsyncSnapshot<DocumentSnapshot<Map<String, dynamic>>> snap,
+          ) {
+            final Map<String, dynamic>? d = snap.data?.data();
+            final double totalPurchasedSar =
+                (d?['totalPurchasedSar'] as num?)?.toDouble() ??
+                    u.totalPurchasedSar;
+            final bool unlocked =
+                d != null ? (d['isScannerUnlocked'] == true) : u.isScannerUnlocked;
+            final String tier =
+                (d?['customerTier'] ?? u.customerTier).toString().trim();
+            final bool isApprovedDelegate =
+                unlocked || tier == 'vip_delegate';
+
+            if (isApprovedDelegate) {
+              return Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: const Color(0xFFF59E0B).withOpacity(0.75),
+                  ),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                      padding: const EdgeInsets.all(9),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFD49B1A).withOpacity(0.18),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.workspace_premium,
+                        color: Color(0xFFB47800),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          const Text(
+                            '🏅 مندوب يمن سيلو',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w900,
+                              color: Color(0xFFB47800),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            unlocked
+                                ? 'ميزة الماسح الذكي (سريع) مفعّلة لحسابك — إجمالي مشترياتك ${totalPurchasedSar.toStringAsFixed(0)} ر.س.'
+                                : 'إجمالي مشترياتك: ${totalPurchasedSar.toStringAsFixed(0)} ر.س.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: T.muted,
+                              height: 1.4,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            final double remaining = VipDelegateService.remainingToVipSar(
+              totalPurchasedSar: totalPurchasedSar,
+              thresholdSar: threshold,
+            );
+            final double progress = VipDelegateService.progressRatio(
+              totalPurchasedSar: totalPurchasedSar,
+              thresholdSar: threshold,
+            );
+
+            return Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: T.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: T.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Icon(Icons.auto_awesome, size: 18, color: T.primary),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          remaining > 0
+                              ? 'أنت على بعد ${remaining.toStringAsFixed(0)} ر.س للحصول على الماسح الذكي وشارة مندوب يمن سيلو'
+                              : 'وصلت إلى حد التأهل (${threshold.toStringAsFixed(0)} ر.س) — بانتظار اعتماد الإدارة لشارة مندوب يمن سيلو',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: T.text,
+                            height: 1.45,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 8,
+                      backgroundColor: T.soft,
+                      color: const Color(0xFFD49B1A),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'المشتريات المكتملة: ${totalPurchasedSar.toStringAsFixed(0)} / ${threshold.toStringAsFixed(0)} ر.س',
+                    style: TextStyle(fontSize: 11, color: T.muted),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
 
   /// شريط SHEIN الرباعي: محفظة · إيصال · نقاط · كوبونات + بانر الرصيد المتاح.
   Widget _sheinStatsBar(BuildContext context) {

@@ -261,3 +261,21 @@ test('sanitizePageFields defaults to a safe empty page', () => {
   assert.equal(empty.guest_mode, false);
   assert.equal(empty.cart_total, 0);
 });
+
+test('Overlapping OCR-varied duplicate capture keeps highest score and distinct sizes remain separate', () => {
+  const targets = [
+    { lineId: 's30', goodsId: '1', title: 'بوت كاحل بني للفتيات', variant: 'EUR30', qty: 1, webPrice: 54 },
+    { lineId: 's31', goodsId: '1', title: 'بوت كاحل بني للفتيات', variant: 'EUR31', qty: 1, webPrice: 54 },
+  ];
+  const items = [
+    { title: 'بوت كاحل بني للفتيات', final_price: 43.74, struck_price: 54, variant: 'EUR30', is_coupon_eligible: true },
+    { title: 'بوت كاحل بني فتيات', final_price: 43.74, struck_price: 54, variant: 'EUR30', is_coupon_eligible: true },
+    { title: 'بوت كاحل بني للفتيات', final_price: 45.0, struck_price: 54, variant: 'EUR31', is_coupon_eligible: false },
+  ];
+  const out = runPriceMatchPipeline(targets, items);
+  assert.equal(out.matchedCount, 2);
+  assert.equal(out.results[0].approvedPrice, 43.74);
+  assert.equal(out.results[0].is_coupon_eligible, true);
+  assert.equal(out.results[1].approvedPrice, 45.0);
+  assert.equal(out.results[1].is_coupon_eligible, false);
+});

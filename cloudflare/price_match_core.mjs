@@ -322,6 +322,10 @@ export function runPriceMatchPipeline(targets, extractedItems, options = {}) {
       final_price: round2(Number(raw?.final_price) || 0),
       struck_price: round2(Number(raw?.struck_price) || 0),
       variant: String(raw?.variant ?? '').trim(),
+      is_coupon_eligible:
+        typeof raw?.is_coupon_eligible === 'boolean'
+          ? raw.is_coupon_eligible
+          : undefined,
     }))
     .filter((item) => item.title.length > 0 && item.final_price > 0);
 
@@ -335,6 +339,15 @@ export function runPriceMatchPipeline(targets, extractedItems, options = {}) {
     sanitizedExtracted.push(item);
   }
 
+  function isDuplicateCaptureOfSameItem(a, b) {
+    if (!a || !b) return false;
+    if (Math.abs(a.final_price - b.final_price) > 0.01) return false;
+    const va = normalizeArabicText(a.variant);
+    const vb = normalizeArabicText(b.variant);
+    if (va && vb && va !== vb) return false;
+    return computeTitleSimilarity(a.title, b.title).score >= 0.72;
+  }
+
   const pairScores = [];
   for (let tIdx = 0; tIdx < targets.length; tIdx++) {
     const target = targets[tIdx];
@@ -344,7 +357,16 @@ export function runPriceMatchPipeline(targets, extractedItems, options = {}) {
       const shotComposite = [shot.title, shot.variant].filter(Boolean).join(' ');
       const titleOnly = computeTitleSimilarity(target.title, shot.title).score;
       const withVariant = computeTitleSimilarity(targetComposite, shotComposite).score;
-      const score = round4(Math.max(titleOnly, withVariant));
+      let score = Math.max(titleOnly, withVariant);
+      const tv = normalizeArabicText(target.variant);
+      const sv = normalizeArabicText(shot.variant);
+      if (tv && sv) {
+        const sharesVariant = tv === sv || tv.includes(sv) || sv.includes(tv) || wordJaccard(tv, sv) > 0;
+        if (!sharesVariant) {
+          score = Math.max(0, score - 0.12);
+        }
+      }
+      score = round4(score);
       pairScores.push({ targetIndex: tIdx, shotIndex: sIdx, score });
     }
   }
@@ -359,11 +381,18 @@ export function runPriceMatchPipeline(targets, extractedItems, options = {}) {
     if (pair.score < MIN_MATCH_SCORE) break;
     if (usedTargets.has(pair.targetIndex) || usedShots.has(pair.shotIndex)) continue;
 
+    const chosenShot = sanitizedExtracted[pair.shotIndex];
     let secondBest = 0;
     for (const alt of pairScores) {
       if (alt.targetIndex !== pair.targetIndex) continue;
       if (alt.shotIndex === pair.shotIndex) continue;
       if (usedShots.has(alt.shotIndex)) continue;
+      const altShot = sanitizedExtracted[alt.shotIndex];
+      // إذا كانت اللقطة البديلة تكراراً متداخلاً لنفس القطعة، نُسقط التكرار بصمت دون خصمه من فارق الثقة
+      if (isDuplicateCaptureOfSameItem(chosenShot, altShot)) {
+        usedShots.add(alt.shotIndex);
+        continue;
+      }
       secondBest = alt.score;
       break;
     }
@@ -479,6 +508,9 @@ export function runPriceMatchPipeline(targets, extractedItems, options = {}) {
       similarityScore: assignment.score,
       secondBestScore: assignment.secondBestScore,
       candidateMargin: assignment.margin,
+      ...(typeof shot.is_coupon_eligible === 'boolean'
+        ? { is_coupon_eligible: shot.is_coupon_eligible }
+        : {}),
       note: guard.note,
     };
   });
@@ -514,8 +546,8 @@ export const GEMINI_EXTRACTION_PROMPT = [
   '4) لا تخمّن أي سعر غير مرئي بوضوح في الصور — أدرج فقط المنتجات التي يظهر اسمها وسعرها بوضوح.',
   '5) اكتب title كما يظهر في الصورة (بالعربية أو الإنجليزية)، وضع اللون/المقاس إن ظهر في variant.',
   '6) في الحقل page اقرأ region من محدد الدولة في أعلى الصفحة كما يظهر، وcurrency_symbol من رمز العملة الظاهر.',
-  '7) اضبط guest_mode على true فقط إذا ظهرت دعوة لتسجيل الدخول مثل «تسجيل الدخول لمزامنة عربة التسوق»، أو إذا كانت الصفحة بلا حساب.',
-  '8) اقرأ cart_total من إجمالي الدفع أسفل السلة، واضبط has_pay_button على true فقط عند وجود زر «الدفع (N)».',
+  '7) اضبط guest_mode على true فقط إذا ظهرت دعوة لتسجيل الدخول مثل «تسجيل الدخول لمزامنة عربة التسوق»، أو إذا كانت الصفحة بلا حساب مسجل.',
+  '8) اقرأ cart_total من إجمالي الدفع أسفل السلة، واضبط has_pay_button على true فقط عند وجود زر «الدفع (N)» أو «الدفع(N)».',
   '9) تجاهل قسم «ربما يعجبك هذا أيضاً»، واضبط is_coupon_eligible على true للعنصر الذي تظهر تحته شارة «مؤهل للكوبون».',
 ].join('\n');
 

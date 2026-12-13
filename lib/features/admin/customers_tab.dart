@@ -178,6 +178,21 @@ class _CustomersTabState extends State<CustomersTab> {
                         ],
                       ),
                     ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () =>
+                              Get.to(() => const VipDelegatesScreen()),
+                          icon: const Icon(Icons.workspace_premium_outlined, size: 18),
+                          label: const Text(
+                            'بوابة مندوبي VIP والماسح الذكي',
+                            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                          ),
+                        ),
+                      ),
+                    ),
                     Expanded(
                       child: rows.isEmpty
                           ? Center(

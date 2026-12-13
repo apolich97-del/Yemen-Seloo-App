@@ -11,6 +11,8 @@ import 'connectivity_service.dart';
 import 'notification_service.dart';
 import 'offline_sorting_cache.dart';
 import 'pricing_service.dart';
+import 'auth_service.dart';
+import 'vip_delegate_service.dart';
 import 'wallet_service.dart';
 
 
@@ -2516,6 +2518,30 @@ class ManagerOpsService extends GetxService {
         'byEmail': _email,
         'createdAt': FieldValue.serverTimestamp(),
       });
+    } catch (_) {}
+    try {
+      final auth = Get.isRegistered<AuthService>() ? Get.find<AuthService>() : null;
+      final canCredit = auth?.hasAnyRole(
+            VipDelegateService.settlementAuthorizedRoles,
+          ) ??
+          false;
+      if (canCredit) {
+        final vipSvc = VipDelegateService(db: _db);
+        for (final rec in records) {
+          final oid = rec.orderId.trim();
+          if (oid.isEmpty) continue;
+          final oSnap = await _db.collection('orders').doc(oid).get();
+          final od = oSnap.data();
+          if (od == null) continue;
+          final uid = '${od['userId'] ?? ''}'.trim();
+          final totalSar = (od['totalSar'] as num?)?.toDouble() ?? 0.0;
+          await vipSvc.incrementTotalPurchasedSar(
+            userId: uid,
+            amountSar: totalSar,
+            orderId: oid,
+          );
+        }
+      }
     } catch (_) {}
   }
 

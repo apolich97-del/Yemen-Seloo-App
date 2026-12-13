@@ -14,7 +14,9 @@ import '../models/order.dart';
 import 'audit_service.dart';
 import 'notification_service.dart';
 import 'pricing_service.dart';
+import 'auth_service.dart';
 import 'settings_service.dart';
+import 'vip_delegate_service.dart';
 
 /// مرجع الطلب المُرسل: معرّف المستند + رقم الطلب الفريد (YS...).
 class SubmittedOrderRef {
@@ -733,6 +735,30 @@ class OrderService extends GetxService {
       'byName': _email,
       'note': note,
     });
+    if (to == OrderStatus.delivered) {
+      await _creditVipPurchasedTotalIfAuthorized(orderId);
+    }
+  }
+
+  Future<void> _creditVipPurchasedTotalIfAuthorized(String orderId) async {
+    try {
+      final auth = Get.isRegistered<AuthService>() ? Get.find<AuthService>() : null;
+      final canCredit = auth?.hasAnyRole(
+            VipDelegateService.settlementAuthorizedRoles,
+          ) ??
+          false;
+      if (!canCredit) return;
+      final snap = await _db.collection('orders').doc(orderId).get();
+      final data = snap.data();
+      if (data == null) return;
+      final uid = '${data['userId'] ?? ''}'.trim();
+      final totalSar = (data['totalSar'] as num?)?.toDouble() ?? 0.0;
+      await VipDelegateService(db: _db).incrementTotalPurchasedSar(
+        userId: uid,
+        amountSar: totalSar,
+        orderId: orderId,
+      );
+    } catch (_) {}
   }
 
   /// اتفاق نقل المحافظات: السعر المتفق عليه وطريقة التحصيل.

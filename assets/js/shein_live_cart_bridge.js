@@ -815,7 +815,8 @@
 
       var switcherTexts = [];
       var switcherNodes = document.querySelectorAll(
-        "header, footer, [class*=\"country\" i], [class*=\"currency\" i], " +
+        ".area-selector-entrance, .header-address, .header-address__text, .footer-country, " +
+        "[class*=\"country\" i], [class*=\"currency\" i], " +
         "[class*=\"site-switch\" i], [data-testid*=\"country\" i], [data-testid*=\"currency\" i]"
       );
       for (var i = 0; i < switcherNodes.length && i < 16; i++) {

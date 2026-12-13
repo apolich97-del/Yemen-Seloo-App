@@ -38,6 +38,7 @@ jobs:
           for f in \
             android/app/src/main/kotlin/com/yemenseloo/yemen_seloo/MainActivity.kt \
             android/app/src/main/kotlin/com/yemenseloo/yemen_seloo/SheinProbeService.kt \
+            android/app/src/main/kotlin/com/yemenseloo/yemen_seloo/SheinFloatingScannerService.kt \
             android/app/src/main/res/xml/accessibility_service_config.xml \
             android/app/src/main/res/values/strings.xml; do
             if [ -f "$f" ]; then
@@ -51,7 +52,7 @@ jobs:
             --project-name yemen_seloo \
             --no-pub
           mkdir -p android/app/src/main/kotlin/com/yemenseloo/yemen_seloo android/app/src/main/res/xml android/app/src/main/res/values
-          for f in MainActivity.kt SheinProbeService.kt; do
+          for f in MainActivity.kt SheinProbeService.kt SheinFloatingScannerService.kt; do
             if [ -f "/tmp/seloo_android_preserve/$f" ]; then
               cp "/tmp/seloo_android_preserve/$f" android/app/src/main/kotlin/com/yemenseloo/yemen_seloo/
             fi
@@ -257,8 +258,26 @@ jobs:
           ''')
                   s = s.replace('<application', queries_block + '    <application', 1)
 
+          scanner_perms = [
+              'android.permission.SYSTEM_ALERT_WINDOW',
+              'android.permission.FOREGROUND_SERVICE',
+              'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
+              'android.permission.POST_NOTIFICATIONS',
+          ]
+          for perm in scanner_perms:
+              if perm not in s:
+                  s = s.replace('<application', f'    <uses-permission android:name="{perm}" />\n    <application', 1)
+
+          scanner_service = textwrap.dedent('''                  <service
+                      android:name=".SheinFloatingScannerService"
+                      android:foregroundServiceType="mediaProjection"
+                      android:exported="false" />
+          ''')
+          if 'SheinFloatingScannerService' not in s:
+              s = s.replace('    </application>', scanner_service + '    </application>', 1)
+
           p.write_text(s, encoding='utf-8')
-          print('✓ SheinProbeService registered in AndroidManifest.xml')
+          print('✓ SheinProbeService & SheinFloatingScannerService registered in AndroidManifest.xml')
           PYEOF
 
       - name: التحقق من قناة استقبال الروابط وقناة فحص شي إن (MainActivity)
@@ -273,6 +292,7 @@ jobs:
           text = Path(files[0]).read_text(encoding='utf-8')
           assert 'seloo/deeplink' in text, 'seloo/deeplink missing'
           assert 'shein_probe' in text, 'shein_probe missing'
+          assert 'shein_scanner' in text, 'shein_scanner missing'
           print('✓ MainActivity verified:', files[0])
           PYEOF
 
