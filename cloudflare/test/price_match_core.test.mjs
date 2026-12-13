@@ -28,32 +28,57 @@ test('Similarity formula combines 0.55*trigram + 0.30*jaccard + 0.15*sequence', 
   assert.ok(similar.score > 0.5);
 });
 
-test('Server guardrails reject >50% struck discount, <0.5x web, >1.5x web, accept <=+5% with note', () => {
-  const highDisc = evaluateGuardrails(60, 40, 100);
-  assert.equal(highDisc.accepted, false);
-  assert.equal(highDisc.decision, 'rejected_excessive_discount');
-  assert.equal(highDisc.approvedPrice, 60);
+test('Server guardrails auto-accept app prices regardless of web difference with note and reject invalid or >85% struck glitch', () => {
+  const extremeGlitch = evaluateGuardrails(60, 10, 100);
+  assert.equal(extremeGlitch.accepted, false);
+  assert.equal(extremeGlitch.decision, 'rejected_excessive_discount');
+  assert.equal(extremeGlitch.approvedPrice, 60);
 
-  const lowRatio = evaluateGuardrails(100, 49.99, 60);
-  assert.equal(lowRatio.accepted, false);
-  assert.equal(lowRatio.decision, 'rejected_low_ratio');
-  assert.equal(lowRatio.approvedPrice, 100);
+  const lowUpAccepted = evaluateGuardrails(100, 40, 60);
+  assert.equal(lowUpAccepted.accepted, true);
+  assert.equal(lowUpAccepted.approvedPrice, 40);
+  assert.match(lowUpAccepted.note, /-60\.0%/);
 
-  const highRatio = evaluateGuardrails(100, 151, 160);
-  assert.equal(highRatio.accepted, false);
-  assert.equal(highRatio.decision, 'rejected_high_ratio');
-  assert.equal(highRatio.approvedPrice, 100);
+  const highUpAccepted = evaluateGuardrails(100, 165, 180);
+  assert.equal(highUpAccepted.accepted, true);
+  assert.equal(highUpAccepted.approvedPrice, 165);
+  assert.match(highUpAccepted.note, /\+65\.0%/);
 
-  const smallUp = evaluateGuardrails(100, 104.5, 120);
-  assert.equal(smallUp.accepted, true);
-  assert.equal(smallUp.decision, 'matched_with_small_increase_note');
-  assert.equal(smallUp.approvedPrice, 104.5);
-  assert.match(smallUp.note, /5%/);
+  const aboveFivePct = evaluateGuardrails(100, 108, 120);
+  assert.equal(aboveFivePct.accepted, true);
+  assert.equal(aboveFivePct.decision, 'matched_with_price_diff_note');
+  assert.equal(aboveFivePct.approvedPrice, 108);
+  assert.match(aboveFivePct.note, /\+8\.0%/);
+});
 
-  const manualUp = evaluateGuardrails(100, 108, 120);
-  assert.equal(manualUp.accepted, false);
-  assert.equal(manualUp.decision, 'manual_confirmation_required');
-  assert.equal(manualUp.approvedPrice, 100);
+test('Field scenario: items >+5% higher than web (293.10 vs 275.19) auto-match and pass final_approved', () => {
+  const targets = [
+    { lineId: 'f1', goodsId: '101', title: 'فستان صيفي ناعم مورد', variant: 'M', qty: 1, webPrice: 28.00 },
+    { lineId: 'f2', goodsId: '102', title: 'حذاء نسائي مريح بكعب منخفض', variant: '38', qty: 1, webPrice: 46.50 },
+    { lineId: 'f3', goodsId: '103', title: 'حقيبة كتف جلدية يومية', variant: 'أسود', qty: 1, webPrice: 29.00 },
+    { lineId: 'f4', goodsId: '104', title: 'طقم بيجامة حريرية مريحة', variant: 'L', qty: 1, webPrice: 171.69 },
+  ];
+  const extracted = [
+    { title: 'فستان صيفي ناعم مورد', final_price: 32.00, variant: 'M' },
+    { title: 'حذاء نسائي مريح بكعب منخفض', final_price: 51.10, variant: '38' },
+    { title: 'حقيبة كتف جلدية يومية', final_price: 31.45, variant: 'أسود' },
+    { title: 'طقم بيجامة حريرية مريحة', final_price: 178.55, variant: 'L' },
+  ];
+  const out = runPriceMatchPipeline(targets, extracted, {
+    stage: 'final_approved',
+    page: {
+      region: 'السعودية',
+      currency_symbol: 'SAR',
+      guest_mode: true,
+      has_pay_button: true,
+      cart_total: 293.10,
+    },
+  });
+  assert.equal(out.matchedCount, 4);
+  assert.equal(out.pendingCount, 0);
+  assert.equal(out.approvedTotalSar, 293.10);
+  assert.equal(out.pricingStage, 'final_approved');
+  assert.deepEqual(out.rejectionReasons, []);
 });
 
 test('Real 8-item sample matches 8/8 with approved total 248.44 SAR', () => {

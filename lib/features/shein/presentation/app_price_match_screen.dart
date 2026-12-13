@@ -10,7 +10,6 @@ import 'package:get_storage/get_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../../core/dev/shein_probe_flag.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/vip_delegate_service.dart';
@@ -18,7 +17,6 @@ import '../../../core/theme/app_theme.dart';
 import '../../cart/application/cart_counter.dart';
 import '../../cart/data/seloo_cart_service.dart';
 import '../../cart/domain/cart_item.dart';
-import '../../v3/screens/shein_probe_screen.dart';
 import '../../v3/services/cart_screenshot_price_sync_service.dart';
 import '../application/shein_floating_scanner_service.dart';
 import 'scanner_settings_screen.dart';
@@ -676,24 +674,7 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
                   ),
                 ),
               ),
-              if (kSheinProbeEnabled)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: TextButton.icon(
-                    onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const SheinProbeScreen(),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.sensors, size: 16),
-                    label: const Text(
-                      'تشخيص قراءة شاشة شي إن',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
+
             ],
           ),
         ),
@@ -1281,7 +1262,7 @@ class _MatchItemRow extends StatelessWidget {
                 ),
             ],
           ),
-          if (item.priceMatchReason.isNotEmpty) ...<Widget>[
+          if (item.priceMatchReason.isNotEmpty && !matched) ...<Widget>[
             const SizedBox(height: 4),
             Text(
               item.priceMatchReason,
@@ -1292,6 +1273,18 @@ class _MatchItemRow extends StatelessWidget {
             Text(
               item.priceMatchNote,
               style: TextStyle(fontSize: 11, color: T.muted),
+            ),
+          ] else if (matched && web > 0 && (item.sourcePrice - web).abs() >= 0.01) ...<Widget>[
+            const SizedBox(height: 4),
+            Builder(
+              builder: (_) {
+                final double pct = ((item.sourcePrice - web) / web) * 100.0;
+                final String sign = pct >= 0 ? '+' : '';
+                return Text(
+                  'فرق السعر عن الويب: $sign${pct.toStringAsFixed(1)}%',
+                  style: TextStyle(fontSize: 11, color: T.muted),
+                );
+              },
             ),
           ],
         ],

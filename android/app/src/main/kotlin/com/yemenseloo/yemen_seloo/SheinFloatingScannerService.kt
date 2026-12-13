@@ -336,7 +336,9 @@ class SheinFloatingScannerService : Service() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpToPx(4), dpToPx(4), dpToPx(4), dpToPx(4))
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dpToPx(8), dpToPx(6), dpToPx(8), dpToPx(6))
             alpha = bubbleOpacity
         }
 
@@ -344,9 +346,11 @@ class SheinFloatingScannerService : Service() {
             width = bubblePx
             height = bubblePx
             gravity = Gravity.CENTER
+            maxLines = 1
+            setPadding(dpToPx(4), 0, dpToPx(4), 0)
             setTextColor(Color.WHITE)
             setTypeface(Typeface.DEFAULT_BOLD)
-            textSize = if (bubbleSizeDp <= 46) 11f else 13f
+            textSize = if (bubbleSizeDp <= 46) 11f else 12.5f
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#7C3AED"))
@@ -394,15 +398,16 @@ class SheinFloatingScannerService : Service() {
             }
         }
 
-        val marginLp = LinearLayout.LayoutParams(smallBtnPx, smallBtnPx).apply {
-            marginStart = dpToPx(6)
+        val finishLp = LinearLayout.LayoutParams(smallBtnPx, smallBtnPx).apply {
+            marginStart = dpToPx(10)
+        }
+        val cancelLp = LinearLayout.LayoutParams(smallBtnPx, smallBtnPx).apply {
+            marginStart = dpToPx(8)
         }
 
         container.addView(bubble, LinearLayout.LayoutParams(bubblePx, bubblePx))
-        container.addView(finishBtn, marginLp)
-        container.addView(cancelBtn, LinearLayout.LayoutParams(smallBtnPx, smallBtnPx).apply {
-            marginStart = dpToPx(5)
-        })
+        container.addView(finishBtn, finishLp)
+        container.addView(cancelBtn, cancelLp)
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -420,7 +425,7 @@ class SheinFloatingScannerService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenWidth - bubblePx - dpToPx(88)
+            x = (screenWidth - bubblePx - dpToPx(112)).coerceAtLeast(0)
             y = (screenHeight * 0.32f).roundToInt()
         }
 

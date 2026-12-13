@@ -289,8 +289,9 @@ void main() {
       expect(find.text('قابلة للكوبون'), findsOneWidget);
     });
 
-    testWidgets('يعرض تحذير البحرين وزر ضبط السعودية عندما يكون isSaudiStore=false',
+    testWidgets('يعرض مؤشر غير حاجز وزر استيراد أخضر عندما يكون isSaudiStore=false',
         (WidgetTester tester) async {
+      bool extractCalled = false;
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.light(),
@@ -310,7 +311,9 @@ void main() {
               bottomNavigationBar: SaudiSharedCartBottomBar(
                 isSaudiStore: false,
                 onOpenCountrySettings: () {},
-                onTransferAndExtract: () {},
+                onTransferAndExtract: () {
+                  extractCalled = true;
+                },
                 onOpenSaudiCart: () {},
               ),
             ),
@@ -319,12 +322,17 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
-      expect(find.text('ضبط السعودية'), findsOneWidget);
-      expect(find.text('ضبط السعودية أولاً (SA · SAR)'), findsOneWidget);
+      expect(find.textContaining('الاستيراد متاح مباشرة'), findsOneWidget);
+      expect(find.text('ضبط السعودية أولاً (SA · SAR)'), findsNothing);
+      expect(find.text('استيراد السلة الحية الآن'), findsOneWidget);
       expect(find.text('السلة 🛒'), findsOneWidget);
+
+      await tester.tap(find.text('استيراد السلة الحية الآن'));
+      await tester.pump();
+      expect(extractCalled, isTrue);
     });
 
-    test('يرفض استيراد السلة إذا كانت الدولة البحرين أو غير السعودية', () async {
+    test('يسمح باستيراد السلة بشكل طبيعي إذا كانت الدولة البحرين أو غير السعودية', () async {
       expect(SaudiSharedCartWebViewHelper.isSaudiCountryLabel('Bahrain'), isFalse);
       expect(SaudiSharedCartWebViewHelper.isSaudiCountryLabel('البحرين'), isFalse);
       expect(SaudiSharedCartWebViewHelper.isSaudiCountryLabel('السعودية'), isTrue);
@@ -335,14 +343,7 @@ void main() {
           'saudiStore': false,
           'detectedCountry': 'Bahrain',
           'detectedCurrency': 'SAR',
-          'items': <Map<String, dynamic>>[
-            <String, dynamic>{
-              'goodsId': '123456',
-              'title': 'فستان اختبار',
-              'cartPriceSar': 78.58,
-              'qty': 1,
-            },
-          ],
+          'items': const <Map<String, dynamic>>[],
         },
       );
       expect(res.importedCount, 0);
@@ -401,11 +402,11 @@ void main() {
             'approvedPrice': 69.00,
             'qty': 1,
             'status': 'pending_confirmation',
-            'decision': 'rejected_low_ratio',
-            'matchedTitle': 'طقم بيجامة حريرية ناعمة',
-            'extractedFinalPrice': 20.00,
-            'similarityScore': 0.85,
-            'reason': 'السعر المستخرج أقل من 50% من سعر الويب',
+            'decision': 'unmatched',
+            'matchedTitle': '',
+            'extractedFinalPrice': 0.0,
+            'similarityScore': 0.0,
+            'reason': 'تعذّر قراءة السعر من اللقطات',
           },
         ],
       };
@@ -433,6 +434,72 @@ void main() {
       expect(parsed.matchedItems[1].unitPriceSar, 69.00);
       expect(parsed.matchedItems[1].webPriceSar, 69.00);
       expect(parsed.matchedItems[1].isCouponEligible, isFalse);
+    });
+
+    test('يعتمد أسعار اللقطة تلقائياً حتى عند تجاوز +5% عن الويب ويحتفظ بالفرق كملاحظة', () {
+      final targets = <ScreenshotSyncTargetItem>[
+        const ScreenshotSyncTargetItem(
+          lineId: 'line_a',
+          goodsId: '1001',
+          sku: 'S1',
+          title: 'تيشيرت رياضي',
+          webPriceSar: 25.00,
+          qty: 1,
+        ),
+        const ScreenshotSyncTargetItem(
+          lineId: 'line_b',
+          goodsId: '1002',
+          sku: 'S2',
+          title: 'بنطال جينز',
+          webPriceSar: 45.00,
+          qty: 1,
+        ),
+      ];
+      final payload = <String, dynamic>{
+        'auditId': 'audit_over5',
+        'model': 'gemini-3.5-flash-lite',
+        'review_required': true,
+        'cartTotalMatched': true,
+        'extractedCartTotalSar': 79.00,
+        'results': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'lineId': 'line_a',
+            'goodsId': '1001',
+            'web_price': 25.00,
+            'approvedPrice': 25.00,
+            'qty': 1,
+            'status': 'pending_confirmation',
+            'decision': 'manual_confirmation_required',
+            'extractedFinalPrice': 32.00,
+            'similarityScore': 0.88,
+          },
+          <String, dynamic>{
+            'lineId': 'line_b',
+            'goodsId': '1002',
+            'web_price': 45.00,
+            'approvedPrice': 47.00,
+            'qty': 1,
+            'status': 'matched',
+            'decision': 'matched',
+            'extractedFinalPrice': 47.00,
+            'similarityScore': 0.90,
+          },
+        ],
+      };
+
+      final parsed = CartScreenshotPriceSyncService.parseServerResponse(
+        responseData: payload,
+        targets: targets,
+        imageCount: 1,
+        storagePaths: const <String>['shot.jpg'],
+      );
+
+      expect(parsed.matchedCount, 2);
+      expect(parsed.pendingCount, 0);
+      expect(parsed.approvedTotalSar, 79.00);
+      expect(parsed.matchedItems[0].isMatched, isTrue);
+      expect(parsed.matchedItems[0].unitPriceSar, 32.00);
+      expect(parsed.matchedItems[0].note, contains('+28.0%'));
     });
 
     test('يحجب إتمام الطلب لمنتجات SHEIN غير المطابقة ويحفظ web_price منفصلاً', () {

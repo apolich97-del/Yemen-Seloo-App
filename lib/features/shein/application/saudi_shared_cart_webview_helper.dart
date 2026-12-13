@@ -213,14 +213,6 @@ class SaudiSharedCartWebViewHelper {
       importLiveCartPayloadToAppCart(
     Map<String, dynamic> payload,
   ) async {
-    final String detectedCur =
-        '${payload['detectedCurrency'] ?? ''}'.trim().toUpperCase();
-    final String detectedCountry = '${payload['detectedCountry'] ?? ''}'.trim();
-    if (payload['saudiStore'] == false ||
-        (detectedCur.isNotEmpty && detectedCur != 'SAR') ||
-        !isSaudiCountryLabel(detectedCountry)) {
-      return (importedCount: 0, totalSar: 0.0);
-    }
 
     try {
       final box = await Hive.openBox<dynamic>('ys_v3_config');

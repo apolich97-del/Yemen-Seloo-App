@@ -257,48 +257,33 @@ export function evaluateGuardrails(webPrice, finalPrice, struckPrice = 0) {
 
   if (safeStruck > safeFinal) {
     const discountRatio = (safeStruck - safeFinal) / safeStruck;
-    if (discountRatio > 0.5) {
+    if (discountRatio > 0.85) {
       return {
         accepted: false,
         decision: 'rejected_excessive_discount',
         approvedPrice: safeWeb,
-        reason: `نسبة الخصم المستخرجة (${Math.round(discountRatio * 100)}%) تتجاوز 50% مقارنة بالسعر المشطوب`,
+        reason: `نسبة الخصم المستخرجة (${Math.round(discountRatio * 100)}%) تتجاوز الحد المنطقي (85%) مقارنة بالسعر المشطوب`,
       };
     }
   }
 
   if (safeWeb > 0) {
-    if (safeFinal < safeWeb * 0.5) {
-      return {
-        accepted: false,
-        decision: 'rejected_low_ratio',
-        approvedPrice: safeWeb,
-        reason: 'السعر المستخرج أقل من 50% من سعر الويب',
-      };
-    }
-    if (safeFinal > safeWeb * 1.5) {
-      return {
-        accepted: false,
-        decision: 'rejected_high_ratio',
-        approvedPrice: safeWeb,
-        reason: 'السعر المستخرج يتجاوز 1.5× سعر الويب',
-      };
-    }
     if (safeFinal > safeWeb) {
-      const increaseRatio = (safeFinal - safeWeb) / safeWeb;
-      if (increaseRatio <= 0.05) {
-        return {
-          accepted: true,
-          decision: 'matched_with_small_increase_note',
-          approvedPrice: safeFinal,
-          note: `السعر في التطبيق أعلى بنسبة ${(increaseRatio * 100).toFixed(1)}% (ضمن سقف +5%) وتم اعتماده مع الملاحظة`,
-        };
-      }
+      const diffPct = (((safeFinal - safeWeb) / safeWeb) * 100).toFixed(1);
       return {
-        accepted: false,
-        decision: 'manual_confirmation_required',
-        approvedPrice: safeWeb,
-        reason: `السعر في التطبيق أعلى بنسبة ${(increaseRatio * 100).toFixed(1)}% (أعلى من +5%) ويتطلب تأكيداً يدوياً`,
+        accepted: true,
+        decision: 'matched_with_price_diff_note',
+        approvedPrice: safeFinal,
+        note: `فرق السعر عن الويب: +${diffPct}% (${safeFinal.toFixed(2)} مقابل ${safeWeb.toFixed(2)} ر.س) — تم الاعتماد تلقائياً`,
+      };
+    }
+    if (safeFinal < safeWeb) {
+      const diffPct = (((safeWeb - safeFinal) / safeWeb) * 100).toFixed(1);
+      return {
+        accepted: true,
+        decision: 'matched_with_price_diff_note',
+        approvedPrice: safeFinal,
+        note: `فرق السعر عن الويب: -${diffPct}% (${safeFinal.toFixed(2)} مقابل ${safeWeb.toFixed(2)} ر.س) — تم الاعتماد تلقائياً`,
       };
     }
   }

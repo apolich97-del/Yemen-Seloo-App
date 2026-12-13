@@ -12,8 +12,27 @@
   window.__ysLiveBridgeLoaded = true;
 
   window.__ysApiEntries = window.__ysApiEntries || [];
+  function currentShareGroupKey() {
+    try {
+      var sp = new URLSearchParams(window.location.search || '');
+      return String(sp.get('group_id') || sp.get('groupId') || '').trim();
+    } catch (_) { return ''; }
+  }
+  function resetStaleEntriesIfGroupChanged() {
+    try {
+      var g = currentShareGroupKey();
+      if (g && window.__ysLastTrackedGroupId && window.__ysLastTrackedGroupId !== g) {
+        window.__ysApiEntries = [];
+        window.__selooApiEntries = [];
+        window.__selooApi = [];
+      }
+      if (g) window.__ysLastTrackedGroupId = g;
+    } catch (_) {}
+  }
+  resetStaleEntriesIfGroupChanged();
 
   function storeApiEntry(url, text) {
+    resetStaleEntriesIfGroupChanged();
     try {
       if (!text || typeof text !== 'string' || text.length > 5000000) return;
       var uu = String(url || '');
@@ -383,10 +402,14 @@
       var isCartApi = /bff-api.*(?:cart|bag)|cart\/(?:info|list|detail|get|show)/i.test(uStr);
       // On /ar/cart, NEVER reuse cached /cart/share/landing payloads — read only fresh cart/bag API or live DOM
       if (onCartBagPage && isShareCart) return;
+      // On shared landing, NEVER mix accumulated browser cart/info into shared cart extraction
+      var isSharedLandingUrl = curPath.indexOf("/cart/share") !== -1 || curHref.indexOf("/cart/share") !== -1 || curHref.indexOf("group_id=") !== -1;
+      if (isSharedLandingUrl && isCartApi && !isShareCart) return;
+      var seq = rawSources.length;
       var score = onCartBagPage
         ? (isCartApi ? 5 : (fallbackScore || 1))
-        : (isShareCart ? 4 : (isCartApi ? 3 : (fallbackScore || 1)));
-      rawSources.push({ score: score, isAuthoritative: isShareCart || isCartApi, data: text });
+        : (isShareCart ? 10 : (isCartApi ? 3 : (fallbackScore || 1)));
+      rawSources.push({ score: score, seq: seq, isShareCart: isShareCart, isAuthoritative: isShareCart || isCartApi, data: text });
     }
 
     var ysList = window.__ysApiEntries || [];
@@ -397,14 +420,17 @@
     for (var k = 0; k < selooLegacy.length; k++) pushEntry('', selooLegacy[k], 1);
 
     try {
-      if (window.__INITIAL_STATE__) rawSources.push({ score: 2, isAuthoritative: false, data: window.__INITIAL_STATE__ });
-      if (window.__NEXT_DATA__) rawSources.push({ score: 2, isAuthoritative: false, data: window.__NEXT_DATA__ });
+      if (window.__INITIAL_STATE__) rawSources.push({ score: 2, seq: rawSources.length, isShareCart: false, isAuthoritative: false, data: window.__INITIAL_STATE__ });
+      if (window.__NEXT_DATA__) rawSources.push({ score: 2, seq: rawSources.length, isShareCart: false, isAuthoritative: false, data: window.__NEXT_DATA__ });
       var nextScript = document.getElementById('__NEXT_DATA__');
-      if (nextScript && nextScript.textContent) rawSources.push({ score: 2, isAuthoritative: false, data: nextScript.textContent });
+      if (nextScript && nextScript.textContent) rawSources.push({ score: 2, seq: rawSources.length, isShareCart: false, isAuthoritative: false, data: nextScript.textContent });
     } catch (_) {}
 
-    // Prioritize /bff-api/order/cart/share/landing and /bff-api/.../cart responses first
-    rawSources.sort(function (a, b) { return b.score - a.score; });
+    // Prioritize latest exclusive share/landing first (never accumulate stale or /cart responses)
+    rawSources.sort(function (a, b) {
+      if (b.score !== a.score) return b.score - a.score;
+      return b.seq - a.seq;
+    });
 
     var extracted = [];
     var seenKeys = {};
@@ -502,13 +528,20 @@
     }
 
     var gotAuthoritative = false;
+    var gotExclusiveShare = false;
     for (var s = 0; s < rawSources.length; s++) {
+      if (gotExclusiveShare) break;
       if (gotAuthoritative && !rawSources[s].isAuthoritative) break;
       try {
         var raw = rawSources[s].data;
         var parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
         var beforeLen = extracted.length;
         walk(parsed, 0, false, false);
+        if (rawSources[s].isShareCart && extracted.length > beforeLen) {
+          gotExclusiveShare = true;
+          gotAuthoritative = true;
+          break;
+        }
         if (rawSources[s].isAuthoritative && extracted.length > beforeLen) {
           gotAuthoritative = true;
         }
@@ -1057,17 +1090,30 @@
       var list = Array.isArray(items) ? items : [];
       var gids = [];
       var seen = {};
+      var qtyByGid = {};
+      var compactItems = [];
       for (var i = 0; i < list.length; i++) {
-        var g = String((list[i] && list[i].goodsId) || "").replace(/\D/g, "");
-        if (g.length >= 5 && !seen[g]) {
-          seen[g] = true;
-          gids.push(g);
+        var it = list[i];
+        var g = String((it && it.goodsId) || "").replace(/\D/g, "");
+        var q = Math.max(1, Math.min(99, parseInt((it && it.qty) || 1, 10) || 1));
+        if (g.length >= 5) {
+          qtyByGid[g] = q;
+          compactItems.push(Object.assign({}, it));
+          if (!seen[g]) {
+            seen[g] = true;
+            gids.push(g);
+          }
         }
       }
       if (gids.length > 0) {
+        var snapshot = { ts: Date.now(), groupId: currentShareGroupKey(), ids: gids, qtyByGid: qtyByGid, items: compactItems };
         window.__ysExpectedSharedGoodsIds = gids;
+        window.__ysExpectedSharedSnapshot = snapshot;
         if (window.sessionStorage) {
-          window.sessionStorage.setItem("ys_expected_gids", JSON.stringify({ ts: Date.now(), ids: gids }));
+          window.sessionStorage.setItem("ys_expected_gids", JSON.stringify({ ts: snapshot.ts, ids: gids, qtyByGid: qtyByGid }));
+          try {
+            window.sessionStorage.setItem("ys_expected_shared_v2", JSON.stringify(snapshot));
+          } catch (_) {}
         }
       }
       return gids;
@@ -1076,29 +1122,41 @@
     }
   }
 
-  function loadExpectedSharedGoodsIds() {
+  function loadExpectedSharedSnapshot() {
     try {
-      var list = Array.isArray(window.__ysExpectedSharedGoodsIds) ? window.__ysExpectedSharedGoodsIds : null;
-      if ((!list || list.length === 0) && window.sessionStorage) {
-        var raw = window.sessionStorage.getItem("ys_expected_gids");
-        if (raw) {
-          var parsed = JSON.parse(raw);
+      var snap = window.__ysExpectedSharedSnapshot || null;
+      if (!snap && window.sessionStorage) {
+        var raw2 = window.sessionStorage.getItem("ys_expected_shared_v2") || window.sessionStorage.getItem("ys_expected_gids");
+        if (raw2) {
+          var parsed = JSON.parse(raw2);
           if (parsed && Array.isArray(parsed.ids) && (!parsed.ts || (Date.now() - parsed.ts) < 1800000)) {
-            list = parsed.ids;
+            snap = parsed;
           }
         }
       }
-      if (!list || list.length === 0) return null;
+      if (!snap || !Array.isArray(snap.ids) || snap.ids.length === 0) return null;
       var map = {};
-      for (var i = 0; i < list.length; i++) {
-        var g = String(list[i] || "").replace(/\D/g, "");
+      for (var i = 0; i < snap.ids.length; i++) {
+        var g = String(snap.ids[i] || "").replace(/\D/g, "");
         if (g.length >= 5) map[g] = true;
       }
-      return Object.keys(map).length > 0 ? map : null;
+      if (Object.keys(map).length === 0) return null;
+      return { map: map, qtyByGid: snap.qtyByGid || {}, items: Array.isArray(snap.items) ? snap.items : [] };
     } catch (_) {
       return null;
     }
   }
+
+  window.ysClearExpectedSharedSeed = function () {
+    try {
+      window.__ysExpectedSharedGoodsIds = null;
+      window.__ysExpectedSharedSnapshot = null;
+      if (window.sessionStorage) {
+        window.sessionStorage.removeItem("ys_expected_gids");
+        window.sessionStorage.removeItem("ys_expected_shared_v2");
+      }
+    } catch (_) {}
+  };
 
   function buildLiveCartResult() {
     var cfg = getCfg();
@@ -1171,13 +1229,22 @@
     if (isSharedLanding && items.length > 0) {
       saveExpectedSharedGoodsIds(items);
     } else if (isCartBag && items.length > 0) {
-      var expectedMap = loadExpectedSharedGoodsIds();
-      if (expectedMap) {
+      var expectedSnap = loadExpectedSharedSnapshot();
+      if (expectedSnap) {
         var filtered = items.filter(function (it) {
-          return it.goodsId && expectedMap[String(it.goodsId)];
+          return it.goodsId && expectedSnap.map[String(it.goodsId)];
+        }).map(function (it) {
+          var gid = String(it.goodsId || "");
+          var expectedQty = expectedSnap.qtyByGid[gid];
+          if (expectedQty && expectedQty > 0 && it.qty !== expectedQty) {
+            return Object.assign({}, it, { qty: expectedQty });
+          }
+          return it;
         });
         if (filtered.length > 0) {
           items = filtered;
+        } else if (expectedSnap.items.length > 0) {
+          items = expectedSnap.items;
         }
       }
     }
@@ -1239,7 +1306,7 @@
       if (!gid) return "NO_GROUP_ID";
       var host = String(window.location.hostname || "").toLowerCase();
       var path = String(window.location.pathname || "").toLowerCase();
-      if (host.indexOf("ar.shein.com") === -1 && host.indexOf("m.shein.com") === -1 && host.indexOf("www.shein.com") === -1) {
+      if (host.indexOf("shein.com") === -1) {
         return "WRONG_HOST";
       }
 
@@ -1407,51 +1474,86 @@
       var path = String(window.location.pathname || '').toLowerCase();
       var arPrefix = (host.indexOf('m.shein.com') !== -1 || path.indexOf('/ar') === 0) ? '/ar' : '';
 
-      // 1) Try adding items to browser cart / fetching cart info so SHEIN calculates live SAR + coupon eligibility directly
+      // 1) Fetch cart/info FIRST to prevent duplicating items or doubling qty (1 -> 2) on reload!
       var addEndpoint = arPrefix + '/bff-api/cart/add?_ver=1.1.8&_lang=ar';
       var infoEndpoints = [
         arPrefix + '/bff-api/cart/info?_ver=1.1.8&_lang=ar',
         arPrefix + '/bff-api/order/cart/info?_ver=1.1.8&_lang=ar',
         '/ar/bff-api/cart/info?_ver=1.1.8&_lang=ar'
       ];
-
-      for (var i = 0; i < seedList.length && i < 30; i++) {
-        var it = seedList[i] || {};
-        var gid = String(it.goodsId || it.goods_id || '').replace(/\D/g, '');
-        var sku = String(it.sku || it.skuCode || it.goods_sn || '').trim();
-        var qty = Math.max(1, Math.min(99, parseInt(it.qty || it.quantity || 1, 10) || 1));
-        if (!gid) continue;
-        if (sku && sku.indexOf('SH-') !== 0 && sku.indexOf('YS-') !== 0) {
-          try {
-            await fetch(addEndpoint, {
-              method: 'POST',
-              credentials: 'include',
-              headers: {
-                'Content-Type': 'application/json',
-                'AppCurrency': 'SAR',
-                'AppLanguage': 'ar'
-              },
-              body: JSON.stringify({
-                goods_id: gid,
-                sku_code: sku,
-                goods_num: qty,
-                localCountry: 'SA',
-                is_ajax: 1
-              })
-            });
-          } catch (_) {}
-        }
-      }
-
-      for (var e = 0; e < infoEndpoints.length; e++) {
+      for (var e0 = 0; e0 < infoEndpoints.length; e0++) {
         try {
-          var cResp = await fetch(infoEndpoints[e], {
+          var cResp0 = await fetch(infoEndpoints[e0], {
             credentials: 'include',
             headers: { 'AppCurrency': 'SAR', 'AppLanguage': 'ar' }
           });
-          var cText = await cResp.text();
-          storeApiEntry(infoEndpoints[e], cText);
+          var cText0 = await cResp0.text();
+          storeApiEntry(infoEndpoints[e0], cText0);
         } catch (_) {}
+      }
+      var existingCartItems = extractItemsFromApiPayloads();
+      var existingCartGids = {};
+      for (var ex = 0; ex < existingCartItems.length; ex++) {
+        if (existingCartItems[ex].goodsId) existingCartGids[existingCartItems[ex].goodsId] = true;
+      }
+      var seedSigParts = [];
+      for (var sg = 0; sg < seedList.length && sg < 30; sg++) {
+        var sgIt = seedList[sg] || {};
+        seedSigParts.push(String(sgIt.goodsId || sgIt.goods_id || '') + ':' + String(sgIt.qty || sgIt.quantity || 1));
+      }
+      var seedSigKey = 'ys_cart_added_' + seedSigParts.sort().join(',').slice(0, 140);
+      var alreadySyncedSession = Boolean(
+        (window.__ysCartAddedSigs && window.__ysCartAddedSigs[seedSigKey]) ||
+        (window.sessionStorage && window.sessionStorage.getItem(seedSigKey))
+      );
+      window.__ysCartAddedSigs = window.__ysCartAddedSigs || {};
+      window.__ysCartAddedSigs[seedSigKey] = true;
+      if (window.sessionStorage) {
+        try { window.sessionStorage.setItem(seedSigKey, '1'); } catch (_) {}
+      }
+      var addedAnyNew = false;
+      if (!alreadySyncedSession) {
+        for (var i = 0; i < seedList.length && i < 30; i++) {
+          var it = seedList[i] || {};
+          var gid = String(it.goodsId || it.goods_id || '').replace(/\D/g, '');
+          var sku = String(it.sku || it.skuCode || it.goods_sn || '').trim();
+          var qty = Math.max(1, Math.min(99, parseInt(it.qty || it.quantity || 1, 10) || 1));
+          if (!gid || existingCartGids[gid]) continue;
+          if (sku && sku.indexOf('SH-') !== 0 && sku.indexOf('YS-') !== 0) {
+            existingCartGids[gid] = true;
+            addedAnyNew = true;
+            try {
+              await fetch(addEndpoint, {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'AppCurrency': 'SAR',
+                  'AppLanguage': 'ar'
+                },
+                body: JSON.stringify({
+                  goods_id: gid,
+                  sku_code: sku,
+                  goods_num: qty,
+                  localCountry: 'SA',
+                  is_ajax: 1
+                })
+              });
+            } catch (_) {}
+          }
+        }
+      }
+      if (addedAnyNew) {
+        for (var e = 0; e < infoEndpoints.length; e++) {
+          try {
+            var cResp = await fetch(infoEndpoints[e], {
+              credentials: 'include',
+              headers: { 'AppCurrency': 'SAR', 'AppLanguage': 'ar' }
+            });
+            var cText = await cResp.text();
+            storeApiEntry(infoEndpoints[e], cText);
+          } catch (_) {}
+        }
       }
 
       // 2) Index any live cart API items found so far
@@ -1535,7 +1637,7 @@
             productUrl: liveMatch.productUrl || ('https://m.shein.com/ar/pdsearch/' + sGid + '/'),
             color: sColor || liveMatch.color,
             size: sSize || liveMatch.size,
-            qty: sQty || liveMatch.qty || 1,
+            qty: sQty > 0 ? sQty : (liveMatch.qty || 1),
             cartPriceSar: liveMatch.cartPriceSar,
             retailPriceSar: liveMatch.retailPriceSar || 0,
             isCouponEligible: seed.isCouponEligible === false ? false : (liveMatch.isCouponEligible !== false)
@@ -1585,39 +1687,34 @@
 
   window.ysTransferSharedCartAndExtract = function () {
     try {
-      var regionCheck = { isSaudi: true };
-      try {
-        regionCheck = JSON.parse(window.ysDetectStoreRegion());
-      } catch (_) {}
-      if (regionCheck && regionCheck.isSaudi === false) {
-        if (typeof window.ysForceSaudiCurrencyCookies === "function") {
-          window.ysForceSaudiCurrencyCookies();
-        }
-        if (typeof window.ysOpenCountrySettings === "function") {
-          window.ysOpenCountrySettings();
-        }
-        return "NEED_SAUDI_STORE";
-      }
-
       var href = String(window.location.href || "").toLowerCase();
       var path = String(window.location.pathname || "").toLowerCase();
       var isSharedLanding = path.indexOf("/cart/share") !== -1 || href.indexOf("/cart/share") !== -1 || href.indexOf("group_id=") !== -1;
 
       if (isSharedLanding) {
+        // Extract exclusively from the shared link response first (never mix accumulated /cart items or double qty)
+        try {
+          var seedRes = buildLiveCartResult();
+          if (seedRes && Array.isArray(seedRes.items) && seedRes.items.length > 0) {
+            saveExpectedSharedGoodsIds(seedRes.items);
+            postBridge("LIVE_CART_EXTRACTED", seedRes);
+            return "EXTRACTED_DIRECT";
+          }
+        } catch (_) {}
+        var shareTransferKey = "ys_transferred_" + (currentShareGroupKey() || path);
+        try {
+          if (window.sessionStorage && window.sessionStorage.getItem(shareTransferKey) === "1") {
+            window.ysExtractLiveCart();
+            return "EXTRACTED_DIRECT";
+          }
+        } catch (_) {}
+
         var selectAll = document.querySelector(
           "input[type=\"checkbox\"][class*=\"all\" i], [class*=\"select-all\" i] input[type=\"checkbox\"], [class*=\"check-all\" i] input[type=\"checkbox\"]"
         );
         if (selectAll && !selectAll.checked) {
           selectAll.click();
         }
-
-        // Record shared item goodsIds so /ar/cart extracts only these items cleanly (never prematurely return landing prices!)
-        try {
-          var seedRes = buildLiveCartResult();
-          if (seedRes && Array.isArray(seedRes.items) && seedRes.items.length > 0) {
-            saveExpectedSharedGoodsIds(seedRes.items);
-          }
-        } catch (_) {}
 
         var btns = document.querySelectorAll("button, a[role=\"button\"], div[role=\"button\"], span[role=\"button\"]");
         var addAllBtn = null;
@@ -1645,6 +1742,9 @@
           }
         }
         if (addAllBtn && !addAllBtn.disabled) {
+          try {
+            if (window.sessionStorage) window.sessionStorage.setItem(shareTransferKey, "1");
+          } catch (_) {}
           addAllBtn.scrollIntoView({ behavior: "smooth", block: "center" });
           addAllBtn.click();
           postBridge("SHARED_CART_TRANSFER_TRIGGERED", { url: window.location.href });

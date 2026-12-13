@@ -329,15 +329,34 @@ class CartScreenshotPriceSyncService {
       final double webPrice = _toDouble(m['web_price'] ?? m['webPrice']) > 0
           ? _toDouble(m['web_price'] ?? m['webPrice'])
           : (target?.webPriceSar ?? 0.0);
-      final double approvedPrice = _toDouble(m['approvedPrice']) > 0
-          ? _toDouble(m['approvedPrice'])
-          : webPrice;
+      final double extractedFinal = _toDouble(m['extractedFinalPrice']);
+      final String rawDecision = '${m['decision'] ?? ''}'.trim();
+      final bool isLegacyPctBlock = extractedFinal > 0 &&
+          (rawDecision == 'manual_confirmation_required' ||
+              rawDecision == 'rejected_low_ratio' ||
+              rawDecision == 'rejected_high_ratio');
+      final double approvedPrice = isLegacyPctBlock
+          ? extractedFinal
+          : (_toDouble(m['approvedPrice']) > 0
+              ? _toDouble(m['approvedPrice'])
+              : webPrice);
       final int qty = ((m['qty'] as num?)?.toInt() ?? target?.qty ?? 1)
           .clamp(1, 99);
-      final String status =
-          '${m['status'] ?? 'pending_confirmation'}'.trim() == 'matched'
-              ? 'matched'
-              : 'pending_confirmation';
+      final String status = (isLegacyPctBlock ||
+              '${m['status'] ?? 'pending_confirmation'}'.trim() == 'matched')
+          ? 'matched'
+          : 'pending_confirmation';
+      String note = '${m['note'] ?? ''}'.trim();
+      String reason = isLegacyPctBlock ? '' : '${m['reason'] ?? ''}'.trim();
+      if (status == 'matched' &&
+          note.isEmpty &&
+          webPrice > 0 &&
+          (approvedPrice - webPrice).abs() >= 0.01) {
+        final double diffPct = ((approvedPrice - webPrice) / webPrice) * 100.0;
+        final String sign = diffPct >= 0 ? '+' : '';
+        note =
+            'فرق السعر عن الويب: $sign${diffPct.toStringAsFixed(1)}% (${approvedPrice.toStringAsFixed(2)} مقابل ${webPrice.toStringAsFixed(2)} ر.س)';
+      }
 
       parsedItems.add(
         CartScreenshotMatchedItem(
@@ -357,8 +376,8 @@ class CartScreenshotPriceSyncService {
           similarityScore: _toDouble(m['similarityScore']),
           secondBestScore: _toDouble(m['secondBestScore']),
           candidateMargin: _toDouble(m['candidateMargin']),
-          reason: '${m['reason'] ?? ''}'.trim(),
-          note: '${m['note'] ?? ''}'.trim(),
+          reason: reason,
+          note: note,
           isCouponEligible: m['is_coupon_eligible'] is bool
               ? m['is_coupon_eligible'] as bool
               : (target?.isCouponEligible ?? true),
@@ -366,12 +385,11 @@ class CartScreenshotPriceSyncService {
       );
     }
 
-    final int matchedCount = (responseData['matchedCount'] as num?)?.toInt() ??
+    final int matchedCount =
         parsedItems.where((CartScreenshotMatchedItem e) => e.isMatched).length;
-    final int pendingCount = (responseData['pendingCount'] as num?)?.toInt() ??
-        parsedItems
-            .where((CartScreenshotMatchedItem e) => e.isPendingConfirmation)
-            .length;
+    final int pendingCount = parsedItems
+        .where((CartScreenshotMatchedItem e) => e.isPendingConfirmation)
+        .length;
     final double webTotalSar = _toDouble(responseData['webTotalSar']) > 0
         ? _toDouble(responseData['webTotalSar'])
         : parsedItems.fold<double>(
@@ -379,14 +397,14 @@ class CartScreenshotPriceSyncService {
             (double sum, CartScreenshotMatchedItem it) =>
                 sum + it.webPriceSar * it.qty,
           );
-    final double approvedTotalSar =
-        _toDouble(responseData['approvedTotalSar']) > 0
-            ? _toDouble(responseData['approvedTotalSar'])
-            : parsedItems.fold<double>(
-                0.0,
-                (double sum, CartScreenshotMatchedItem it) =>
-                    sum + it.approvedPriceSar * it.qty,
-              );
+    final double computedApprovedTotal = parsedItems.fold<double>(
+      0.0,
+      (double sum, CartScreenshotMatchedItem it) =>
+          sum + it.approvedPriceSar * it.qty,
+    );
+    final double approvedTotalSar = computedApprovedTotal > 0
+        ? computedApprovedTotal
+        : _toDouble(responseData['approvedTotalSar']);
 
     final String auditId = '${responseData['auditId'] ?? ''}'.trim();
     final bool reviewRequired =
