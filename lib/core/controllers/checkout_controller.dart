@@ -20,7 +20,6 @@ import '../../features/cart/application/cart_counter.dart';
 import '../services/pricing_service.dart';
 import '../services/notification_service.dart';
 import '../services/settings_service.dart';
-import '../services/wallet_service.dart';
 
 /// الحمولة المنقولة من شاشة الملخص إلى شاشة الدفع.
 class CheckoutPayload {

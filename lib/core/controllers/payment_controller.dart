@@ -19,8 +19,6 @@ import '../models/order.dart';
 import '../routes/app_routes.dart';
 import '../services/order_documents.dart';
 import '../services/order_service.dart';
-import '../services/wallet_service.dart';
-import '../services/settings_service.dart';
 import 'checkout_controller.dart';
 
 /// بيانات الحوالة كما يدخلها العميل في نافذة «بيانات الحوالة».
