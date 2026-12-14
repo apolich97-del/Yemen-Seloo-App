@@ -21,8 +21,9 @@ import '../widgets/contextual_guide_widgets.dart';
 import '../services/local_inventory_and_whatsapp.dart';
 import 'smart_sorter_camera_screen.dart';
 import 'work_guide_screen.dart';
-import '../../../core/dev/shein_probe_flag.dart';
 import 'shein_probe_screen.dart';
+import '../../admin/presentation/system_limits_screen.dart';
+import '../../support/presentation/pricing_requests_queue.dart';
 
 class V3OperationsHubScreen extends StatefulWidget {
   const V3OperationsHubScreen({super.key});
@@ -53,7 +54,9 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
   DateTime? _versionWindowStart;
 
   void _onVersionTap() {
-    if (!kSheinProbeEnabled) return;
+    final bool isAdmin = Get.isRegistered<AuthService>() &&
+        Get.find<AuthService>().isManager;
+    if (!isAdmin) return;
     final DateTime now = DateTime.now();
     if (_versionWindowStart == null ||
         now.difference(_versionWindowStart!) > const Duration(seconds: 3)) {
@@ -1689,6 +1692,37 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                     },
                     icon: const Icon(Icons.cloud_done_outlined),
                     label: const Text('حفظ إعدادات R2 والجسر'),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const PricingRequestsQueueScreen(),
+                            ),
+                          ),
+                          icon: const Icon(Icons.price_check_outlined, size: 17),
+                          label: const Text('غرفة تسعير العملاء'),
+                        ),
+                      ),
+                      if (Get.isRegistered<AuthService>() &&
+                          Get.find<AuthService>().isManager) ...<Widget>[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const SystemLimitsScreen(),
+                              ),
+                            ),
+                            icon: const Icon(Icons.tune_rounded, size: 17),
+                            label: const Text('حدود النظام والماسح'),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 8),
                   Center(

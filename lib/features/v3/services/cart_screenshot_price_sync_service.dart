@@ -461,6 +461,9 @@ class CartScreenshotPriceSyncService {
     void Function(String stageText)? onProgress,
     bool applyToStorage = true,
     String stage = 'initial_shared',
+    String source = 'screenshot',
+    String? deviceId,
+    bool allowGuest = false,
   }) async {
     if (files.isEmpty) {
       return const CartScreenshotPriceSyncResult(
@@ -495,7 +498,9 @@ class CartScreenshotPriceSyncService {
       final User? user = _firebaseAuth.currentUser;
       idToken = await user?.getIdToken();
     }
-    if (idToken == null || idToken.trim().isEmpty) {
+    final String cleanDeviceId = (deviceId ?? '').trim();
+    final bool hasToken = idToken != null && idToken.trim().isNotEmpty;
+    if (!hasToken && (!allowGuest || cleanDeviceId.isEmpty)) {
       return const CartScreenshotPriceSyncResult(
         success: false,
         message: 'يجب تسجيل الدخول أولاً لحفظ اللقطات وإتمام المطابقة.',
@@ -552,15 +557,19 @@ class CartScreenshotPriceSyncService {
     }
 
     onProgress?.call('جارٍ تحليل اللقطات ومطابقة الأسعار على الخادم...');
+    final Map<String, String> headers = <String, String>{
+      'Content-Type': 'application/json',
+      if (hasToken) 'Authorization': 'Bearer ${idToken.trim()}',
+      if (cleanDeviceId.isNotEmpty) 'X-Device-Id': cleanDeviceId,
+    };
     final http.Response res = await _httpClient
         .post(
           Uri.parse(workerUrl),
-          headers: <String, String>{
-            'Authorization': 'Bearer ${idToken.trim()}',
-            'Content-Type': 'application/json',
-          },
+          headers: headers,
           body: jsonEncode(<String, dynamic>{
+            'source': source.trim().isEmpty ? 'screenshot' : source.trim(),
             'stage': stage.trim().isEmpty ? 'initial_shared' : stage.trim(),
+            if (cleanDeviceId.isNotEmpty) 'deviceId': cleanDeviceId,
             'images': encodedImages,
             'items': targets
                 .map((ScreenshotSyncTargetItem t) => t.toServerPayload())
@@ -679,6 +688,7 @@ class CartScreenshotPriceSyncService {
         ..['_priceSource'] = hit.isMatched
             ? 'app_screenshot_matched'
             : 'web_pending_confirmation'
+        ..['_isCouponEligible'] = hit.isCouponEligible ? 'true' : 'false'
         ..['_appMatchedAt'] = DateTime.now().toIso8601String();
       if (hit.extractedFinalPrice > 0) {
         opts['_candidateAppPriceSar'] =
@@ -704,12 +714,17 @@ class CartScreenshotPriceSyncService {
         box.write('seloo_last_price_match_audit_id', result.auditId);
       }
       box.write('seloo_last_price_match_review_required', result.reviewRequired);
+      final String nowIso = DateTime.now().toIso8601String();
       box.write(
         'seloo_last_price_match_summary',
         jsonEncode(<String, dynamic>{
           'auditId': result.auditId,
+          'quoteRef': result.auditId.isNotEmpty
+              ? result.auditId
+              : 'YS-${DateTime.now().millisecondsSinceEpoch % 100000}',
           'model': result.model,
           'pricingStage': result.pricingStage,
+          'status': 'priced',
           'rejectionReasons': result.rejectionReasons,
           'review_required': result.reviewRequired,
           'storagePaths': result.storagePaths,
@@ -717,7 +732,7 @@ class CartScreenshotPriceSyncService {
           'approvedTotalSar': result.approvedTotalSar,
           'matchedCount': result.matchedCount,
           'pendingCount': result.pendingCount,
-          'matchedAt': DateTime.now().toIso8601String(),
+          'matchedAt': nowIso,
         }),
       );
       box.write('seloo_last_price_source', 'app_screenshot_matched');
@@ -821,5 +836,55 @@ class CartScreenshotPriceSyncService {
       }
     }
     return confirmed;
+  }
+
+  /// قراءة آخر ملخص مطابقة وحساب صلاحية الـ 24 ساعة.
+  static Map<String, dynamic> readLastQuoteSummary() {
+    try {
+      final dynamic raw = GetStorage().read('seloo_last_price_match_summary');
+      if (raw is String && raw.trim().isNotEmpty) {
+        final dynamic decoded = jsonDecode(raw);
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } else if (raw is Map) {
+        return Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+    return <String, dynamic>{};
+  }
+
+  static DateTime? readLastMatchedAt() {
+    final Map<String, dynamic> summary = readLastQuoteSummary();
+    final String raw = '${summary['matchedAt'] ?? ''}'.trim();
+    if (raw.isEmpty) return null;
+    return DateTime.tryParse(raw);
+  }
+
+  static String readLastQuoteRef() {
+    final Map<String, dynamic> summary = readLastQuoteSummary();
+    final String q =
+        '${summary['quoteRef'] ?? summary['auditId'] ?? ''}'.trim();
+    return q.isNotEmpty ? q : 'YS-QUOTE';
+  }
+
+  static bool isLastMatchExpired({DateTime? now}) {
+    final Map<String, dynamic> summary = readLastQuoteSummary();
+    if ('${summary['status'] ?? ''}'.trim() == 'expired') return true;
+    final DateTime? at = readLastMatchedAt();
+    if (at == null) return false;
+    final DateTime current = now ?? DateTime.now();
+    return current.difference(at) >= const Duration(hours: 24);
+  }
+
+  static Future<void> markLastMatchExpired() async {
+    try {
+      final Map<String, dynamic> summary = readLastQuoteSummary();
+      if (summary.isEmpty) return;
+      if ('${summary['status'] ?? ''}'.trim() == 'expired') return;
+      summary['status'] = 'expired';
+      await GetStorage().write(
+        'seloo_last_price_match_summary',
+        jsonEncode(summary),
+      );
+    } catch (_) {}
   }
 }

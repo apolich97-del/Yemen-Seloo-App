@@ -423,6 +423,16 @@ class OrderDetailScreen extends StatelessWidget {
     final newTitle = (p['newTitle'] ?? '').toString();
     final diffSar = (p['diffSar'] as num?)?.toDouble() ?? 0.0;
     final isStaff = Get.isRegistered<AuthService>() && Get.find<AuthService>().isStaff;
+    DateTime? oosDeadline;
+    final rawDl = p['oosDeadlineAt'];
+    if (rawDl is DateTime) {
+      oosDeadline = rawDl;
+    } else if (rawDl != null) {
+      try {
+        oosDeadline = (rawDl as dynamic).toDate() as DateTime;
+      } catch (_) {}
+    }
+    final Duration? dlRem = oosDeadline?.difference(DateTime.now());
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -461,19 +471,82 @@ class OrderDetailScreen extends StatelessWidget {
               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: T.text)),
           Text(reason, style: TextStyle(fontSize: 11, color: T.muted)),
           const SizedBox(height: 8),
+          if (dlRem != null && o.hasPendingReplacement)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: (dlRem <= Duration.zero ? T.danger : T.warning).withOpacity(.14),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                dlRem <= Duration.zero
+                    ? 'انتهت مهلة الـ 48 ساعة — يمكنك اختيار الاسترداد التلقائي للمحفظة أو إرسال بديل الآن.'
+                    : 'مهلة الاختيار: متبقي ${dlRem.inHours} ساعة (${dlRem.inMinutes % 60} دقيقة)',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  color: dlRem <= Duration.zero ? T.danger : T.warning,
+                ),
+              ),
+            ),
           if (o.hasPendingReplacement) ...[
             Text(
-              'أرسل بديلاً بنفس القيمة أو بسعر مختلف — أي زيادة تُضاف على المتبقي وأي نقص يُخصم لك أو يُضاف لمحفظتك.',
+              'اختر خلال 48 ساعة بين إرسال رابط قطعة بديلة أو استرداد القيمة (${oldTotalSar.toStringAsFixed(2)} ر.س) تلقائياً إلى محفظتك.',
               style: TextStyle(fontSize: 11, height: 1.5, color: T.text),
             ),
             const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: () => _openSubmitReplacementDialog(o, svc, oldTotalSar),
-                icon: const Icon(Icons.add_link, size: 18),
-                label: const Text('إرسال رابط / بيانات القطعة البديلة'),
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: () => _openSubmitReplacementDialog(o, svc, oldTotalSar),
+                    icon: const Icon(Icons.add_link, size: 17),
+                    label: const Text('إرسال رابط بديل',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final ok = await Get.dialog<bool>(
+                        AlertDialog(
+                          title: const Text('تأكيد الاسترداد للمحفظة'),
+                          content: Text(
+                            'سيتم إضافة ${oldTotalSar.toStringAsFixed(2)} ر.س فوراً إلى محفظتك مقابل القطعة المنتهية. هل تريد المتابعة؟',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Get.back(result: false),
+                              child: const Text('إلغاء'),
+                            ),
+                            FilledButton(
+                              onPressed: () => Get.back(result: true),
+                              child: const Text('نعم، استرد للمحفظة'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (ok == true) {
+                        try {
+                          await svc.acceptOosWalletRefund(order: o);
+                          Get.snackbar(
+                            'تم الاسترداد ✓',
+                            'أُضيفت ${oldTotalSar.toStringAsFixed(2)} ر.س إلى محفظتك.',
+                          );
+                        } catch (e) {
+                          Get.snackbar('تعذر الاسترداد', '$e');
+                        }
+                      }
+                    },
+                    icon: const Icon(Icons.account_balance_wallet_outlined, size: 17),
+                    label: const Text('استرداد تلقائي للمحفظة',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                  ),
+                ),
+              ],
             ),
           ] else if (o.hasSubmittedReplacement) ...[
             Container(
@@ -528,6 +601,9 @@ class OrderDetailScreen extends StatelessWidget {
               ),
           ] else if (o.replacementStatus == 'approved') ...[
             Text('تم اعتماد البديل: $newTitle وتحديث الفاتورة ✓',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: T.success)),
+          ] else if (o.replacementStatus == 'refunded_to_wallet') ...[
+            Text('تم استرداد قيمة القطعة المنتهية (${oldTotalSar.toStringAsFixed(2)} ر.س) إلى المحفظة ✓',
                 style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: T.success)),
           ],
         ],

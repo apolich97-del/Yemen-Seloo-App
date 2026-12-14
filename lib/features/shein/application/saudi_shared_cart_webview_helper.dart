@@ -293,6 +293,9 @@ class SaudiSharedCartWebViewHelper {
             '_webPriceSar': price.toStringAsFixed(2),
             '_priceMatchStatus': 'none',
             '_isCouponEligible': isCouponEligible ? 'true' : 'false',
+            if (m['isLimitedStock'] == true) '_isLimitedStock': 'true',
+            if ('${m['stockHint'] ?? ''}'.trim().isNotEmpty)
+              '_stockHint': '${m['stockHint']}'.trim(),
             if (pageUrl.isNotEmpty) '_saudiSourceUrl': saudiOrigin,
           },
           sourceStore: 'SHEIN',

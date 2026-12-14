@@ -1,13 +1,18 @@
 import { createRemoteJWKSet, jwtVerify, SignJWT, importPKCS8 } from 'jose';
 import {
+  DEFAULT_SYSTEM_LIMITS,
   GEMINI_EXTRACTION_PROMPT,
   GEMINI_PRICE_MATCH_MODEL,
   GEMINI_RESPONSE_SCHEMA,
+  evaluateGoldenTrialWorker,
+  evaluateQuotaRequest,
   extractPageFromPayload,
+  resolveQuotaTier,
   round2,
   runPriceMatchPipeline,
   sanitizePageFields,
   sanitizeScanItems,
+  sanitizeSystemLimits,
 } from './price_match_core.mjs';
 
 const FIREBASE_JWKS = createRemoteJWKSet(
@@ -23,7 +28,7 @@ function corsHeaders(origin = '*') {
   return {
     'Access-Control-Allow-Origin': origin || '*',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Device-Id',
     'Access-Control-Max-Age': '86400',
   };
 }
@@ -139,8 +144,72 @@ function toFirestoreFields(obj) {
   return fields;
 }
 
-async function createFirestoreDoc(projectId, accessToken, docPath, fieldsObj) {
+function fromFirestoreValue(val) {
+  if (!val || typeof val !== 'object') return null;
+  if ('nullValue' in val) return null;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('timestampValue' in val) return String(val.timestampValue);
+  if ('arrayValue' in val) {
+    const arr = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return arr.map((x) => fromFirestoreValue(x));
+  }
+  if ('mapValue' in val) {
+    const out = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function fromFirestoreFields(fieldsObj) {
+  const out = {};
+  for (const [k, v] of Object.entries(fieldsObj || {})) {
+    out[k] = fromFirestoreValue(v);
+  }
+  return out;
+}
+
+async function getFirestoreDoc(projectId, accessToken, docPath) {
   const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${docPath}`;
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) return null;
+  const json = await res.json();
+  return fromFirestoreFields(json?.fields || {});
+}
+
+let _cachedLimits = null;
+let _cachedLimitsAtMs = 0;
+
+async function getCachedSystemLimits(projectId, accessToken) {
+  const now = Date.now();
+  if (_cachedLimits && now - _cachedLimitsAtMs < 5 * 60 * 1000) {
+    return _cachedLimits;
+  }
+  if (!accessToken) return DEFAULT_SYSTEM_LIMITS;
+  const doc = await getFirestoreDoc(projectId, accessToken, 'app_config/system_limits');
+  _cachedLimits = sanitizeSystemLimits(doc || DEFAULT_SYSTEM_LIMITS);
+  _cachedLimitsAtMs = now;
+  return _cachedLimits;
+}
+
+async function createFirestoreDoc(projectId, accessToken, docPath, fieldsObj, updateMaskFields = null) {
+  let url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${docPath}`;
+  if (Array.isArray(updateMaskFields) && updateMaskFields.length > 0) {
+    const qs = updateMaskFields
+      .map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`)
+      .join('&');
+    url += `?${qs}`;
+  }
   const res = await fetch(url, {
     method: 'PATCH',
     headers: {
@@ -171,31 +240,41 @@ export default {
       return jsonResponse({ error: 'Missing GEMINI_API_KEY secret on server' }, 500, origin);
     }
 
-    const authHeader = request.headers.get('Authorization') || '';
-    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!idToken) {
-      return jsonResponse({ error: 'يجب تسجيل الدخول لإتمام مطابقة أسعار التطبيق.' }, 401, origin);
-    }
-
-    let uid = '';
-    try {
-      const { payload } = await jwtVerify(idToken, FIREBASE_JWKS, {
-        issuer: `https://securetoken.google.com/${projectId}`,
-        audience: projectId,
-      });
-      if (!payload.sub) {
-        return jsonResponse({ error: 'Invalid Firebase token subject' }, 401, origin);
-      }
-      uid = String(payload.sub);
-    } catch {
-      return jsonResponse({ error: 'جلسة الدخول غير صالحة — أعد تسجيل الدخول.' }, 401, origin);
-    }
-
     let bodyJson;
     try {
       bodyJson = await request.json();
     } catch {
       return jsonResponse({ error: 'Invalid JSON request body' }, 400, origin);
+    }
+
+    const authHeader = request.headers.get('Authorization') || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const rawDeviceId = String(
+      request.headers.get('X-Device-Id') || bodyJson?.deviceId || ''
+    )
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '');
+
+    let uid = '';
+    let isGuest = false;
+    if (idToken) {
+      try {
+        const { payload } = await jwtVerify(idToken, FIREBASE_JWKS, {
+          issuer: `https://securetoken.google.com/${projectId}`,
+          audience: projectId,
+        });
+        if (!payload.sub) {
+          return jsonResponse({ error: 'Invalid Firebase token subject' }, 401, origin);
+        }
+        uid = String(payload.sub);
+      } catch {
+        return jsonResponse({ error: 'جلسة الدخول غير صالحة — أعد تسجيل الدخول.' }, 401, origin);
+      }
+    } else if (rawDeviceId.length >= 8) {
+      isGuest = true;
+      uid = `guest_${rawDeviceId.slice(0, 64)}`;
+    } else {
+      return jsonResponse({ error: 'يجب تسجيل الدخول أو إرسال معرف جهاز صالح للمطابقة.' }, 401, origin);
     }
 
     // مصدر الالتقاط: screenshot (افتراضي) أو accessibility (ماسح شجرة وصول شي إن).
@@ -240,6 +319,68 @@ export default {
 
     if (targets.length === 0) {
       return jsonResponse({ error: 'لا توجد عناصر صالحة في السلة للمطابقة.' }, 400, origin);
+    }
+
+    const auditEnabled = Boolean(env.FIREBASE_SERVICE_ACCOUNT);
+    const accessToken = auditEnabled ? await getGoogleAccessToken(env.FIREBASE_SERVICE_ACCOUNT) : '';
+    const limitsCfg = await getCachedSystemLimits(projectId, accessToken);
+    const totalPieces = targets.reduce((sum, t) => sum + t.qty, 0);
+    const totalWebSar = targets.reduce((sum, t) => sum + t.webPrice * t.qty, 0);
+
+    let userDoc = null;
+    let tier = 'guest';
+    let quotaCheck = { allowed: true, unlimited: true, nextQuotaDoc: null };
+    let trialDecision = { allowed: true, shouldDecrement: false };
+    const quotaDocId = isGuest
+      ? `guest_${rawDeviceId.slice(0, 64)}`
+      : `user_${uid}`;
+
+    if (auditEnabled) {
+      if (!isGuest) {
+        userDoc = await getFirestoreDoc(projectId, accessToken, `users/${uid}`);
+      }
+      tier = resolveQuotaTier(userDoc, isGuest);
+      if (source === 'floating_scanner' || bodyJson?.useGoldenTrial === true) {
+        trialDecision = evaluateGoldenTrialWorker({
+          tier,
+          userDoc,
+          nowMs: Date.now(),
+          limits: limitsCfg,
+        });
+        if (!trialDecision.allowed) {
+          return jsonResponse(
+            {
+              error: trialDecision.reason,
+              code: 'GOLDEN_TRIAL_EXHAUSTED',
+            },
+            403,
+            origin
+          );
+        }
+      }
+      const existingQuota = await getFirestoreDoc(
+        projectId,
+        accessToken,
+        `price_match_quotas/${quotaDocId}`
+      );
+      quotaCheck = evaluateQuotaRequest({
+        tier,
+        itemCount: totalPieces,
+        webTotalSar: totalWebSar,
+        quotaDoc: existingQuota,
+        nowMs: Date.now(),
+        limits: limitsCfg,
+      });
+      if (!quotaCheck.allowed) {
+        return jsonResponse(
+          {
+            error: quotaCheck.reason,
+            code: quotaCheck.code,
+          },
+          quotaCheck.status || 429,
+          origin
+        );
+      }
     }
 
     let extractedItems;
@@ -310,8 +451,6 @@ export default {
       page,
     });
     const storagePaths = [];
-    const auditEnabled = Boolean(env.FIREBASE_SERVICE_ACCOUNT);
-    const accessToken = auditEnabled ? await getGoogleAccessToken(env.FIREBASE_SERVICE_ACCOUNT) : '';
     const createdAtIso = new Date().toISOString();
 
     for (let i = 0; auditEnabled && i < images.length; i++) {
@@ -357,6 +496,23 @@ export default {
         `price_match_audits/${auditId}`,
         auditFields
       );
+      if (quotaCheck.nextQuotaDoc) {
+        await createFirestoreDoc(
+          projectId,
+          accessToken,
+          `price_match_quotas/${quotaDocId}`,
+          toFirestoreFields(quotaCheck.nextQuotaDoc)
+        );
+      }
+      if (!isGuest && trialDecision.shouldDecrement && Number.isInteger(trialDecision.nextUsesLeft)) {
+        await createFirestoreDoc(
+          projectId,
+          accessToken,
+          `users/${uid}`,
+          toFirestoreFields({ goldenTrialUsesLeft: trialDecision.nextUsesLeft }),
+          ['goldenTrialUsesLeft']
+        );
+      }
     }
 
     return jsonResponse(

@@ -619,3 +619,223 @@ export function evaluateFinalApproval(page, approvedTotalSar) {
     page: safe,
   };
 }
+
+
+export const LOCKED_SCANNER_MESSAGE =
+  'الماسح العائم حصري لمناديب يمن سيلو المعتمدين. واصل طلبك لتنضم للنخبة!';
+
+export const DEFAULT_SYSTEM_LIMITS = Object.freeze({
+  guestMaxPer24h: 3,
+  guestMaxItems: 10,
+  guestMaxTotalSar: 300,
+  newCustomerMaxPerDay: 3,
+  newCustomerMaxItems: 10,
+  newCustomerMaxTotalSar: 300,
+  activeCustomerMaxPerDay: 10,
+  activeCustomerMaxItems: 25,
+  activeCustomerMaxTotalSar: 1000,
+  goldenTrialHours: 48,
+  goldenTrialMaxUses: 3,
+});
+
+export function sanitizeSystemLimits(raw) {
+  const r = raw || {};
+  const num = (val, fallback, min, max) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  return {
+    guestMaxPer24h: Math.round(num(r.guestMaxPer24h, DEFAULT_SYSTEM_LIMITS.guestMaxPer24h, 1, 100)),
+    guestMaxItems: Math.round(num(r.guestMaxItems, DEFAULT_SYSTEM_LIMITS.guestMaxItems, 1, 100)),
+    guestMaxTotalSar: round2(num(r.guestMaxTotalSar, DEFAULT_SYSTEM_LIMITS.guestMaxTotalSar, 50, 50000)),
+    newCustomerMaxPerDay: Math.round(num(r.newCustomerMaxPerDay, DEFAULT_SYSTEM_LIMITS.newCustomerMaxPerDay, 1, 100)),
+    newCustomerMaxItems: Math.round(num(r.newCustomerMaxItems, DEFAULT_SYSTEM_LIMITS.newCustomerMaxItems, 1, 100)),
+    newCustomerMaxTotalSar: round2(num(r.newCustomerMaxTotalSar, DEFAULT_SYSTEM_LIMITS.newCustomerMaxTotalSar, 50, 50000)),
+    activeCustomerMaxPerDay: Math.round(num(r.activeCustomerMaxPerDay, DEFAULT_SYSTEM_LIMITS.activeCustomerMaxPerDay, 1, 500)),
+    activeCustomerMaxItems: Math.round(num(r.activeCustomerMaxItems, DEFAULT_SYSTEM_LIMITS.activeCustomerMaxItems, 1, 200)),
+    activeCustomerMaxTotalSar: round2(num(r.activeCustomerMaxTotalSar, DEFAULT_SYSTEM_LIMITS.activeCustomerMaxTotalSar, 100, 100000)),
+    goldenTrialHours: Math.round(num(r.goldenTrialHours, DEFAULT_SYSTEM_LIMITS.goldenTrialHours, 1, 720)),
+    goldenTrialMaxUses: Math.round(num(r.goldenTrialMaxUses, DEFAULT_SYSTEM_LIMITS.goldenTrialMaxUses, 1, 20)),
+  };
+}
+
+const STAFF_ROLES = new Set([
+  'admin',
+  'manager',
+  'owner',
+  'cs',
+  'support',
+  'splitter',
+  'divider',
+  'couponer',
+  'uploader',
+]);
+
+export function resolveQuotaTier(userDoc, isGuest = false) {
+  if (isGuest || !userDoc) return 'guest';
+  const role = String(userDoc.role ?? '').trim().toLowerCase();
+  const roles = Array.isArray(userDoc.roles)
+    ? userDoc.roles.map((r) => String(r ?? '').trim().toLowerCase())
+    : [];
+  if (STAFF_ROLES.has(role) || roles.some((r) => STAFF_ROLES.has(r))) {
+    return 'staff';
+  }
+  if (userDoc.customerTier === 'vip_delegate' || userDoc.isScannerUnlocked === true) {
+    return 'vip_delegate';
+  }
+  const purchased = Number(userDoc.totalPurchasedSar) || 0;
+  if (userDoc.hasPaidOrder === true || purchased > 0) {
+    return 'active_customer';
+  }
+  return 'new_customer';
+}
+
+export function yemenDayKey(nowMs = Date.now()) {
+  const yemenMs = nowMs + 3 * 3600 * 1000;
+  return new Date(yemenMs).toISOString().slice(0, 10);
+}
+
+export function evaluateQuotaRequest({
+  tier,
+  itemCount,
+  webTotalSar,
+  quotaDoc = null,
+  nowMs = Date.now(),
+  limits = DEFAULT_SYSTEM_LIMITS,
+}) {
+  const cfg = sanitizeSystemLimits(limits);
+  if (tier === 'staff' || tier === 'vip_delegate') {
+    return {
+      allowed: true,
+      unlimited: true,
+      nextQuotaDoc: null,
+    };
+  }
+
+  const pieces = Math.max(0, Number(itemCount) || 0);
+  const totalSar = round2(Math.max(0, Number(webTotalSar) || 0));
+
+  if (tier === 'guest') {
+    if (pieces > cfg.guestMaxItems) {
+      return {
+        allowed: false,
+        status: 429,
+        code: 'ITEM_LIMIT_EXCEEDED',
+        reason: `الحد الأقصى للقطع لحساب الزائر هو ${cfg.guestMaxItems} قطعة.`,
+      };
+    }
+    if (totalSar > cfg.guestMaxTotalSar + 0.01) {
+      return {
+        allowed: false,
+        status: 429,
+        code: 'TOTAL_LIMIT_EXCEEDED',
+        reason: `الحد الأقصى للسلة لحساب الزائر هو ${cfg.guestMaxTotalSar} ر.س.`,
+      };
+    }
+    const prevStart = Number(quotaDoc?.windowStartMs) || 0;
+    const within24h = prevStart > 0 && nowMs - prevStart < 24 * 3600 * 1000;
+    const prevCount = within24h ? Math.max(0, Number(quotaDoc?.count) || 0) : 0;
+    if (prevCount >= cfg.guestMaxPer24h) {
+      return {
+        allowed: false,
+        status: 429,
+        code: 'DAILY_QUOTA_EXCEEDED',
+        reason: `تم بلوغ حد المحاولات للزائر (${cfg.guestMaxPer24h} خلال 24 ساعة).`,
+      };
+    }
+    return {
+      allowed: true,
+      unlimited: false,
+      nextQuotaDoc: {
+        tier,
+        windowStartMs: within24h ? prevStart : nowMs,
+        count: prevCount + 1,
+        updatedAtMs: nowMs,
+      },
+    };
+  }
+
+  const maxItems =
+    tier === 'active_customer' ? cfg.activeCustomerMaxItems : cfg.newCustomerMaxItems;
+  const maxSar =
+    tier === 'active_customer' ? cfg.activeCustomerMaxTotalSar : cfg.newCustomerMaxTotalSar;
+  const maxPerDay =
+    tier === 'active_customer' ? cfg.activeCustomerMaxPerDay : cfg.newCustomerMaxPerDay;
+  const label = tier === 'active_customer' ? 'العميل النشط' : 'الحساب الجديد';
+
+  if (pieces > maxItems) {
+    return {
+      allowed: false,
+      status: 429,
+      code: 'ITEM_LIMIT_EXCEEDED',
+      reason: `الحد الأقصى للقطع في ${label} هو ${maxItems} قطعة — أرسل الطلب لخدمة العملاء.`,
+    };
+  }
+  if (totalSar > maxSar + 0.01) {
+    return {
+      allowed: false,
+      status: 429,
+      code: 'TOTAL_LIMIT_EXCEEDED',
+      reason: `الحد الأقصى للسلة في ${label} هو ${maxSar} ر.س — أرسل الطلب لخدمة العملاء.`,
+    };
+  }
+
+  const todayKey = yemenDayKey(nowMs);
+  const sameDay = String(quotaDoc?.dayKey ?? '') === todayKey;
+  const prevCount = sameDay ? Math.max(0, Number(quotaDoc?.count) || 0) : 0;
+  if (prevCount >= maxPerDay) {
+    return {
+      allowed: false,
+      status: 429,
+      code: 'DAILY_QUOTA_EXCEEDED',
+      reason: `تم بلوغ الحد اليومي في ${label} (${maxPerDay} محاولات يومياً) — أرسل الطلب لخدمة العملاء.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    unlimited: false,
+    nextQuotaDoc: {
+      tier,
+      dayKey: todayKey,
+      count: prevCount + 1,
+      updatedAtMs: nowMs,
+    },
+  };
+}
+
+export function evaluateGoldenTrialWorker({
+  tier,
+  userDoc,
+  nowMs = Date.now(),
+  limits = DEFAULT_SYSTEM_LIMITS,
+}) {
+  const cfg = sanitizeSystemLimits(limits);
+  if (tier === 'staff' || tier === 'vip_delegate') {
+    return { allowed: true, shouldDecrement: false };
+  }
+  if (tier === 'guest' || !userDoc) {
+    return { allowed: false, reason: LOCKED_SCANNER_MESSAGE };
+  }
+  const usesLeft = Math.max(0, Math.round(Number(userDoc.goldenTrialUsesLeft) || 0));
+  const rawStart = userDoc.trialStartedAt || userDoc.createdAt;
+  const startMs =
+    typeof rawStart === 'number'
+      ? rawStart
+      : rawStart
+        ? Date.parse(String(rawStart))
+        : NaN;
+  if (!Number.isFinite(startMs) || usesLeft <= 0) {
+    return { allowed: false, reason: LOCKED_SCANNER_MESSAGE };
+  }
+  const expiresMs = startMs + cfg.goldenTrialHours * 3600 * 1000;
+  if (nowMs > expiresMs) {
+    return { allowed: false, reason: LOCKED_SCANNER_MESSAGE };
+  }
+  return {
+    allowed: true,
+    shouldDecrement: true,
+    nextUsesLeft: usesLeft - 1,
+  };
+}

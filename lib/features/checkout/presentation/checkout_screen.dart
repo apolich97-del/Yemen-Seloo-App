@@ -100,6 +100,8 @@ class CheckoutScreen extends GetView<CheckoutController> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Obx(() {
             final est = controller.estimate.value;
+            final walletLocal = est == null ? 0.0 : controller.walletUsedLocalFor(est);
+            final netDue = est == null ? 0.0 : controller.netTotalLocalFor(est);
             return Row(
               children: [
                 Expanded(
@@ -107,17 +109,28 @@ class CheckoutScreen extends GetView<CheckoutController> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('الإجمالي النهائي',
-                          style: TextStyle(fontSize: 12, color: AppColors.muted)),
+                      Text(
+                        walletLocal > 0 ? 'المطلوب بعد المحفظة' : 'الإجمالي النهائي',
+                        style: const TextStyle(fontSize: 12, color: AppColors.muted),
+                      ),
                       Text(
                         est == null
                             ? '—'
-                            : formatMoney(est.totalLocal, est.currency),
+                            : formatMoney(netDue, est.currency),
                         style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w900,
                             color: T.primary),
                       ),
+                      if (est != null && walletLocal > 0)
+                        Text(
+                          'الإجمالي ${formatMoney(est.totalLocal, est.currency)} − المحفظة ${formatMoney(walletLocal, est.currency)}',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.muted,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -832,20 +845,64 @@ class CheckoutScreen extends GetView<CheckoutController> {
                 color: AppColors.primary.withOpacity(.06),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: Row(
-                children: [
-                  const Text('الإجمالي النهائي',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-                  const Spacer(),
-                  Text(
-                    formatMoney(e.totalLocal, c),
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w900,
-                      color: T.primary,
-                    ),
-                  ),
-                ],
+              child: Builder(
+                builder: (_) {
+                  final walletLocal = controller.walletUsedLocalFor(e);
+                  final netDue = controller.netTotalLocalFor(e);
+                  return Column(
+                    children: [
+                      Row(
+                        children: [
+                          const Text('الإجمالي',
+                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+                          const Spacer(),
+                          Text(
+                            formatMoney(e.totalLocal, c),
+                            style: TextStyle(
+                              fontSize: walletLocal > 0 ? 15 : 20,
+                              fontWeight: FontWeight.w900,
+                              color: T.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (walletLocal > 0) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const Text('خصم المحفظة',
+                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF059669))),
+                            const Spacer(),
+                            Text(
+                              '- ${formatMoney(walletLocal, c)}',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF059669),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 14),
+                        Row(
+                          children: [
+                            const Text('المطلوب للدفع',
+                                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900)),
+                            const Spacer(),
+                            Text(
+                              formatMoney(netDue, c),
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w900,
+                                color: T.primary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  );
+                },
               ),
             ),
             if (c != AppCurrency.sar)
@@ -900,12 +957,13 @@ class CheckoutScreen extends GetView<CheckoutController> {
   Widget _walletCard(BuildContext context) {
     final controller = Get.find<CheckoutController>();
     final wallet = Get.put(WalletService(), permanent: false);
-    final amount = TextEditingController();
     return StreamBuilder<Map<String, dynamic>?>(
       stream: wallet.watch(),
       builder: (context, snap) {
         final bal = ((snap.data?['balanceSar'] as num?) ?? 0).toDouble();
         if (bal <= 0) return const SizedBox.shrink();
+        final orderTotalSar = controller.estimate.value?.totalSar ?? bal;
+        final maxAllowedSar = bal < orderTotalSar ? bal : orderTotalSar;
         return Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -933,23 +991,26 @@ class CheckoutScreen extends GetView<CheckoutController> {
               Row(children: [
                 Expanded(
                   child: TextField(
-                    controller: amount,
-                    keyboardType: TextInputType.number,
+                    controller: controller.walletAmountCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
                     onChanged: (v) {
                       final x = double.tryParse(v.trim()) ?? 0;
-                      controller.walletUseSar.value =
-                          x > bal ? bal : (x < 0 ? 0 : x);
+                      controller.walletUseSar.value = x > maxAllowedSar
+                          ? maxAllowedSar
+                          : (x < 0 ? 0 : x);
                     },
                     decoration: const InputDecoration(
-                        labelText: 'المبلغ المخصوم (اختياري)',
+                        labelText: 'المبلغ المخصوم بالر.س (اختياري)',
                         isDense: true),
                   ),
                 ),
                 const SizedBox(width: 8),
                 TextButton(
                   onPressed: () {
-                    amount.text = bal.toStringAsFixed(2);
-                    controller.walletUseSar.value = bal;
+                    controller.walletAmountCtrl.text =
+                        maxAllowedSar.toStringAsFixed(2);
+                    controller.walletUseSar.value = maxAllowedSar;
                   },
                   child: const Text('الكل', style: TextStyle(fontSize: 11)),
                 ),

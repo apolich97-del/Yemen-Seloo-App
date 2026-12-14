@@ -90,6 +90,8 @@ class CartItem {
   String get priceMatchDecision => (options['_priceMatchDecision'] ?? '').trim();
   String get priceMatchReason => (options['_priceMatchReason'] ?? '').trim();
   String get priceMatchNote => (options['_priceMatchNote'] ?? '').trim();
+  bool get isLimitedStock => options['_isLimitedStock'] == 'true';
+  String get stockHint => (options['_stockHint'] ?? '').trim();
 
   bool get hasDiscount => retailPriceSar > sourcePrice + 0.01;
 

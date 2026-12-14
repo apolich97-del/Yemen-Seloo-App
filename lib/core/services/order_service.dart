@@ -17,6 +17,7 @@ import 'pricing_service.dart';
 import 'auth_service.dart';
 import 'settings_service.dart';
 import 'vip_delegate_service.dart';
+import '../../features/v3/services/fcm_worker_client.dart';
 
 /// مرجع الطلب المُرسل: معرّف المستند + رقم الطلب الفريد (YS...).
 class SubmittedOrderRef {
@@ -137,6 +138,7 @@ class OrderService extends GetxService {
     PriceEstimate? estimate,
     String paymentPlan = 'full',
     double upfrontPercent = 100,
+    double walletUseSar = 0,
     Map<String, dynamic> shipping = const <String, dynamic>{},
   }) async {
     if (lines.isEmpty) throw 'السلة فارغة';
@@ -144,25 +146,44 @@ class OrderService extends GetxService {
     final e = estimate;
     final ref = _db.collection('orders').doc();
     final orderNo = await _nextOrderNo(_uid);
-    final st = payment != null ? 'verifying' : 'unpaid';
+    final double requestedWalletSar = double.parse(
+      walletUseSar.clamp(0.0, e.totalSar).toStringAsFixed(2),
+    );
+    final double walletUsedLocal = requestedWalletSar > 0
+        ? roundMoney(requestedWalletSar * e.rate, currency)
+            .clamp(0.0, e.totalLocal)
+        : 0.0;
+    final double netTotalLocal =
+        (e.totalLocal - walletUsedLocal).clamp(0.0, double.infinity);
+    final bool fullyPaidByWallet =
+        requestedWalletSar > 0 && netTotalLocal <= 0.01;
+    final st = fullyPaidByWallet
+        ? 'paid'
+        : (payment != null ? 'verifying' : 'unpaid');
     final pieces = lines.fold<int>(0, (s, l) => s + l.qty);
     final perPiece = (commission?['perPieceSar'] as num?)?.toDouble() ?? 0;
 
     final isDeferred = paymentPlan == 'half_deferred';
     final upfrontLocal = isDeferred
-        ? roundMoney(e.totalLocal * (upfrontPercent / 100), currency)
-        : e.totalLocal;
-    final paidLocal = payment == null ? 0.0 : upfrontLocal;
-    final remainingLocal = payment == null ? e.totalLocal : (e.totalLocal - paidLocal);
+        ? roundMoney(netTotalLocal * (upfrontPercent / 100), currency)
+        : netTotalLocal;
+    final paidLocal = fullyPaidByWallet
+        ? e.totalLocal
+        : (payment == null ? walletUsedLocal : (walletUsedLocal + upfrontLocal));
+    final remainingLocal =
+        (e.totalLocal - paidLocal).clamp(0.0, double.infinity);
     final appliedCoupon = (e.couponCode.isNotEmpty ? e.couponCode : couponCode)
         .trim()
         .toUpperCase();
 
     String matchAuditId = '';
+    String activePricingRequestId = '';
     Map<String, dynamic> matchSummary = <String, dynamic>{};
     try {
       final box = GetStorage();
       matchAuditId = (box.read('seloo_last_price_match_audit_id') ?? '').toString().trim();
+      activePricingRequestId =
+          (box.read('seloo_active_pricing_request_id') ?? '').toString().trim();
       final rawSummary = box.read('seloo_last_price_match_summary');
       if (rawSummary is String && rawSummary.trim().isNotEmpty) {
         final decoded = jsonDecode(rawSummary);
@@ -237,6 +258,11 @@ class OrderService extends GetxService {
       if (e.itemDiscounts.isNotEmpty) 'itemDiscounts': e.itemDiscounts,
       'totalSar': e.totalSar,
       'totalLocal': e.totalLocal,
+      'walletUsedSar': requestedWalletSar,
+      'walletUsedLocal': walletUsedLocal,
+      'netDueLocal': netTotalLocal,
+      if (activePricingRequestId.isNotEmpty)
+        'pricingRequestId': activePricingRequestId,
       'paymentPlan': paymentPlan,
       'upfrontDueLocal': upfrontLocal,
       'paidTotalLocal': paidLocal,
@@ -270,55 +296,122 @@ class OrderService extends GetxService {
       'updatedAt': FieldValue.serverTimestamp(),
     };
 
-    if (appliedCoupon.isNotEmpty && e.discountSar > 0) {
-      final cRef = _db.collection('coupons').doc(appliedCoupon);
-      final uRef = _db
-          .collection('coupon_usage')
-          .doc(appliedCoupon)
-          .collection('users')
-          .doc(_uid);
+    final bool hasCoupon = appliedCoupon.isNotEmpty && e.discountSar > 0;
+    final bool hasWalletDebit = requestedWalletSar > 0;
+
+    if (hasCoupon || hasWalletDebit) {
+      final cRef = hasCoupon ? _db.collection('coupons').doc(appliedCoupon) : null;
+      final uRef = hasCoupon
+          ? _db
+              .collection('coupon_usage')
+              .doc(appliedCoupon)
+              .collection('users')
+              .doc(_uid)
+          : null;
+      final wRef = hasWalletDebit ? _db.collection('wallets').doc(_uid) : null;
+      final wTxRef = hasWalletDebit ? _db.collection('wallet_transactions').doc() : null;
+
       await _db.runTransaction((tx) async {
-        final cSnap = await tx.get(cRef);
-        if (!cSnap.exists) {
-          throw 'الكوبون $appliedCoupon غير موجود أو تم حذفه';
+        Coupon? c;
+        int prevUserCount = 0;
+        bool uSnapExists = false;
+        if (hasCoupon && cRef != null && uRef != null) {
+          final cSnap = await tx.get(cRef);
+          if (!cSnap.exists) {
+            throw 'الكوبون $appliedCoupon غير موجود أو تم حذفه';
+          }
+          c = Coupon.fromMap(appliedCoupon, cSnap.data()!);
+          if (!c.active) {
+            throw 'الكوبون $appliedCoupon غير مُفعّل حالياً';
+          }
+          if (c.expiresAt != null && c.expiresAt!.isBefore(DateTime.now())) {
+            throw 'انتهت صلاحية الكوبون $appliedCoupon';
+          }
+          if (c.maxUses > 0 && c.usedCount >= c.maxUses) {
+            throw 'تم استنفاد الحد الأقصى لاستخدام الكوبون $appliedCoupon';
+          }
+          final uSnap = await tx.get(uRef);
+          uSnapExists = uSnap.exists;
+          prevUserCount = ((uSnap.data()?['count'] as num?)?.toInt() ?? 0);
+          if (c.maxUsesPerUser > 0 && prevUserCount >= c.maxUsesPerUser) {
+            throw 'تجاوزت الحد المسموح لاستخدام الكوبون $appliedCoupon';
+          }
         }
-        final c = Coupon.fromMap(appliedCoupon, cSnap.data()!);
-        if (!c.active) {
-          throw 'الكوبون $appliedCoupon غير مُفعّل حالياً';
+
+        double walletBefore = 0.0;
+        double walletAfter = 0.0;
+        if (hasWalletDebit && wRef != null) {
+          final wSnap = await tx.get(wRef);
+          walletBefore =
+              ((wSnap.data()?['balanceSar'] as num?) ?? 0).toDouble();
+          if (walletBefore + 0.001 < requestedWalletSar) {
+            throw 'رصيد المحفظة غير كافٍ للخصم المطلوب (${walletBefore.toStringAsFixed(2)} ر.س متاح)';
+          }
+          final double rawAfter = walletBefore - requestedWalletSar;
+          walletAfter = double.parse(
+            (rawAfter < 0 ? 0.0 : rawAfter).toStringAsFixed(2),
+          );
         }
-        if (c.expiresAt != null && c.expiresAt!.isBefore(DateTime.now())) {
-          throw 'انتهت صلاحية الكوبون $appliedCoupon';
-        }
-        if (c.maxUses > 0 && c.usedCount >= c.maxUses) {
-          throw 'تم استنفاد الحد الأقصى لاستخدام الكوبون $appliedCoupon';
-        }
-        final uSnap = await tx.get(uRef);
-        final prevUserCount = ((uSnap.data()?['count'] as num?)?.toInt() ?? 0);
-        if (c.maxUsesPerUser > 0 && prevUserCount >= c.maxUsesPerUser) {
-          throw 'تجاوزت الحد المسموح لاستخدام الكوبون $appliedCoupon';
-        }
+
         tx.set(ref, orderData);
-        tx.update(cRef, {
-          'usedCount': c.usedCount + 1,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-        if (!uSnap.exists) {
-          tx.set(uRef, {
-            'userId': _uid,
-            'count': 1,
-            'lastOrderNo': orderNo,
+
+        if (hasCoupon && cRef != null && uRef != null && c != null) {
+          tx.update(cRef, {
+            'usedCount': c.usedCount + 1,
             'updatedAt': FieldValue.serverTimestamp(),
           });
-        } else {
-          tx.update(uRef, {
-            'count': prevUserCount + 1,
-            'lastOrderNo': orderNo,
+          if (!uSnapExists) {
+            tx.set(uRef, {
+              'userId': _uid,
+              'count': 1,
+              'lastOrderNo': orderNo,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          } else {
+            tx.update(uRef, {
+              'count': prevUserCount + 1,
+              'lastOrderNo': orderNo,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          }
+        }
+
+        if (hasWalletDebit && wRef != null && wTxRef != null) {
+          tx.set(wRef, {
+            'userId': _uid,
+            'balanceSar': walletAfter,
             'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+          tx.set(wTxRef, {
+            'userId': _uid,
+            'type': 'debit',
+            'amountSar': requestedWalletSar,
+            'amountLocal': walletUsedLocal,
+            'balanceBeforeSar': walletBefore,
+            'balanceAfterSar': walletAfter,
+            'orderId': ref.id,
+            'orderNo': orderNo,
+            'note': 'خصم من المحفظة — طلب $orderNo',
+            'byName': 'العميل',
+            'createdAt': FieldValue.serverTimestamp(),
           });
         }
       });
     } else {
       await ref.set(orderData);
+    }
+
+    if (activePricingRequestId.isNotEmpty) {
+      try {
+        await _db.collection('pricing_requests').doc(activePricingRequestId).update({
+          'status': 'confirmed',
+          'orderId': ref.id,
+          'orderNo': orderNo,
+          'confirmedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        await GetStorage().remove('seloo_active_pricing_request_id');
+      } catch (_) {}
     }
     // تحديث آخر نشاط وتفاصيل العميل في قاعدة بيانات عملاء يمن سيلو تلقائياً
     try {
@@ -893,6 +986,7 @@ class OrderService extends GetxService {
       for (int i = 0; i < order.items.length; i++)
         i == itemIndex ? order.items[i].copyWith(stockStatus: 'out_of_stock') : order.items[i],
     ];
+    final DateTime oosDeadline = DateTime.now().add(const Duration(hours: 48));
     final proposal = {
       'targetIndex': itemIndex,
       'oldTitle': target.title,
@@ -902,6 +996,7 @@ class OrderService extends GetxService {
       'oldTotalSar': target.lineTotalSar,
       'reason': reason.trim().isEmpty ? 'نفدت القطعة من المخزون في شي إن' : reason.trim(),
       'requestedAt': Timestamp.now(),
+      'oosDeadlineAt': Timestamp.fromDate(oosDeadline),
       'requestedBy': _email,
     };
     final r = _db.collection('orders').doc(order.id);
@@ -915,14 +1010,128 @@ class OrderService extends GetxService {
       'status': order.status.key,
       'at': Timestamp.now(),
       'byName': _email.isNotEmpty ? _email : 'الإدارة',
-      'note': 'تنبيه نفاد قطعة: ${target.title} — بانتظار إرسال بديل من العميل',
+      'note': 'تنبيه نفاد قطعة: ${target.title} — مهلة 48 ساعة لإرسال بديل أو الاسترداد للمحفظة',
     });
     if (Get.isRegistered<NotificationService>()) {
       await Get.find<NotificationService>().pushUserNotification(
         targetUid: order.userId,
-        title: 'تنبيه نفاد قطعة — طلب ${order.orderNo}',
-        body: 'نفدت "${target.title}". يرجى إرسال قطعة بديلة (بنفس القيمة أو بفارق يُحتسب تلقائياً).',
+        title: 'تنبيه نفاد قطعة (مهلة 48 ساعة) — طلب ${order.orderNo}',
+        body: 'نفدت "${target.title}". لديك 48 ساعة لاختيار: إرسال رابط بديل أو استرداد تلقائي للمحفظة.',
         type: 'replacement',
+        orderId: order.id,
+      );
+    }
+    try {
+      final uSnap = await _db.collection('users').doc(order.userId).get();
+      final fcmToken = '${uSnap.data()?['fcmToken'] ?? ''}'.trim();
+      if (fcmToken.isNotEmpty) {
+        await FcmWorkerClient().sendPush(
+          fcmToken: fcmToken,
+          title: 'تنبيه نفاد قطعة — طلب ${order.orderNo}',
+          body: 'نفدت "${target.title}". اختر خلال 48 ساعة بين إرسال رابط بديل أو الاسترداد التلقائي للمحفظة.',
+          data: <String, String>{
+            'type': 'oos_replacement',
+            'orderId': order.id,
+            'orderNo': order.orderNo,
+          },
+        );
+      }
+    } catch (_) {}
+  }
+
+  /// اختيار العميل (أو الموظف عند انتهاء مهلة 48 ساعة) استرداد قيمة القطعة المنتهية تلقائياً للمحفظة.
+  Future<void> acceptOosWalletRefund({required Order order}) async {
+    final prop = order.replacementProposal;
+    final int idx = (prop['targetIndex'] as num?)?.toInt() ?? -1;
+    final String oldTitle = (prop['oldTitle'] ?? 'قطعة غير متوفرة').toString();
+    final double refundSar = double.parse(
+      (((prop['oldTotalSar'] as num?)?.toDouble()) ?? 0.0).toStringAsFixed(2),
+    );
+    if (refundSar <= 0) throw 'قيمة القطعة للاسترداد غير صالحة';
+
+    final rate = order.exchangeRate > 0 ? order.exchangeRate : 1.0;
+    final double refundLocal = roundMoney(refundSar * rate, order.currency);
+    final updatedItems = <OrderItem>[
+      for (int i = 0; i < order.items.length; i++)
+        i == idx
+            ? order.items[i].copyWith(
+                stockStatus: 'refunded',
+                replacementNote: 'تم استرداد قيمتها للمحفظة ($refundSar ر.س)',
+              )
+            : order.items[i],
+    ];
+
+    final r = _db.collection('orders').doc(order.id);
+    final wRef = _db.collection('wallets').doc(order.userId);
+    final txRef = _db.collection('wallet_transactions').doc();
+
+    await _db.runTransaction((tx) async {
+      final oSnap = await tx.get(r);
+      final currentRepStatus = '${oSnap.data()?['replacementStatus'] ?? ''}';
+      if (currentRepStatus == 'refunded_to_wallet') {
+        throw 'تم استرداد قيمة هذه القطعة للمحفظة مسبقاً';
+      }
+
+      final wSnap = await tx.get(wRef);
+      final curBal = ((wSnap.data()?['balanceSar'] as num?) ?? 0).toDouble();
+      final nextBal = double.parse((curBal + refundSar).toStringAsFixed(2));
+
+      final double nextRemaining = (order.remainingLocal - refundLocal) < 0
+          ? 0.0
+          : roundMoney(order.remainingLocal - refundLocal, order.currency);
+      final double prevRefunded =
+          ((oSnap.data()?['refundedTotalSar'] as num?) ?? order.refundedTotalSar)
+              .toDouble();
+
+      tx.update(r, {
+        'items': updatedItems.map((e) => e.toMap()).toList(),
+        'replacementStatus': 'refunded_to_wallet',
+        'replacementProposal': {
+          ...prop,
+          'resolution': 'refund_wallet',
+          'refundedSar': refundSar,
+          'resolvedAt': Timestamp.now(),
+        },
+        'refundedTotalSar': double.parse((prevRefunded + refundSar).toStringAsFixed(2)),
+        'remainingLocal': nextRemaining,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      tx.set(wRef, {
+        'userId': order.userId,
+        'balanceSar': nextBal,
+        'lastRefundOrderId': order.id,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      tx.set(txRef, {
+        'userId': order.userId,
+        'type': 'refund',
+        'amountSar': refundSar,
+        'amountLocal': refundLocal,
+        'balanceBeforeSar': curBal,
+        'balanceAfterSar': nextBal,
+        'orderId': order.id,
+        'orderNo': order.orderNo,
+        'note': 'استرداد قطعة نافدة ($oldTitle) — طلب ${order.orderNo}',
+        'byName': _email.isNotEmpty ? _email : 'العميل',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    });
+
+    await r.collection('events').add({
+      'status': order.status.key,
+      'at': Timestamp.now(),
+      'byName': _email.isNotEmpty ? _email : 'العميل',
+      'note': 'استرداد قيمة القطعة النافدة ($oldTitle) بقيمة $refundSar ر.س إلى المحفظة',
+    });
+
+    if (Get.isRegistered<NotificationService>()) {
+      await Get.find<NotificationService>().pushUserNotification(
+        targetUid: order.userId,
+        title: 'تم إضافة الاسترداد للمحفظة — ${order.orderNo}',
+        body: 'تمت إضافة $refundSar ر.س إلى محفظتك مقابل القطعة النافدة "$oldTitle".',
+        type: 'wallet',
         orderId: order.id,
       );
     }

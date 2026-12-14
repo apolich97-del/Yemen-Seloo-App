@@ -10,16 +10,22 @@ import 'package:get_storage/get_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../../core/routes/app_routes.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/vip_delegate_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/seloo_cached_image.dart';
 import '../../cart/application/cart_counter.dart';
 import '../../cart/data/seloo_cart_service.dart';
 import '../../cart/domain/cart_item.dart';
+import '../../v3/screens/shein_probe_screen.dart';
 import '../../v3/services/cart_screenshot_price_sync_service.dart';
 import '../application/shein_floating_scanner_service.dart';
 import 'scanner_settings_screen.dart';
+import '../../../core/services/pricing_requests_service.dart';
+import '../../../core/services/system_limits_service.dart';
+import 'widgets/diagonal_quote_watermark.dart';
+import 'widgets/price_quote_timer_banner.dart';
+import 'widgets/shein_instructions_sheet.dart';
 
 /// الشاشة الإجبارية بعد استيراد سلة SHEIN لمطابقة أسعار تطبيق شي إن الحقيقية
 /// عبر رفع 1 إلى 5 لقطات شاشة مصغّرة (1080px) أو عبر الماسح الذكي السريع للمخولين.
@@ -38,21 +44,45 @@ class AppPriceMatchScreen extends StatefulWidget {
 }
 
 class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
-  static const MethodChannel _sheinProbeChannel =
-      MethodChannel('shein_probe');
+  static const MethodChannel _sheinProbeChannel = MethodChannel('shein_probe');
 
   late final CartScreenshotPriceSyncService _syncService;
+  final SystemLimitsService _limitsService = SystemLimitsService();
+  final PricingRequestsService _pricingService = PricingRequestsService();
   final SheinFloatingScannerService _scanner =
       SheinFloatingScannerService.instance;
   final List<({XFile file, Uint8List bytes})> _selectedImages =
       <({XFile file, Uint8List bytes})>[];
   List<CartItem> _cartItems = <CartItem>[];
+  SystemLimitsConfig _limits = SystemLimitsService.loadCachedSync();
+  UsageQuotaTier _activeTier = UsageQuotaTier.guest;
+  GoldenTrialStatus _activeTrial = const GoldenTrialStatus(
+    isUnlimited: false,
+    isTrialActive: false,
+    usesLeft: 0,
+    hoursRemaining: 0,
+    lockedReason: SystemLimitsService.lockedScannerMessage,
+  );
+  bool _sendingCsRequest = false;
+  bool _confirmingCsRequest = false;
+  String? _submittedCsRequestId;
 
   StreamSubscription<SheinScannerEvent>? _scannerSub;
+  Timer? _expiryTimer;
+
   bool _picking = false;
   bool _analyzing = false;
   bool _scannerSessionActive = false;
   bool? _lastScannerEligible;
+  bool _showProductDetails = false;
+  bool _snackInFlight = false;
+  final Set<String> _shownSnackKeys = <String>{};
+
+  DateTime? _pricedAt;
+  Duration _remainingValidity = Duration.zero;
+  bool _isExpired = false;
+  String _quoteRef = 'YS-QUOTE';
+
   String _stageMessage = '';
   String _errorMessage = '';
   CartScreenshotPriceSyncResult? _result;
@@ -100,6 +130,9 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     super.initState();
     _syncService = widget.service ?? CartScreenshotPriceSyncService();
     _reloadCart();
+    _syncValidityStateFromStorage();
+    _startExpiryTimer();
+    unawaited(_loadLimits());
     if (_scanner.isSupportedAndroid) {
       _scannerSub = _scanner.events.listen(_handleScannerEvent);
     }
@@ -107,11 +140,81 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
 
   @override
   void dispose() {
+    _expiryTimer?.cancel();
     _scannerSub?.cancel();
     if (_scannerSessionActive) {
       _scanner.cancelScan();
     }
     super.dispose();
+  }
+
+  void _syncValidityStateFromStorage({bool fromFreshMatch = false}) {
+    final DateTime? matchedAt = fromFreshMatch
+        ? DateTime.now()
+        : CartScreenshotPriceSyncService.readLastMatchedAt();
+    final String ref = (_result != null && _result!.auditId.isNotEmpty)
+        ? _result!.auditId
+        : CartScreenshotPriceSyncService.readLastQuoteRef();
+
+    final bool storedExpired =
+        !fromFreshMatch && CartScreenshotPriceSyncService.isLastMatchExpired();
+    final Duration rem = matchedAt != null
+        ? PriceQuoteValidity.remaining(matchedAt)
+        : Duration.zero;
+    final bool expired =
+        matchedAt != null && (storedExpired || rem <= Duration.zero);
+
+    if (!mounted) return;
+    setState(() {
+      _pricedAt = matchedAt;
+      _quoteRef = ref;
+      _remainingValidity = expired ? Duration.zero : rem;
+      _isExpired = expired;
+    });
+    if (expired) {
+      unawaited(CartScreenshotPriceSyncService.markLastMatchExpired());
+    }
+  }
+
+  void _startExpiryTimer() {
+    _expiryTimer?.cancel();
+    _expiryTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _pricedAt == null) return;
+      final Duration rem = PriceQuoteValidity.remaining(_pricedAt);
+      final bool expired = rem <= Duration.zero;
+      if (expired && !_isExpired) {
+        unawaited(CartScreenshotPriceSyncService.markLastMatchExpired());
+      }
+      if (rem != _remainingValidity || expired != _isExpired) {
+        setState(() {
+          _remainingValidity = rem;
+          _isExpired = expired;
+        });
+      }
+    });
+  }
+
+  void _showSnackOnce(String key, String title, String message) {
+    if (!mounted || _snackInFlight) return;
+    if (_shownSnackKeys.contains(key)) return;
+    _shownSnackKeys.add(key);
+    _snackInFlight = true;
+    try {
+      Get.snackbar(
+        title,
+        message,
+        duration: const Duration(seconds: 3),
+      );
+    } catch (_) {}
+    Future<void>.delayed(const Duration(seconds: 3), () {
+      _snackInFlight = false;
+    });
+  }
+
+  Future<void> _loadLimits() async {
+    final SystemLimitsConfig cfg = await _limitsService.getLimitsCached();
+    if (!mounted) return;
+    setState(() => _limits = cfg);
   }
 
   void _reloadCart() {
@@ -120,6 +223,167 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     setState(() {
       _cartItems = loaded;
     });
+  }
+
+  String? _checkCartQuotaBeforeAction() {
+    final int pieces = _cartItems.fold<int>(
+      0,
+      (int sum, CartItem it) => sum + it.quantity,
+    );
+    final double webTotal = _cartItems.fold<double>(
+      0.0,
+      (double sum, CartItem it) => sum + it.effectiveWebPrice * it.quantity,
+    );
+    return SystemLimitsService.checkCartAgainstLimits(
+      tier: _activeTier,
+      itemCount: pieces,
+      webTotalSar: webTotal,
+      limits: _limits,
+    );
+  }
+
+  ScannerBubbleSettings _resolvedBubbleSettings() {
+    try {
+      final dynamic raw = GetStorage().read('seloo_scanner_settings_v1');
+      if (raw != null) return ScannerBubbleSettings.load();
+    } catch (_) {}
+    return ScannerBubbleSettings(
+      bubbleSizeDp: _limits.defaultBubbleSizeDp,
+      bubbleOpacity: _limits.defaultBubbleOpacity,
+      edgeSnap: true,
+      autoHide: true,
+      waitTimeSec: 2,
+    ).clamped();
+  }
+
+  Future<void> _sendToCsPricingQueue({String note = ''}) async {
+    if (_sendingCsRequest) return;
+    if (_cartItems.isEmpty) {
+      setState(() => _errorMessage = 'السلة فارغة — استورد المنتجات أولاً.');
+      return;
+    }
+    if (FirebaseAuth.instance.currentUser == null) {
+      _showSnackOnce(
+        'cs_login_required',
+        'يلزم تسجيل الدخول',
+        'سجّل دخولك أولاً لإرسال طلب التسعير لخدمة العملاء واستلام الإشعار.',
+      );
+      return;
+    }
+    setState(() {
+      _sendingCsRequest = true;
+      _errorMessage = '';
+    });
+    try {
+      final String reqId = await _pricingService.createRequest(
+        items: _cartItems,
+        shareUrl: _resolveSheinShareUrl(),
+        note: note,
+      );
+      if (!mounted) return;
+      setState(() => _submittedCsRequestId = reqId);
+      _showSnackOnce(
+        'cs_req_$reqId',
+        'تم إرسال الطلب ✓',
+        'سيتم إشعارك فور اعتماد التسعيرة من خدمة العملاء.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _errorMessage = 'تعذر إرسال طلب التسعير: $e');
+    } finally {
+      if (mounted) setState(() => _sendingCsRequest = false);
+    }
+  }
+
+  Future<void> _acceptCsPricing(PricingRequest req) async {
+    if (_confirmingCsRequest) return;
+    if (req.isExpired) {
+      _showSnackOnce(
+        'cs_expired_${req.id}',
+        'انتهت صلاحية السعر',
+        'انتهت صلاحية السعر، يرجى إعادة التسعير',
+      );
+      return;
+    }
+    if (req.approvedTotalSar <= 0) return;
+
+    setState(() => _confirmingCsRequest = true);
+    try {
+      final List<CartItem> items = SelooCartService().loadItems();
+      if (items.isNotEmpty) {
+        final double webTotal = items.fold<double>(
+          0.0,
+          (double s, CartItem it) => s + it.effectiveWebPrice * it.quantity,
+        );
+        final double ratio =
+            webTotal > 0 ? (req.approvedTotalSar / webTotal) : 1.0;
+        final List<CartItem> updated = <CartItem>[];
+        double running = 0.0;
+        for (int i = 0; i < items.length; i++) {
+          final CartItem it = items[i];
+          double newUnit;
+          if (i == items.length - 1 && it.quantity > 0) {
+            final double rem = req.approvedTotalSar - running;
+            newUnit = double.parse(
+              (rem > 0 ? rem / it.quantity : it.effectiveWebPrice * ratio)
+                  .toStringAsFixed(2),
+            );
+          } else {
+            newUnit = double.parse(
+              (it.effectiveWebPrice * ratio).toStringAsFixed(2),
+            );
+            running += newUnit * it.quantity;
+          }
+          final Map<String, String> nextOpts = Map<String, String>.from(it.options);
+          nextOpts['_priceMatchStatus'] = 'matched';
+          nextOpts['_priceSource'] = 'cs_pricing_request';
+          nextOpts['_pricingRequestId'] = req.id;
+          nextOpts['_webPriceBeforeMatchSar'] =
+              it.effectiveWebPrice.toStringAsFixed(2);
+          updated.add(
+            it.copyWith(
+              sourcePrice: newUnit,
+              webPrice: it.effectiveWebPrice,
+              options: nextOpts,
+            ),
+          );
+        }
+        await SelooCartService().saveItems(updated);
+      }
+
+      final String matchedAtIso = DateTime.now().toIso8601String();
+      final GetStorage box = GetStorage();
+      await box.write('seloo_active_pricing_request_id', req.id);
+      await box.write(
+        'seloo_last_price_match_summary',
+        jsonEncode(<String, dynamic>{
+          'auditId': req.quoteRef.isNotEmpty ? req.quoteRef : req.id,
+          'quoteRef': req.quoteRef.isNotEmpty ? req.quoteRef : req.id,
+          'pricingRequestId': req.id,
+          'status': 'priced',
+          'pricingStage': 'final_approved',
+          'matchedAt': matchedAtIso,
+          'approvedTotalSar': req.approvedTotalSar,
+          'webTotalSar': req.webTotalSar,
+          'source': 'cs_pricing_queue',
+        }),
+      );
+
+      if (Get.isRegistered<CartCounter>()) {
+        await Get.find<CartCounter>().onItemAdded();
+        await Get.find<CartCounter>().refreshQuote();
+      }
+      if (!mounted) return;
+      _reloadCart();
+      _syncValidityStateFromStorage(fromFreshMatch: true);
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = 'تعذر تأكيد التسعيرة: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _confirmingCsRequest = false);
+    }
   }
 
   String _resolveSheinShareUrl() {
@@ -131,10 +395,11 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
   }
 
   Future<void> _openInNativeSheinApp() async {
+    final bool ok = await showPreSheinInstructionsSheet(context);
+    if (!ok || !mounted) return;
     final String url = _resolveSheinShareUrl();
     final Uri? uri = Uri.tryParse(url);
     if (uri == null) return;
-    // أولوية لتطبيق SHEIN الحقيقي، فسعر التطبيق يختلف عن سعر الويب.
     try {
       final bool opened = await _sheinProbeChannel.invokeMethod<bool>(
             'openSheinWithLink',
@@ -146,7 +411,11 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     try {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {
-      Get.snackbar('تنبيه', 'افتح تطبيق SHEIN يدوياً والتقط لقطات شاشة للسلة');
+      _showSnackOnce(
+        'shein_open_fallback',
+        'تنبيه',
+        'افتح تطبيق SHEIN يدوياً والتقط لقطات شاشة للسلة',
+      );
     }
   }
 
@@ -189,18 +458,6 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     }
   }
 
-  Future<bool> _ensureSignedIn() async {
-    if (FirebaseAuth.instance.currentUser != null) return true;
-    await Get.toNamed(AppRoutes.login);
-    if (FirebaseAuth.instance.currentUser != null) return true;
-    if (mounted) {
-      setState(() {
-        _errorMessage = 'يجب تسجيل الدخول لإرسال اللقطات وإكمال المطابقة.';
-      });
-    }
-    return false;
-  }
-
   Future<void> _runServerMatch({String stage = 'initial_shared'}) async {
     if (_analyzing) return;
     if (_selectedImages.isEmpty) {
@@ -210,14 +467,18 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
       return;
     }
 
-    if (!await _ensureSignedIn()) return;
-
     final List<ScreenshotSyncTargetItem> targets =
         _cartItems.map(ScreenshotSyncTargetItem.fromCartItem).toList();
     if (targets.isEmpty) {
       setState(() {
         _errorMessage = 'السلة فارغة — استورد المنتجات أولاً.';
       });
+      return;
+    }
+
+    final String? limitErr = _checkCartQuotaBeforeAction();
+    if (limitErr != null) {
+      setState(() => _errorMessage = limitErr);
       return;
     }
 
@@ -230,11 +491,14 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     });
 
     try {
+      final bool isGuestUser = FirebaseAuth.instance.currentUser == null;
       final CartScreenshotPriceSyncResult res =
           await _syncService.uploadAndMatchFiles(
         files: _selectedImages.map((e) => e.file).toList(),
         targets: targets,
         stage: stage,
+        allowGuest: isGuestUser,
+        deviceId: SystemLimitsService.getOrCreateGuestDeviceId(),
         onProgress: (String msg) {
           if (!mounted) return;
           setState(() => _stageMessage = msg);
@@ -249,6 +513,9 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
           _errorMessage = res.message;
         }
       });
+      if (res.success && res.matchedItems.isNotEmpty) {
+        _syncValidityStateFromStorage(fromFreshMatch: true);
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -271,7 +538,6 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
 
   Future<void> _startSmartFloatingScan() async {
     if (_analyzing || _scannerSessionActive) return;
-    if (!await _ensureSignedIn()) return;
 
     final List<ScreenshotSyncTargetItem> targets =
         _cartItems.map(ScreenshotSyncTargetItem.fromCartItem).toList();
@@ -281,6 +547,20 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
       });
       return;
     }
+
+    if (!_activeTrial.canUseFloatingScanner) {
+      setState(() => _errorMessage = SystemLimitsService.lockedScannerMessage);
+      return;
+    }
+
+    final String? limitErr = _checkCartQuotaBeforeAction();
+    if (limitErr != null) {
+      setState(() => _errorMessage = limitErr);
+      return;
+    }
+
+    final bool proceed = await showPreSheinInstructionsSheet(context);
+    if (!proceed || !mounted) return;
 
     final bool hasOverlay = await _scanner.hasOverlayPermission();
     if (!hasOverlay) {
@@ -322,7 +602,7 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     try {
       final bool started = await _scanner.startScan(
         link: _resolveSheinShareUrl(),
-        settings: ScannerBubbleSettings.load(),
+        settings: _resolvedBubbleSettings(),
       );
       if (!started && mounted) {
         setState(() {
@@ -436,6 +716,9 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
         files: memoryFiles,
         targets: targets,
         stage: 'final_approved',
+        source: 'floating_scanner',
+        allowGuest: FirebaseAuth.instance.currentUser == null,
+        deviceId: SystemLimitsService.getOrCreateGuestDeviceId(),
         onProgress: (String msg) {
           if (!mounted) return;
           setState(() => _stageMessage = msg);
@@ -450,6 +733,9 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
           _errorMessage = res.message;
         }
       });
+      if (res.success && res.matchedItems.isNotEmpty) {
+        _syncValidityStateFromStorage(fromFreshMatch: true);
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -463,29 +749,30 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     }
   }
 
-  Future<void> _confirmSingleItem(String lineId) async {
-    final bool ok = await _syncService.confirmPendingItemPrice(lineId: lineId);
-    if (!ok || !mounted) return;
-    _reloadCart();
-    Get.snackbar('تم التأكيد ✓', 'تم تأكيد السعر وإضافته بشارة المطابقة.');
-  }
-
-  Future<void> _confirmAllPending() async {
-    final int count = await _syncService.confirmAllPendingItems();
-    if (!mounted) return;
-    _reloadCart();
-    if (count > 0) {
-      Get.snackbar('تم التأكيد ✓', 'تم تأكيد أسعار $count قطعة بضغطة واحدة.');
-    }
-  }
-
+  /// متابعة بعد المطابقة دون إنشاء Order داخل هذه الشاشة (يُنشأ الطلب فقط عند التأكيد في الدفع).
   Future<void> _finishAndContinue() async {
+    if (_isExpired) {
+      _showSnackOnce(
+        'quote_expired',
+        'انتهت صلاحية السعر',
+        'انتهت صلاحية السعر، يرجى إعادة التسعير',
+      );
+      return;
+    }
     if (Get.isRegistered<CartCounter>()) {
       await Get.find<CartCounter>().onItemAdded();
       await Get.find<CartCounter>().refreshQuote();
     }
     if (!mounted) return;
     Navigator.of(context).pop(true);
+  }
+
+  Future<void> _cancelAndReturnToCart() async {
+    if (_scannerSessionActive) {
+      await _scanner.cancelScan();
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop(false);
   }
 
   Widget _buildPricingStageBanner(
@@ -569,6 +856,136 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     );
   }
 
+  Widget _buildProgressiveResultCard({
+    required double webTotal,
+    required double approvedTotal,
+    required ({String pricingStage, List<String> rejectionReasons}) stageInfo,
+  }) {
+    final int totalPieces = _cartItems.fold<int>(
+      0,
+      (int sum, CartItem it) => sum + it.quantity,
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: T.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: T.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          _buildPricingStageBanner(
+            stageInfo.pricingStage,
+            stageInfo.rejectionReasons,
+          ),
+          Text(
+            'نتيجة مطابقة الأسعار',
+            style: TextStyle(
+              fontWeight: FontWeight.w900,
+              fontSize: 15,
+              color: T.text,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: T.soft,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: T.softBorder),
+            ),
+            child: Column(
+              children: <Widget>[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Text(
+                      'إجمالي عدد القطع',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: T.muted,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      '$totalPieces قطعة (${_cartItems.length} صنف)',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w900,
+                        color: T.text,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Text(
+                      'المبلغ الإجمالي المعتمد',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: T.text,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      '${approvedTotal.toStringAsFixed(2)} ر.س',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        color: T.success,
+                      ),
+                    ),
+                  ],
+                ),
+                if ((webTotal - approvedTotal).abs() >= 0.01) ...<Widget>[
+                  const SizedBox(height: 4),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      'سعر الويب للمقارنة: ${webTotal.toStringAsFixed(2)} ر.س',
+                      style: TextStyle(fontSize: 11.5, color: T.muted),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              onPressed: () =>
+                  setState(() => _showProductDetails = !_showProductDetails),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              child: Text(
+                _showProductDetails
+                    ? 'إخفاء تفاصيل المنتجات ⬆️'
+                    : 'عرض تفاصيل المنتجات ⬇️',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w900,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+          ),
+          if (_showProductDetails) ...<Widget>[
+            const Divider(height: 20),
+            for (final CartItem item in _cartItems) _ReadOnlyMatchItemRow(item: item),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildBody({
     required bool canUseSmartScanner,
     required bool showVipBadge,
@@ -582,13 +999,136 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
       0,
       (double sum, CartItem it) => sum + it.sourcePrice * it.quantity,
     );
-    final int pendingCount =
-        _cartItems.where((CartItem it) => it.isAwaitingPriceConfirmation).length;
     final stageInfo = _resolvedStageInfo();
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 110),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 130),
       children: <Widget>[
+        PriceQuoteTimerBanner(
+          pricedAt: _pricedAt,
+          remaining: _remainingValidity,
+          isExpired: _isExpired,
+        ),
+        if (FirebaseAuth.instance.currentUser != null)
+          StreamBuilder<List<PricingRequest>>(
+            stream: _pricingService.watchCustomerRequests(
+              FirebaseAuth.instance.currentUser!.uid,
+            ),
+            builder: (
+              BuildContext ctx,
+              AsyncSnapshot<List<PricingRequest>> reqSnap,
+            ) {
+              final List<PricingRequest> reqs =
+                  reqSnap.data ?? const <PricingRequest>[];
+              PricingRequest? activeReq;
+              for (final PricingRequest r in reqs) {
+                if (r.status == 'priced_waiting_customer' ||
+                    r.status == 'pending_review' ||
+                    r.status == 'in_review') {
+                  activeReq = r;
+                  break;
+                }
+              }
+              if (activeReq == null) return const SizedBox.shrink();
+              final bool isPriced =
+                  activeReq.status == 'priced_waiting_customer' &&
+                  !activeReq.isExpired;
+              return Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: isPriced
+                      ? const Color(0xFFECFDF5)
+                      : const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: isPriced
+                        ? const Color(0xFF059669).withOpacity(0.6)
+                        : const Color(0xFFD97706).withOpacity(0.55),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      isPriced
+                          ? 'تسعيرة معتمدة من خدمة العملاء (${activeReq.quoteRef})'
+                          : 'طلب تسعير رقم ${activeReq.quoteRef} قيد المراجعة لدى خدمة العملاء',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w900,
+                        color: isPriced
+                            ? const Color(0xFF065F46)
+                            : const Color(0xFF92400E),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      isPriced
+                          ? 'الإجمالي المعتمد: ${activeReq.approvedTotalSar.toStringAsFixed(2)} ر.س — اضغط للتأكيد والمتابعة للدفع.'
+                          : 'سيصلك إشعار فور جاهزية التسعيرة، ولا حاجة لإعادة الإرسال.',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (isPriced) ...<Widget>[
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: _confirmingCsRequest
+                              ? null
+                              : () => _acceptCsPricing(activeReq!),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF059669),
+                          ),
+                          icon: const Icon(Icons.check_circle_outline, size: 17),
+                          label: Text(
+                            _confirmingCsRequest
+                                ? 'جارٍ اعتماد التسعيرة...'
+                                : 'تأكيد التسعيرة والمتابعة للدفع',
+                            style: const TextStyle(fontWeight: FontWeight.w900),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            },
+          ),
+        if (!showVipBadge &&
+            !_activeTrial.isUnlimited &&
+            _activeTrial.isTrialActive)
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: const Color(0xFFECFDF5),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: const Color(0xFF059669).withOpacity(0.45),
+              ),
+            ),
+            child: Row(
+              children: <Widget>[
+                const Icon(Icons.bolt_rounded,
+                    color: Color(0xFF059669), size: 19),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'التجربة الذهبية للماسح: متبقي ${_activeTrial.usesLeft} محاولة · ${_activeTrial.hoursRemaining} ساعة',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF065F46),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (showVipBadge)
           Container(
             margin: const EdgeInsets.only(bottom: 12),
@@ -602,7 +1142,8 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
             ),
             child: const Row(
               children: <Widget>[
-                Icon(Icons.workspace_premium, color: Color(0xFFD49B1A), size: 20),
+                Icon(Icons.workspace_premium,
+                    color: Color(0xFFD49B1A), size: 20),
                 SizedBox(width: 8),
                 Text(
                   '🏅 مندوب يمن سيلو',
@@ -674,7 +1215,6 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
                   ),
                 ),
               ),
-
             ],
           ),
         ),
@@ -840,7 +1380,58 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
                     ),
                   ],
                 ),
+              ] else if (_scanner.isSupportedAndroid) ...<Widget>[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: const Color(0xFFD97706).withOpacity(0.45),
+                    ),
+                  ),
+                  child: const Row(
+                    children: <Widget>[
+                      Icon(Icons.lock_outline_rounded,
+                          size: 18, color: Color(0xFF92400E)),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          SystemLimitsService.lockedScannerMessage,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFF92400E),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: (_sendingCsRequest || _analyzing)
+                      ? null
+                      : () => _sendToCsPricingQueue(),
+                  icon: const Icon(Icons.support_agent_outlined, size: 17),
+                  label: Text(
+                    _sendingCsRequest
+                        ? 'جارٍ إرسال الطلب لخدمة العملاء...'
+                        : (_submittedCsRequestId != null
+                            ? 'تم الإرسال لخدمة العملاء — إعادة الإرسال'
+                            : 'إرسال طلب تسعير لخدمة العملاء'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+              ),
               const SizedBox(height: 10),
               SizedBox(
                 width: double.infinity,
@@ -894,7 +1485,8 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
                   icon: const Icon(Icons.verified_outlined, size: 18),
                   label: const Text(
                     'اعتماد نهائي من داخل السلة',
-                    style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+                    style:
+                        TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
                   ),
                 ),
               ),
@@ -935,69 +1527,10 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
 
         if (canProceed || _result != null) ...<Widget>[
           const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: T.card,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: T.border),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                _buildPricingStageBanner(
-                  stageInfo.pricingStage,
-                  stageInfo.rejectionReasons,
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: <Widget>[
-                    Text(
-                      'نتيجة مطابقة الأسعار (${_cartItems.length} قطعة)',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 13.5,
-                        color: T.text,
-                      ),
-                    ),
-                    if (pendingCount > 0)
-                      TextButton(
-                        onPressed: _confirmAllPending,
-                        child: const Text(
-                          'تأكيد الكل بضغطة',
-                          style: TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: <Widget>[
-                    Text(
-                      'سعر الويب (للمقارنة): ${webTotal.toStringAsFixed(2)} ر.س',
-                      style: TextStyle(fontSize: 12, color: T.muted),
-                    ),
-                    Text(
-                      'المعتمد: ${approvedTotal.toStringAsFixed(2)} ر.س',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w900,
-                        color: T.success,
-                      ),
-                    ),
-                  ],
-                ),
-                const Divider(height: 18),
-                for (final CartItem item in _cartItems)
-                  _MatchItemRow(
-                    item: item,
-                    onConfirmTap: item.isAwaitingPriceConfirmation
-                        ? () => _confirmSingleItem(item.lineId)
-                        : null,
-                  ),
-              ],
-            ),
+          _buildProgressiveResultCard(
+            webTotal: webTotal,
+            approvedTotal: approvedTotal,
+            stageInfo: stageInfo,
           ),
         ],
       ],
@@ -1006,25 +1539,27 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bool canProceed = _hasCompletedServerMatch;
+    final bool canProceed = _hasCompletedServerMatch && !_isExpired;
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
     final AuthService? auth =
         Get.isRegistered<AuthService>() ? Get.find<AuthService>() : null;
     final String fallbackRole = auth?.role ?? 'customer';
     final List<String> fallbackRoles = auth?.roles ?? const <String>[];
+    final bool isAdminAuth = auth?.isManager ?? false;
 
     Widget scaffoldFor({
       required bool canUseSmartScanner,
       required bool showVipBadge,
+      required bool isAdmin,
     }) {
       return PopScope(
         canPop: !widget.mandatoryPostImport || canProceed,
         onPopInvokedWithResult: (bool didPop, dynamic _) {
           if (didPop) return;
-          Get.snackbar(
+          _showSnackOnce(
+            'mandatory_step_guard',
             'خطوة إلزامية',
-            'لا يمكن تخطي مطابقة أسعار تطبيق SHEIN — ارفع 1 إلى 5 لقطات شاشة لإتمام الطلب.',
-            duration: const Duration(seconds: 4),
+            'استخدم زر «إلغاء والعودة إلى السلة» للرجوع أو ارفع لقطات الشاشة لإتمام الطلب.',
           );
         },
         child: Directionality(
@@ -1032,37 +1567,95 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
           child: Scaffold(
             backgroundColor: T.bg,
             appBar: AppBar(
-              automaticallyImplyLeading:
-                  !widget.mandatoryPostImport || canProceed,
+              automaticallyImplyLeading: false,
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_back_ios_new_rounded),
+                tooltip: 'العودة إلى السلة',
+                onPressed: _cancelAndReturnToCart,
+              ),
               title: const Text('مطابقة أسعار تطبيق SHEIN'),
               centerTitle: true,
+              actions: <Widget>[
+                if (isAdmin)
+                  IconButton(
+                    icon: const Icon(Icons.bug_report_outlined),
+                    tooltip: 'تشخيص شجرة SHEIN',
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const SheinProbeScreen(),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-            body: _buildBody(
-              canUseSmartScanner: canUseSmartScanner,
-              showVipBadge: showVipBadge,
+            body: Stack(
+              children: <Widget>[
+                _buildBody(
+                  canUseSmartScanner: canUseSmartScanner,
+                  showVipBadge: showVipBadge,
+                ),
+                DiagonalQuoteWatermark(quoteRef: _quoteRef),
+              ],
             ),
             bottomNavigationBar: SafeArea(
-              child: Padding(
+              child: Container(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: FilledButton(
-                  onPressed:
-                      (canProceed && !_analyzing) ? _finishAndContinue : null,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: T.success,
-                    padding: const EdgeInsets.symmetric(vertical: 15),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+                decoration: BoxDecoration(
+                  color: T.card,
+                  border: Border(top: BorderSide(color: T.border)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed:
+                            (canProceed && !_analyzing) ? _finishAndContinue : null,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: T.success,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: Text(
+                          _isExpired
+                              ? 'انتهت صلاحية السعر، يرجى إعادة التسعير'
+                              : (canProceed
+                                  ? 'تأكيد الطلب والدفع'
+                                  : 'ارفع لقطات الشاشة أولاً للمتابعة'),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 14.5,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                  child: Text(
-                    canProceed
-                        ? 'اعتماد والمتابعة لإتمام الطلب'
-                        : 'ارفع لقطات الشاشة أولاً للمتابعة',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w900,
-                      fontSize: 14.5,
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        onPressed: _analyzing ? null : _cancelAndReturnToCart,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: T.muted,
+                          backgroundColor: const Color(0xFFF3F4F6),
+                          side: BorderSide(color: Colors.grey.shade300),
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: const Text(
+                          'إلغاء والعودة إلى السلة',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ),
@@ -1076,9 +1669,18 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
         role: fallbackRole,
         roles: fallbackRoles,
       );
+      _activeTier = staffEligible ? UsageQuotaTier.staff : UsageQuotaTier.guest;
+      _activeTrial = SystemLimitsService.evaluateGoldenTrial(
+        null,
+        isSignedIn: false,
+        fallbackRole: fallbackRole,
+        fallbackRoles: fallbackRoles,
+        limits: _limits,
+      );
       return scaffoldFor(
         canUseSmartScanner: staffEligible,
         showVipBadge: false,
+        isAdmin: isAdminAuth,
       );
     }
 
@@ -1090,24 +1692,47 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
         AsyncSnapshot<DocumentSnapshot<Map<String, dynamic>>> snap,
       ) {
         final Map<String, dynamic>? userData = snap.data?.data();
+        final String docRole = '${userData?['role'] ?? 'customer'}'.trim();
+        final List<String> docRoles = userData?['roles'] is List
+            ? (userData!['roles'] as List)
+                .map((dynamic e) => '$e'.trim())
+                .toList()
+            : const <String>[];
+        final bool isAdminDoc = isAdminAuth ||
+            docRole == 'admin' ||
+            docRole == 'manager' ||
+            docRole == 'owner' ||
+            docRoles.contains('admin') ||
+            docRoles.contains('manager') ||
+            docRoles.contains('owner');
         final bool staffEligible = VipDelegateService.isStaffEligible(
               role: fallbackRole,
               roles: fallbackRoles,
             ) ||
             VipDelegateService.isStaffEligible(
-              role: '${userData?['role'] ?? 'customer'}',
-              roles: userData?['roles'] is List
-                  ? (userData!['roles'] as List)
-                      .map((dynamic e) => '$e')
-                      .toList()
-                  : const <String>[],
+              role: docRole,
+              roles: docRoles,
             );
+        _activeTier = SystemLimitsService.resolveTier(
+          userData,
+          isSignedIn: true,
+          fallbackRole: fallbackRole,
+          fallbackRoles: fallbackRoles,
+        );
+        _activeTrial = SystemLimitsService.evaluateGoldenTrial(
+          userData,
+          isSignedIn: true,
+          fallbackRole: fallbackRole,
+          fallbackRoles: fallbackRoles,
+          limits: _limits,
+        );
         final bool canUseScanner = staffEligible ||
             VipDelegateService.canAccessScannerFromUserData(
               userData,
               fallbackRole: fallbackRole,
               fallbackRoles: fallbackRoles,
-            );
+            ) ||
+            _activeTrial.canUseFloatingScanner;
         final bool showVipBadge = !staffEligible &&
             VipDelegateService.isApprovedDelegateFromUserData(userData);
 
@@ -1129,26 +1754,45 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
         return scaffoldFor(
           canUseSmartScanner: canUseScanner,
           showVipBadge: showVipBadge,
+          isAdmin: isAdminDoc,
         );
       },
     );
   }
 }
 
-class _MatchItemRow extends StatelessWidget {
-  const _MatchItemRow({
-    required this.item,
-    this.onConfirmTap,
-  });
+/// صف منتج للقراءة فقط (Read-Only) يسحب الصورة مباشرة من عنصر السلة المستورد.
+class _ReadOnlyMatchItemRow extends StatelessWidget {
+  const _ReadOnlyMatchItemRow({required this.item});
 
   final CartItem item;
-  final VoidCallback? onConfirmTap;
 
   @override
   Widget build(BuildContext context) {
     final bool matched = item.isPriceMatched;
     final bool awaiting = item.isAwaitingPriceConfirmation;
     final double web = item.effectiveWebPrice;
+
+    final String? diffNote = item.priceMatchNote.isNotEmpty
+        ? item.priceMatchNote
+        : (matched && web > 0 && (item.sourcePrice - web).abs() >= 0.01
+            ? () {
+                final double pct = ((item.sourcePrice - web) / web) * 100.0;
+                final String sign = pct >= 0 ? '+' : '';
+                return 'فرق السعر عن الويب: $sign${pct.toStringAsFixed(1)}%';
+              }()
+            : null);
+
+    final Widget imagePlaceholder = Container(
+      width: 60,
+      height: 60,
+      decoration: BoxDecoration(
+        color: T.soft,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: T.border),
+      ),
+      child: Icon(Icons.image_outlined, size: 24, color: T.muted),
+    );
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -1162,131 +1806,129 @@ class _MatchItemRow extends StatelessWidget {
               : (awaiting ? T.warning.withOpacity(0.45) : T.border),
         ),
       ),
-      child: Column(
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(
-            item.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontWeight: FontWeight.w800,
-              fontSize: 12.5,
-              color: T.text,
-            ),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: item.imageUrl.trim().isNotEmpty
+                ? SelooCachedImage(
+                    url: item.imageUrl.trim(),
+                    width: 60,
+                    height: 60,
+                    fit: BoxFit.cover,
+                    placeholder: imagePlaceholder,
+                    errorWidget: imagePlaceholder,
+                  )
+                : imagePlaceholder,
           ),
-          const SizedBox(height: 6),
-          Row(
-            children: <Widget>[
-              Text(
-                'المعتمد: ${item.sourcePrice.toStringAsFixed(2)} ر.س',
-                style: TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 12.5,
-                  color: matched ? T.success : T.primary,
-                ),
-              ),
-              const SizedBox(width: 10),
-              if ((web - item.sourcePrice).abs() >= 0.01)
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
                 Text(
-                  'الويب: ${web.toStringAsFixed(2)} ر.س',
+                  item.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11.5,
-                    color: T.muted,
-                    decoration: TextDecoration.lineThrough,
-                  ),
-                ),
-              const Spacer(),
-              if (item.quantity > 1)
-                Text(
-                  '×${item.quantity}',
-                  style: TextStyle(
-                    fontSize: 11.5,
                     fontWeight: FontWeight.w800,
-                    color: T.muted,
+                    fontSize: 12.5,
+                    color: T.text,
                   ),
                 ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: matched
-                      ? const Color(0xFFECFDF5)
-                      : const Color(0xFFFFFBEB),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: matched
-                        ? const Color(0xFF059669).withOpacity(0.5)
-                        : const Color(0xFFD97706).withOpacity(0.5),
-                  ),
-                ),
-                child: Text(
-                  matched
-                      ? CartScreenshotPriceSyncResult.matchedBadgeText
-                      : CartScreenshotPriceSyncResult.pendingBadgeText,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w900,
-                    color: matched
-                        ? const Color(0xFF065F46)
-                        : const Color(0xFF92400E),
-                  ),
-                ),
-              ),
-              if (awaiting && onConfirmTap != null)
-                InkWell(
-                  onTap: onConfirmTap,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: T.primary,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Text(
-                      'تأكيد السعر بضغطة',
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: <Widget>[
+                    Text(
+                      'الكمية: ${item.quantity}',
                       style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w900,
-                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: T.muted,
                       ),
                     ),
+                    if (item.size.trim().isNotEmpty)
+                      Text(
+                        'المقاس: ${item.size.trim()}',
+                        style: TextStyle(fontSize: 11, color: T.muted),
+                      ),
+                    if (item.color.trim().isNotEmpty)
+                      Text(
+                        'اللون: ${item.color.trim()}',
+                        style: TextStyle(fontSize: 11, color: T.muted),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: <Widget>[
+                    Text(
+                      'المعتمد: ${item.sourcePrice.toStringAsFixed(2)} ر.س',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 12.5,
+                        color: matched ? T.success : T.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if ((web - item.sourcePrice).abs() >= 0.01)
+                      Text(
+                        'الويب: ${web.toStringAsFixed(2)} ر.س',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: T.muted,
+                          decoration: TextDecoration.lineThrough,
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: matched
+                        ? const Color(0xFFECFDF5)
+                        : const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: matched
+                          ? const Color(0xFF059669).withOpacity(0.5)
+                          : const Color(0xFFD97706).withOpacity(0.5),
+                    ),
+                  ),
+                  child: Text(
+                    matched
+                        ? CartScreenshotPriceSyncResult.matchedBadgeText
+                        : CartScreenshotPriceSyncResult.pendingBadgeText,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w900,
+                      color: matched
+                          ? const Color(0xFF065F46)
+                          : const Color(0xFF92400E),
+                    ),
                   ),
                 ),
-            ],
+                if (item.priceMatchReason.isNotEmpty && !matched) ...<Widget>[
+                  const SizedBox(height: 4),
+                  Text(
+                    item.priceMatchReason,
+                    style: TextStyle(fontSize: 11, color: T.warning),
+                  ),
+                ] else if (diffNote != null && diffNote.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 4),
+                  Text(
+                    diffNote,
+                    style: TextStyle(fontSize: 11, color: T.muted),
+                  ),
+                ],
+              ],
+            ),
           ),
-          if (item.priceMatchReason.isNotEmpty && !matched) ...<Widget>[
-            const SizedBox(height: 4),
-            Text(
-              item.priceMatchReason,
-              style: TextStyle(fontSize: 11, color: T.warning),
-            ),
-          ] else if (item.priceMatchNote.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 4),
-            Text(
-              item.priceMatchNote,
-              style: TextStyle(fontSize: 11, color: T.muted),
-            ),
-          ] else if (matched && web > 0 && (item.sourcePrice - web).abs() >= 0.01) ...<Widget>[
-            const SizedBox(height: 4),
-            Builder(
-              builder: (_) {
-                final double pct = ((item.sourcePrice - web) / web) * 100.0;
-                final String sign = pct >= 0 ? '+' : '';
-                return Text(
-                  'فرق السعر عن الويب: $sign${pct.toStringAsFixed(1)}%',
-                  style: TextStyle(fontSize: 11, color: T.muted),
-                );
-              },
-            ),
-          ],
         ],
       ),
     );

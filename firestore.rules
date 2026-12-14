@@ -162,7 +162,13 @@ service cloud.firestore {
           && request.resource.data.get('customerTier', 'regular') == 'regular'
           && request.resource.data.get('isScannerUnlocked', false) == false
           && request.resource.data.get('totalPurchasedSar', 0) == 0
-          && request.resource.data.get('delegateBadgeApprovedBy', '') == '')
+          && request.resource.data.get('delegateBadgeApprovedBy', '') == ''
+          && request.resource.data.get('hasPaidOrder', false) == false
+          && request.resource.data.get('goldenTrialUsesLeft', 3) is number
+          && request.resource.data.get('goldenTrialUsesLeft', 3) >= 0
+          && request.resource.data.get('goldenTrialUsesLeft', 3) <= 3
+          && (!('trialStartedAt' in request.resource.data)
+              || request.resource.data.trialStartedAt == request.time))
         || (inviteRole() != 'customer' && request.resource.data.get('role', '') == inviteRole())
         || isMainManager()
       );
@@ -178,7 +184,8 @@ service cloud.firestore {
       allow update: if isSignedIn() && request.auth.uid == userId && (
         !request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'role', 'roles', 'isActive', 'permissions',
-          'customerTier', 'totalPurchasedSar', 'isScannerUnlocked', 'delegateBadgeApprovedBy'
+          'customerTier', 'totalPurchasedSar', 'isScannerUnlocked', 'delegateBadgeApprovedBy',
+          'trialStartedAt', 'goldenTrialUsesLeft', 'hasPaidOrder'
         ])
         || (inviteRole() != 'customer' && request.resource.data.get('role', '') == inviteRole())
         || isMainManager()
@@ -191,7 +198,7 @@ service cloud.firestore {
         && request.resource.data.get('isScannerUnlocked', false) is bool;
       allow update: if (isAdmin() || isAccountant())
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['totalPurchasedSar', 'updatedAt'])
+             .hasOnly(['totalPurchasedSar', 'hasPaidOrder', 'updatedAt'])
         && request.resource.data.totalPurchasedSar is number
         && request.resource.data.totalPurchasedSar >= resource.data.get('totalPurchasedSar', 0);
       allow update: if staff()
@@ -214,17 +221,28 @@ service cloud.firestore {
             && userDocData().get('phoneNormalized', '') == resource.data.customerPhoneNormalized)
       );
       allow create: if auth() && request.resource.data.userId == me()
-        && request.resource.data.status in ['unpaid','verifying']
+        && request.resource.data.status in ['unpaid','verifying','paid']
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0
         && request.resource.data.items.size() <= 120
         && request.resource.data.totalSar is number
+        && request.resource.data.get('walletUsedSar', 0) >= 0
+        && (request.resource.data.get('walletUsedSar', 0) == 0
+            || (exists(/databases/$(database)/documents/wallets/$(me()))
+                && get(/databases/$(database)/documents/wallets/$(me())).data.get('balanceSar', 0)
+                   >= request.resource.data.get('walletUsedSar', 0)))
         && couponValidOnCreate(request.resource.data)
+        && (request.resource.data.status != 'paid'
+            || (request.resource.data.get('walletUsedSar', 0) > 0
+                && request.resource.data.get('netDueLocal', 1) <= 0.01))
         && (request.resource.data.status != 'verifying'
             || proofOk(request.resource.data.payment, dueOf(request.resource.data)));
-      // إنشاء الطلبات الخارجية بواسطة خدمة العملاء أو الإدارة
+      // إنشاء الطلبات الخارجية أو طلبات التسعير المؤكدة هاتفياً بواسطة خدمة العملاء أو الإدارة
       allow create: if auth() && staff()
-        && request.resource.data.isExternalOrder == true
+        && (request.resource.data.get('isExternalOrder', false) == true
+            || (hasAnyRole(['admin', 'manager', 'cs', 'support'])
+                && request.resource.data.get('pricingRequestId', '') != ''
+                && request.resource.data.status == 'unpaid'))
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0
         && request.resource.data.items.size() <= 120
@@ -264,6 +282,14 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['replacementStatus', 'replacementProposal', 'replacementSubmittedAt', 'updatedAt'])
         && request.resource.data.replacementStatus == 'pending_admin';
+      // استرداد قيمة قطعة نافدة للمحفظة خلال مهلة الـ 48 ساعة
+      allow update: if auth() && resource.data.userId == me()
+        && resource.data.replacementStatus == 'pending_customer'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['items', 'replacementStatus', 'replacementProposal', 'refundedTotalSar', 'remainingLocal', 'updatedAt'])
+        && request.resource.data.replacementStatus == 'refunded_to_wallet'
+        && request.resource.data.refundedTotalSar is number
+        && request.resource.data.refundedTotalSar >= resource.data.get('refundedTotalSar', 0);
       // التوقيع الإلكتروني باستلام الطلب من العميل
       allow update: if auth() && resource.data.userId == me()
         && resource.data.status in ['shipped', 'outForDelivery']
@@ -491,14 +517,60 @@ service cloud.firestore {
     match /wallets/{uid} {
       allow read: if auth() && (uid == me() || staff());
       allow create, update: if isManager() || hasRole('accounting');
+      // خصم ذري للعميل عند الدفع (يُمنع الرصيد السالب أو الزيادة العشوائية)
       allow update: if auth() && uid == me()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balanceSar', 'movements', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['userId', 'balanceSar', 'movements', 'updatedAt'])
         && request.resource.data.balanceSar is number
         && request.resource.data.balanceSar >= 0
-        && request.resource.data.balanceSar <= resource.data.balanceSar
-        && request.resource.data.movements is list
-        && request.resource.data.movements.size() >= resource.data.movements.size();
+        && request.resource.data.balanceSar <= resource.data.get('balanceSar', 0);
+      // استرداد OOS محكوم بقيمة القطعة المنتهية على طلب العميل وفي نفس المعاملة الذرية
+      allow create: if auth() && uid == me()
+        && request.resource.data.keys().hasOnly(['userId', 'balanceSar', 'lastRefundOrderId', 'updatedAt'])
+        && request.resource.data.userId == me()
+        && request.resource.data.lastRefundOrderId is string
+        && request.resource.data.balanceSar is number
+        && request.resource.data.balanceSar >= 0
+        && exists(/databases/$(database)/documents/orders/$(request.resource.data.lastRefundOrderId))
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.lastRefundOrderId)).data.userId == me()
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.lastRefundOrderId)).data.replacementStatus == 'pending_customer'
+        && getAfter(/databases/$(database)/documents/orders/$(request.resource.data.lastRefundOrderId)).data.replacementStatus == 'refunded_to_wallet'
+        && request.resource.data.balanceSar
+           <= get(/databases/$(database)/documents/orders/$(request.resource.data.lastRefundOrderId)).data.replacementProposal.get('oldTotalSar', 0) + 0.05;
+      allow update: if auth() && uid == me()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['userId', 'balanceSar', 'lastRefundOrderId', 'updatedAt'])
+        && request.resource.data.userId == me()
+        && request.resource.data.lastRefundOrderId is string
+        && request.resource.data.balanceSar is number
+        && request.resource.data.balanceSar >= 0
+        && exists(/databases/$(database)/documents/orders/$(request.resource.data.lastRefundOrderId))
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.lastRefundOrderId)).data.userId == me()
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.lastRefundOrderId)).data.replacementStatus == 'pending_customer'
+        && getAfter(/databases/$(database)/documents/orders/$(request.resource.data.lastRefundOrderId)).data.replacementStatus == 'refunded_to_wallet'
+        && request.resource.data.balanceSar
+           <= resource.data.get('balanceSar', 0)
+              + get(/databases/$(database)/documents/orders/$(request.resource.data.lastRefundOrderId)).data.replacementProposal.get('oldTotalSar', 0) + 0.05;
       allow delete: if isManager();
+    }
+
+    match /wallet_transactions/{txId} {
+      allow read: if auth() && (resource.data.userId == me() || staff());
+      allow create: if isManager() || hasRole('accounting') || (
+        auth()
+        && request.resource.data.userId == me()
+        && request.resource.data.type in ['debit', 'refund']
+        && request.resource.data.amountSar is number
+        && request.resource.data.amountSar > 0
+        && request.resource.data.balanceAfterSar is number
+        && request.resource.data.balanceAfterSar >= 0
+        && (request.resource.data.type != 'refund'
+            || (request.resource.data.orderId is string
+                && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))
+                && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.userId == me()
+                && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.replacementStatus == 'pending_customer'))
+      );
+      allow update: if false;
+      allow delete: if isAdmin();
     }
     match /wallet_requests/{r} {
       allow read: if auth() && (resource.data.userId == me() || staff());
@@ -667,6 +739,30 @@ service cloud.firestore {
         );
         allow create, update, delete: if false;
       }
+    }
+
+    match /pricing_requests/{reqId} {
+      allow read: if auth() && (
+        resource.data.customerId == me()
+        || isAdmin()
+        || hasAnyRole(['cs', 'support'])
+      );
+      allow create: if auth()
+        && request.resource.data.customerId == me()
+        && request.resource.data.status == 'pending_review'
+        && request.resource.data.get('claimedByUid', '') == '';
+      allow update: if isAdmin() || hasAnyRole(['cs', 'support']) || (
+        auth()
+        && resource.data.customerId == me()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'orderId', 'orderNo', 'confirmedAt', 'updatedAt'])
+        && request.resource.data.status == 'confirmed'
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /price_match_quotas/{quotaDocId} {
+      allow read, write: if false;
     }
 
     match /{document=**} { allow read, write: if false; }

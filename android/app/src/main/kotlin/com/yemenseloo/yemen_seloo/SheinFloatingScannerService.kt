@@ -61,6 +61,7 @@ class SheinFloatingScannerService : Service() {
         private const val JPEG_QUALITY = 80
         private const val CAPTURE_HIDE_DELAY_MS = 150L
         private const val AUTO_HIDE_DELAY_MS = 4000L
+        private const val MAX_SESSION_TIMEOUT_MS = 5 * 60 * 1000L
 
         @Volatile
         private var eventSink: EventChannel.EventSink? = null
@@ -149,6 +150,10 @@ class SheinFloatingScannerService : Service() {
     private val readyRunnable = Runnable {
         isReady = true
         updateBubbleUi()
+    }
+
+    private val sessionTimeoutRunnable = Runnable {
+        cleanupAndStop(sendCancelled = true)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -244,6 +249,8 @@ class SheinFloatingScannerService : Service() {
             showFloatingBubble()
             handler.removeCallbacks(readyRunnable)
             handler.postDelayed(readyRunnable, waitTimeSec * 1000L)
+            handler.removeCallbacks(sessionTimeoutRunnable)
+            handler.postDelayed(sessionTimeoutRunnable, MAX_SESSION_TIMEOUT_MS)
             scheduleAutoHide()
         } catch (t: Throwable) {
             emitEvent(
@@ -785,6 +792,7 @@ class SheinFloatingScannerService : Service() {
 
         handler.removeCallbacks(readyRunnable)
         handler.removeCallbacks(autoHideRunnable)
+        handler.removeCallbacks(sessionTimeoutRunnable)
         handler.removeCallbacksAndMessages(null)
 
         removeOverlayView()

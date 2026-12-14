@@ -81,16 +81,98 @@ class WalletScreen extends StatelessWidget {
                   style: TextStyle(
                       fontSize: 13, fontWeight: FontWeight.w900, color: T.text)),
               const SizedBox(height: 8),
-              if (moves.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Center(
-                    child: Text('لا توجد حركات بعد',
-                        style: TextStyle(fontSize: 12, color: T.muted)),
-                  ),
-                )
-              else
-                ...moves.map((m) {
+              StreamBuilder<List<WalletTransaction>>(
+                stream: svc.watchTransactions(),
+                builder: (context, txSnap) {
+                  final txs = txSnap.data ?? const <WalletTransaction>[];
+                  if (txs.isNotEmpty) {
+                    return Column(
+                      children: txs.map((tx) {
+                        final isCredit = tx.type == 'credit' || tx.type == 'refund';
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: T.card,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: T.border),
+                          ),
+                          child: Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 18,
+                                backgroundColor:
+                                    (isCredit ? T.success : T.danger).withOpacity(.12),
+                                child: Icon(
+                                  isCredit
+                                      ? Icons.arrow_downward_rounded
+                                      : Icons.arrow_upward_rounded,
+                                  size: 17,
+                                  color: isCredit ? T.success : T.danger,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      tx.note.isEmpty
+                                          ? (isCredit ? 'إيداع بالمحفظة' : 'خصم من المحفظة')
+                                          : tx.note,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        color: T.text,
+                                      ),
+                                    ),
+                                    if (tx.orderNo.isNotEmpty)
+                                      Text(
+                                        'الطلب: ${tx.orderNo}',
+                                        style: TextStyle(fontSize: 10.5, color: T.muted),
+                                      ),
+                                    if (tx.createdAt != null)
+                                      Text(
+                                        '${tx.createdAt!.year}/${tx.createdAt!.month}/${tx.createdAt!.day}',
+                                        style: TextStyle(fontSize: 10.5, color: T.muted),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    '${isCredit ? '+' : '-'}${tx.amountSar.toStringAsFixed(2)} ر.س',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w900,
+                                      color: isCredit ? T.success : T.danger,
+                                    ),
+                                  ),
+                                  Text(
+                                    'الرصيد: ${tx.balanceAfterSar.toStringAsFixed(2)} ر.س',
+                                    style: TextStyle(fontSize: 10, color: T.muted),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                    );
+                  }
+                  if (moves.isEmpty) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      child: Center(
+                        child: Text('لا توجد حركات بعد',
+                            style: TextStyle(fontSize: 12, color: T.muted)),
+                      ),
+                    );
+                  }
+                  return Column(
+                    children: moves.map((m) {
                   final credit = m.type == 'credit';
                   return Container(
                     margin: const EdgeInsets.only(bottom: 8),
@@ -135,7 +217,10 @@ class WalletScreen extends StatelessWidget {
                       ],
                     ),
                   );
-                }),
+                }).toList(),
+                  );
+                },
+              ),
             ],
           );
         },

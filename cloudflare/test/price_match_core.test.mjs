@@ -10,6 +10,12 @@ import {
   runPriceMatchPipeline,
   sanitizeScanItems,
   shouldFlagForReview,
+  DEFAULT_SYSTEM_LIMITS,
+  LOCKED_SCANNER_MESSAGE,
+  evaluateGoldenTrialWorker,
+  evaluateQuotaRequest,
+  resolveQuotaTier,
+  sanitizeSystemLimits,
 } from '../price_match_core.mjs';
 
 test('Arabic normalization strips tashkeel, normalizes alef/ya/teh marbuta, Arabic digits and punctuation', () => {
@@ -303,4 +309,131 @@ test('Overlapping OCR-varied duplicate capture keeps highest score and distinct 
   assert.equal(out.results[0].is_coupon_eligible, true);
   assert.equal(out.results[1].approvedPrice, 45.0);
   assert.equal(out.results[1].is_coupon_eligible, false);
+});
+
+
+test('resolveQuotaTier maps guest, new_customer, active_customer, vip_delegate, and staff accurately', () => {
+  assert.equal(resolveQuotaTier(null, true), 'guest');
+  assert.equal(resolveQuotaTier({ role: 'customer', totalPurchasedSar: 0 }, false), 'new_customer');
+  assert.equal(resolveQuotaTier({ role: 'customer', hasPaidOrder: true }, false), 'active_customer');
+  assert.equal(resolveQuotaTier({ role: 'customer', totalPurchasedSar: 120 }, false), 'active_customer');
+  assert.equal(resolveQuotaTier({ role: 'customer', customerTier: 'vip_delegate' }, false), 'vip_delegate');
+  assert.equal(resolveQuotaTier({ role: 'customer', isScannerUnlocked: true }, false), 'vip_delegate');
+  assert.equal(resolveQuotaTier({ role: 'cs' }, false), 'staff');
+});
+
+test('evaluateQuotaRequest enforces 24h rolling guest limit and item/SAR caps', () => {
+  const now = Date.UTC(2026, 11, 14, 10, 0, 0);
+  const okGuest = evaluateQuotaRequest({
+    tier: 'guest',
+    itemCount: 4,
+    webTotalSar: 150,
+    quotaDoc: null,
+    nowMs: now,
+  });
+  assert.equal(okGuest.allowed, true);
+  assert.equal(okGuest.nextQuotaDoc.count, 1);
+
+  const tooManyItems = evaluateQuotaRequest({
+    tier: 'guest',
+    itemCount: 11,
+    webTotalSar: 150,
+    quotaDoc: null,
+    nowMs: now,
+  });
+  assert.equal(tooManyItems.allowed, false);
+  assert.equal(tooManyItems.code, 'ITEM_LIMIT_EXCEEDED');
+
+  const tooExpensive = evaluateQuotaRequest({
+    tier: 'guest',
+    itemCount: 3,
+    webTotalSar: 320,
+    quotaDoc: null,
+    nowMs: now,
+  });
+  assert.equal(tooExpensive.allowed, false);
+  assert.equal(tooExpensive.code, 'TOTAL_LIMIT_EXCEEDED');
+
+  const exhaustedGuest = evaluateQuotaRequest({
+    tier: 'guest',
+    itemCount: 2,
+    webTotalSar: 90,
+    quotaDoc: { windowStartMs: now - 2 * 3600 * 1000, count: 3 },
+    nowMs: now,
+  });
+  assert.equal(exhaustedGuest.allowed, false);
+  assert.equal(exhaustedGuest.code, 'DAILY_QUOTA_EXCEEDED');
+
+  // After 24h window resets back to count=1
+  const resetGuest = evaluateQuotaRequest({
+    tier: 'guest',
+    itemCount: 2,
+    webTotalSar: 90,
+    quotaDoc: { windowStartMs: now - 25 * 3600 * 1000, count: 3 },
+    nowMs: now,
+  });
+  assert.equal(resetGuest.allowed, true);
+  assert.equal(resetGuest.nextQuotaDoc.count, 1);
+
+  // Active customer allows 25 items and 1000 SAR, unlimited for VIP/staff
+  const activeOk = evaluateQuotaRequest({
+    tier: 'active_customer',
+    itemCount: 20,
+    webTotalSar: 850,
+    quotaDoc: null,
+    nowMs: now,
+  });
+  assert.equal(activeOk.allowed, true);
+
+  const vipUnlimited = evaluateQuotaRequest({
+    tier: 'vip_delegate',
+    itemCount: 95,
+    webTotalSar: 9999,
+    quotaDoc: null,
+    nowMs: now,
+  });
+  assert.equal(vipUnlimited.allowed, true);
+  assert.equal(vipUnlimited.unlimited, true);
+});
+
+test('evaluateGoldenTrialWorker checks 48h window, 3 uses, and hides threshold details', () => {
+  const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+  const limits = sanitizeSystemLimits(DEFAULT_SYSTEM_LIMITS);
+  assert.equal(LOCKED_SCANNER_MESSAGE.includes('500'), false);
+
+  const ok = evaluateGoldenTrialWorker({
+    tier: 'new_customer',
+    userDoc: { trialStartedAt: new Date(now - 5 * 3600 * 1000).toISOString(), goldenTrialUsesLeft: 2 },
+    nowMs: now,
+    limits,
+  });
+  assert.equal(ok.allowed, true);
+  assert.equal(ok.shouldDecrement, true);
+  assert.equal(ok.nextUsesLeft, 1);
+
+  const expiredTime = evaluateGoldenTrialWorker({
+    tier: 'new_customer',
+    userDoc: { trialStartedAt: new Date(now - 49 * 3600 * 1000).toISOString(), goldenTrialUsesLeft: 2 },
+    nowMs: now,
+    limits,
+  });
+  assert.equal(expiredTime.allowed, false);
+  assert.equal(expiredTime.reason, LOCKED_SCANNER_MESSAGE);
+
+  const zeroUses = evaluateGoldenTrialWorker({
+    tier: 'new_customer',
+    userDoc: { trialStartedAt: new Date(now - 2 * 3600 * 1000).toISOString(), goldenTrialUsesLeft: 0 },
+    nowMs: now,
+    limits,
+  });
+  assert.equal(zeroUses.allowed, false);
+
+  const vip = evaluateGoldenTrialWorker({
+    tier: 'vip_delegate',
+    userDoc: { customerTier: 'vip_delegate', goldenTrialUsesLeft: 0 },
+    nowMs: now,
+    limits,
+  });
+  assert.equal(vip.allowed, true);
+  assert.equal(vip.shouldDecrement, false);
 });

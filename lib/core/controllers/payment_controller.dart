@@ -82,10 +82,19 @@ class PaymentController extends GetxController {
 
   AppCurrency get currency => payload.currency;
   bool get isDeferred => payload.paymentPlan == 'half_deferred';
+  double get walletUsedSar =>
+      payload.walletUseSar.clamp(0.0, payload.estimate.totalSar);
+  double get walletUsedLocal => walletUsedSar > 0
+      ? roundMoney(walletUsedSar * payload.estimate.rate, currency)
+          .clamp(0.0, payload.estimate.totalLocal)
+      : 0.0;
+  double get netTotalLocal =>
+      (payload.estimate.totalLocal - walletUsedLocal).clamp(0.0, double.infinity);
   double get requiredDueLocal => isDeferred
-      ? roundMoney(payload.estimate.totalLocal * (payload.upfrontPercent / 100),
-          currency)
-      : payload.estimate.totalLocal;
+      ? roundMoney(netTotalLocal * (payload.upfrontPercent / 100), currency)
+      : netTotalLocal;
+  bool get isFullyCoveredByWallet =>
+      requiredDueLocal <= 0.01 && walletUsedSar > 0;
   String get totalLabel => formatMoney(requiredDueLocal, currency);
   bool get proofAttached => proofImage.value.isNotEmpty;
 
@@ -108,9 +117,10 @@ class PaymentController extends GetxController {
   String get proofDataUri => proofImage.value;
 
   bool get canConfirm =>
-      transfer.value != null &&
-      transfer.value!.proofUrl.isNotEmpty &&
-      transfer.value!.amount + 0.01 >= requiredDueLocal &&
+      (isFullyCoveredByWallet ||
+          (transfer.value != null &&
+              transfer.value!.proofUrl.isNotEmpty &&
+              transfer.value!.amount + 0.01 >= requiredDueLocal)) &&
       !busy.value;
 
   void select(PaymentAccount a) => selected.value = a;
@@ -280,9 +290,10 @@ class PaymentController extends GetxController {
   }
 
   Future<void> confirmPayment() async {
+    final bool byWalletOnly = isFullyCoveredByWallet;
     final t = transfer.value;
     final acc = selected.value;
-    if (t == null || acc == null) return;
+    if (!byWalletOnly && (t == null || acc == null)) return;
     busy.value = true;
     try {
       final cc = _cartCounter;
@@ -294,46 +305,41 @@ class PaymentController extends GetxController {
         estimate: payload.estimate,
         paymentPlan: payload.paymentPlan,
         upfrontPercent: payload.upfrontPercent,
+        walletUseSar: walletUsedSar,
         shipping: payload.shipping,
-        payment: {
-          'accountId': acc.id,
-          'accountTitleAr': acc.titleAr,
-          'accountNumber': acc.primaryNumber,
-          'amount': t.amount,
-          'requiredAmount': requiredDueLocal,
-          'proofVerified': ocrDone.value && ocrAmountOk.value && ocrRefOk.value,
-          'ocrChecks': <String, dynamic>{
-            'read': ocrDone.value,
-            'amount': ocrAmountOk.value,
-            'ref': ocrRefOk.value,
-            'date': ocrDateOk.value,
-            'raw': _ocrRaw.length > 300 ? _ocrRaw.substring(0, 300) : _ocrRaw,
-          },
-          'currency': currency.key,
-          'senderName': t.senderName,
-          'refNo': t.refNo,
-          'note': t.note,
-          'proofUrl': t.proofUrl,
-          'creditLocal': t.amount > payload.estimate.totalLocal
-              ? (t.amount - payload.estimate.totalLocal)
-              : 0.0,
-        },
+        payment: byWalletOnly
+            ? null
+            : <String, dynamic>{
+                'accountId': acc!.id,
+                'accountTitleAr': acc.titleAr,
+                'accountNumber': acc.primaryNumber,
+                'amount': t!.amount,
+                'requiredAmount': requiredDueLocal,
+                'proofVerified':
+                    ocrDone.value && ocrAmountOk.value && ocrRefOk.value,
+                'ocrChecks': <String, dynamic>{
+                  'read': ocrDone.value,
+                  'amount': ocrAmountOk.value,
+                  'ref': ocrRefOk.value,
+                  'date': ocrDateOk.value,
+                  'raw': _ocrRaw.length > 300
+                      ? _ocrRaw.substring(0, 300)
+                      : _ocrRaw,
+                },
+                'currency': currency.key,
+                'senderName': t.senderName,
+                'refNo': t.refNo,
+                'note': t.note,
+                'proofUrl': t.proofUrl,
+                'creditLocal': t.amount > netTotalLocal
+                    ? (t.amount - netTotalLocal)
+                    : 0.0,
+              },
         commission: <String, dynamic>{
           'perPieceSar': cc.commissionPerPiece.value,
           'approved': cc.commissionApproved.value,
         },
       );
-      if (payload.walletUseSar > 0 &&
-          Get.isRegistered<WalletService>()) {
-        await Get.find<WalletService>().debit(
-          amountSar: payload.walletUseSar,
-          amountLocal: payload.walletUseSar *
-              (Get.isRegistered<SettingsService>()
-                  ? Get.find<SettingsService>().settings.value.rateFor(currency.key)
-                  : 1),
-          note: 'خصم من المحفظة — طلب ${sub.orderNo}',
-        );
-      }
       await _cart.clear();
       final sm = payload.shipping;
       final shippingText = sm['mode'] == 'governorate'
@@ -341,8 +347,10 @@ class PaymentController extends GetxController {
           : sm['mode'] == 'driver'
               ? 'سائق خاص: ${sm['driverName'] ?? ''} — ${sm['driverPhone'] ?? ''} — التقاء: ${sm['meetPoint'] ?? ''}'
               : 'توصيل محلي للمنزل';
-      final remainingLocal = (payload.estimate.totalLocal - t.amount)
-          .clamp(0.0, double.infinity);
+      final double transferPaid = byWalletOnly ? 0.0 : t!.amount;
+      final double totalPaid = walletUsedLocal + transferPaid;
+      final double remainingLocal =
+          (payload.estimate.totalLocal - totalPaid).clamp(0.0, double.infinity);
 
       final form = await OrderDocuments.officialWhatsAppFormAsync(
         orderNo: sub.orderNo,
@@ -355,10 +363,10 @@ class PaymentController extends GetxController {
         totalLocal: payload.estimate.totalLocal,
         paymentPlan: payload.paymentPlan,
         upfrontDueLocal: requiredDueLocal,
-        paidLocal: t.amount,
+        paidLocal: totalPaid,
         remainingLocal: remainingLocal,
-        accountTitleAr: acc.titleAr,
-        refNo: t.refNo,
+        accountTitleAr: byWalletOnly ? 'المحفظة الإلكترونية' : acc!.titleAr,
+        refNo: byWalletOnly ? 'WALLET' : t!.refNo,
       );
 
       final pieces = payload.lines.fold<int>(0, (s, l) => s + l.qty);
@@ -370,14 +378,18 @@ class PaymentController extends GetxController {
             currencyKey: currency.key,
             paymentPlan: payload.paymentPlan,
             upfrontDueLocal: requiredDueLocal,
-            paidLocal: t.amount,
+            paidLocal: totalPaid,
             remainingLocal: remainingLocal,
             customerName: (deliveryAddress.value ?? payload.address).receiverName,
             customerPhone: (deliveryAddress.value ?? payload.address).phone,
             addressAr: (deliveryAddress.value ?? payload.address).fullAr,
             itemsCount: pieces,
-            thumbnails: payload.lines.map((l) => l.imageUrl).where((u) => u.isNotEmpty).take(6).toList(),
-            proofUrl: t.proofUrl,
+            thumbnails: payload.lines
+                .map((l) => l.imageUrl)
+                .where((u) => u.isNotEmpty)
+                .take(6)
+                .toList(),
+            proofUrl: byWalletOnly ? '' : t!.proofUrl,
           ));
     } catch (e) {
       final msg = '$e';

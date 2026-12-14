@@ -2053,6 +2053,34 @@ class _CartLineTile extends StatelessWidget {
                       ),
                     ),
                     CartPriceSourceChip(item: item, onConfirmPriceTap: onConfirmPrice),
+                    if (item.isLimitedStock)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 5),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: T.danger.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: T.danger.withOpacity(0.55)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.local_fire_department_rounded,
+                                  size: 13, color: T.danger),
+                              const SizedBox(width: 4),
+                              Text(
+                                'الكمية محدودة / أوشكت على النفاد',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w900,
+                                  color: T.danger,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     if (item.isNonRefundable)
                       Padding(
                         padding: const EdgeInsets.only(top: 5),

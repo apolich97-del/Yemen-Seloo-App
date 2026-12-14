@@ -492,6 +492,16 @@
             node.isOther === true ||
             node.is_other === true;
           var eligible = !inExcludedBranch && !hasExplicitFalse;
+          var rawStock = Number(node.stock ?? node.leftStock ?? node.left_stock ?? node.stockNum ?? node.stock_num ?? node.goods_stock ?? NaN);
+          var stockTagText = String(node.stockTips || node.stock_tips || node.stockText || node.stock_text || node.lowStockText || node.tagText || '').trim();
+          var isLimitedStock =
+            node.lowStock === true ||
+            node.low_stock === true ||
+            node.isLowStock === true ||
+            node.is_low_stock === true ||
+            node.almostGone === true ||
+            (Number.isFinite(rawStock) && rawStock > 0 && rawStock <= 5) ||
+            /محدود|أوشك|نفاد|باقي|only\s*\d+\s*left|almost\s*gone|low\s*stock|few\s*left/i.test(stockTagText);
           extracted.push({
             goodsId: gid,
             sku: sku,
@@ -504,7 +514,9 @@
             qty: qty,
             cartPriceSar: priceInfo.priceSar,
             retailPriceSar: priceInfo.retailPriceSar,
-            isCouponEligible: eligible
+            isCouponEligible: eligible,
+            isLimitedStock: isLimitedStock,
+            stockHint: stockTagText.slice(0, 80)
           });
         }
         // Do not recurse into child sub-objects of an extracted product item
@@ -657,6 +669,8 @@
       capturedNodes.push(node);
 
       var eligible = !isExcludedSection(node, cfg.otherItemsKeywords);
+      var nodeFullText = String(node.innerText || '');
+      var domLowStockMatch = nodeFullText.match(/(?:الكمية\s*محدودة|أوشكت\s*على\s*النفاد|متبقي\s*\d+\s*فقط|باقي\s*\d+|only\s*\d+\s*left|low\s*stock|almost\s*(?:gone|sold\s*out)|few\s*left)/i);
       items.push({
         goodsId: goodsId,
         sku: sku,
@@ -669,7 +683,9 @@
         qty: qty,
         cartPriceSar: priceSar,
         retailPriceSar: priceInfo.retailPriceSar || 0,
-        isCouponEligible: eligible
+        isCouponEligible: eligible,
+        isLimitedStock: Boolean(domLowStockMatch),
+        stockHint: domLowStockMatch ? String(domLowStockMatch[0]).slice(0, 80) : ''
       });
     }
 

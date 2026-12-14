@@ -24,6 +24,32 @@ class PaymentScreen extends GetView<PaymentController> {
         children: [
           _notice(),
           const SizedBox(height: 12),
+          SectionCard(
+            title: 'ملخص الفاتورة والدفع',
+            child: Column(
+              children: [
+                MoneyRow(
+                  label: 'الإجمالي',
+                  value: formatMoney(
+                    controller.payload.estimate.totalLocal,
+                    controller.currency,
+                  ),
+                ),
+                if (controller.walletUsedSar > 0)
+                  MoneyRow(
+                    label: 'خصم المحفظة',
+                    value: '- ${formatMoney(controller.walletUsedLocal, controller.currency)}',
+                    free: true,
+                  ),
+                const Divider(height: 16),
+                MoneyRow(
+                  label: 'المطلوب',
+                  value: controller.totalLabel,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
           Obx(() {
             final a = controller.deliveryAddress.value ?? controller.payload.address;
             return SectionCard(
@@ -48,6 +74,34 @@ class PaymentScreen extends GetView<PaymentController> {
             );
           }),
           const SizedBox(height: 12),
+          if (controller.isFullyCoveredByWallet)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFECFDF5),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: const Color(0xFF059669).withOpacity(0.55),
+                ),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.verified, color: Color(0xFF059669)),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'المبلغ مغطى بالكامل من رصيد محفظتك — اضغط «تأكيد الدفع» لإتمام الطلب فوراً.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF065F46),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else ...[
           SectionCard(
             title: 'طرق الدفع المتاحة',
             child: Obx(() => Column(
@@ -110,6 +164,7 @@ class PaymentScreen extends GetView<PaymentController> {
                     ),
             );
           }),
+          ],
           const SizedBox(height: 100),
         ],
       ),
@@ -334,7 +389,7 @@ class PaymentScreen extends GetView<PaymentController> {
           const SizedBox(height: 10),
           Row(
             children: [
-              Text('المبلغ المطلوب: ${formatMoney(controller.payload.estimate.totalLocal, controller.currency)}',
+              Text('المبلغ المطلوب: ${controller.totalLabel}',
                   style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
             ],
           ),

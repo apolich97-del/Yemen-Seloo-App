@@ -9,6 +9,7 @@ import '../../core/services/settings_service.dart';
 import '../../core/theme/app_theme.dart';
 import 'team_tab.dart';
 import 'role_guard.dart';
+import 'presentation/system_limits_screen.dart';
 
 /// الإعدادات: أسعار الصرف (140 / 413)، رسوم الشحن والتوصيل، بيانات الدعم، الكوبونات.
 class SettingsTab extends StatefulWidget {
@@ -218,6 +219,15 @@ class _SettingsTabState extends State<SettingsTab> {
                       onPressed: () => Get.to(() => const TeamTab()),
                       icon: const Icon(Icons.group_add_outlined, size: 16),
                       label: const Text('توزيع أدوار الفريق'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => Get.to(() => const SystemLimitsScreen()),
+                      icon: const Icon(Icons.tune_rounded, size: 16),
+                      label: const Text('إعدادات الحدود والتجربة والماسح'),
                     ),
                   ),
                 ],

@@ -487,6 +487,8 @@ class Order {
 
   /// الإجمالي بعملة العميل — محسوب على السيرفر وقت الطلب ومُجمّد.
   final double totalLocal;
+  final double walletUsedSar;
+  final double walletUsedLocal;
 
   // ═══ نظام السداد: كاش أو آجل 50% ═══
   /// 'full' أو 'half_deferred'.
@@ -609,6 +611,8 @@ class Order {
     required this.discountSar,
     required this.totalSar,
     required this.totalLocal,
+    this.walletUsedSar = 0,
+    this.walletUsedLocal = 0,
     this.paymentPlan = 'full',
     this.upfrontDueLocal = 0,
     this.paidTotalLocal = 0,
@@ -803,6 +807,8 @@ class Order {
       discountSar: (m['discountSar'] as num?)?.toDouble() ?? 0,
       totalSar: (m['totalSar'] as num?)?.toDouble() ?? 0,
       totalLocal: (m['totalLocal'] as num?)?.toDouble() ?? 0,
+      walletUsedSar: (m['walletUsedSar'] as num?)?.toDouble() ?? 0,
+      walletUsedLocal: (m['walletUsedLocal'] as num?)?.toDouble() ?? 0,
       paymentPlan: (m['paymentPlan'] ?? 'full') as String,
       upfrontDueLocal: (m['upfrontDueLocal'] as num?)?.toDouble() ?? 0,
       paidTotalLocal: (m['paidTotalLocal'] as num?)?.toDouble() ?? 0,

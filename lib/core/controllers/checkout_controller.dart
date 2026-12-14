@@ -79,6 +79,7 @@ class CheckoutController extends GetxController {
   final activeDeferredRemainingSar = 0.0.obs;
 
   final couponCtrl = TextEditingController();
+  final walletAmountCtrl = TextEditingController();
 
   /// تفاصيل التوصيل: home | governorate | driver
   final shippingMode = 'home'.obs;
@@ -128,10 +129,28 @@ class CheckoutController extends GetxController {
   void onClose() {
     _settingsWorker?.dispose();
     couponCtrl.dispose();
+    walletAmountCtrl.dispose();
     super.onClose();
   }
 
   int get pieces => lines.fold(0, (s, l) => s + l.qty);
+
+  double get effectiveWalletUseSar {
+    final maxTotalSar = estimate.value?.totalSar ?? double.infinity;
+    final raw = walletUseSar.value;
+    if (raw <= 0) return 0.0;
+    return raw > maxTotalSar ? maxTotalSar : raw;
+  }
+
+  double walletUsedLocalFor(PriceEstimate e) {
+    final sar = effectiveWalletUseSar;
+    if (sar <= 0) return 0.0;
+    return roundMoney(sar * e.rate, e.currency).clamp(0.0, e.totalLocal);
+  }
+
+  double netTotalLocalFor(PriceEstimate e) {
+    return (e.totalLocal - walletUsedLocalFor(e)).clamp(0.0, double.infinity);
+  }
   List<String> get thumbnails =>
       lines.map((l) => l.imageUrl).where((e) => e.isNotEmpty).take(4).toList();
 
@@ -396,7 +415,7 @@ class CheckoutController extends GetxController {
         paymentPlan: paymentPlan.value,
         shipping: shippingMap,
         upfrontPercent: _settings.settings.value.deferredUpfrontPercent,
-        walletUseSar: walletUseSar.value,
+        walletUseSar: effectiveWalletUseSar,
       ),
     );
   }
@@ -449,6 +468,7 @@ class CheckoutController extends GetxController {
         estimate: est,
         paymentPlan: 'half_deferred',
         upfrontPercent: upfrontPct,
+        walletUseSar: effectiveWalletUseSar,
         shipping: shippingMap,
         payment: null,
         commission: cc == null
@@ -458,14 +478,6 @@ class CheckoutController extends GetxController {
                 'approved': cc.commissionApproved.value,
               },
       );
-
-      if (walletUseSar.value > 0 && Get.isRegistered<WalletService>()) {
-        await Get.find<WalletService>().debit(
-          amountSar: walletUseSar.value,
-          amountLocal: walletUseSar.value * est.rate,
-          note: 'خصم من المحفظة — طلب آجل ${sub.orderNo}',
-        );
-      }
 
       await _cart.clear();
       final upfrontLocal =

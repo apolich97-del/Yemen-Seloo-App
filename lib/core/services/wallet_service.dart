@@ -2,7 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:get/get.dart';
 
-/// حركة في محفظة العميل.
+/// حركة في محفظة العميل (القديمة المضمنة في وثيقة المحفظة).
 class WalletMovement {
   WalletMovement(this.raw);
   final Map<String, dynamic> raw;
@@ -13,6 +13,59 @@ class WalletMovement {
   double get amountLocal => ((raw['amountLocal'] as num?) ?? 0).toDouble();
   String get note => (raw['note'] ?? '') as String;
   DateTime? get at => (raw['at'] as Timestamp?)?.toDate();
+}
+
+/// سجل معاملة محفظة مؤمّن في مجموعة `wallet_transactions/{txId}`.
+class WalletTransaction {
+  const WalletTransaction({
+    required this.id,
+    required this.userId,
+    required this.type,
+    required this.amountSar,
+    required this.amountLocal,
+    required this.balanceBeforeSar,
+    required this.balanceAfterSar,
+    this.orderId = '',
+    this.orderNo = '',
+    this.note = '',
+    this.byName = '',
+    this.createdAt,
+  });
+
+  final String id;
+  final String userId;
+  /// credit | debit | refund
+  final String type;
+  final double amountSar;
+  final double amountLocal;
+  final double balanceBeforeSar;
+  final double balanceAfterSar;
+  final String orderId;
+  final String orderNo;
+  final String note;
+  final String byName;
+  final DateTime? createdAt;
+
+  factory WalletTransaction.fromDoc(String id, Map<String, dynamic> m) {
+    final dynamic rawAt = m['createdAt'];
+    DateTime? parsed;
+    if (rawAt is Timestamp) parsed = rawAt.toDate();
+    if (rawAt is DateTime) parsed = rawAt;
+    return WalletTransaction(
+      id: id,
+      userId: (m['userId'] ?? '').toString(),
+      type: (m['type'] ?? 'credit').toString(),
+      amountSar: ((m['amountSar'] as num?) ?? 0).toDouble(),
+      amountLocal: ((m['amountLocal'] as num?) ?? 0).toDouble(),
+      balanceBeforeSar: ((m['balanceBeforeSar'] as num?) ?? 0).toDouble(),
+      balanceAfterSar: ((m['balanceAfterSar'] as num?) ?? 0).toDouble(),
+      orderId: (m['orderId'] ?? '').toString(),
+      orderNo: (m['orderNo'] ?? '').toString(),
+      note: (m['note'] ?? '').toString(),
+      byName: (m['byName'] ?? '').toString(),
+      createdAt: parsed,
+    );
+  }
 }
 
 /// محفظة العميل: رصيد بالريال + حركات + طلبات سحب نقدي.
@@ -26,6 +79,24 @@ class WalletService extends GetxService {
   Stream<Map<String, dynamic>?> watch([String? uid]) => _doc(uid ?? _uid)
       .snapshots()
       .map((d) => d.data());
+
+  Stream<List<WalletTransaction>> watchTransactions([String? uid, int limit = 40]) {
+    final target = (uid ?? _uid).trim();
+    if (target.isEmpty) {
+      return Stream<List<WalletTransaction>>.value(const <WalletTransaction>[]);
+    }
+    return _db
+        .collection('wallet_transactions')
+        .where('userId', isEqualTo: target)
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map(
+          (snap) => snap.docs
+              .map((d) => WalletTransaction.fromDoc(d.id, d.data()))
+              .toList(),
+        );
+  }
 
   Future<double> balanceSar([String? uid]) async {
     final d = await _doc(uid ?? _uid).get();
@@ -41,65 +112,92 @@ class WalletService extends GetxService {
     return out;
   }
 
-  /// إضافة رصيد (استرداد أو تعويض) — للفريق أو تلقائياً.
+  /// إضافة رصيد (استرداد أو تعويض) داخل WriteBatch ذري + سجل wallet_transactions.
   Future<void> credit({
     required String uid,
     required double amountSar,
     required double amountLocal,
     String note = 'إضافة رصيد',
     String byName = '',
+    String orderId = '',
+    String orderNo = '',
+    String type = 'credit',
   }) async {
-    if (amountSar <= 0) return;
+    final double cleanSar = double.parse(amountSar.toStringAsFixed(2));
+    if (cleanSar <= 0) return;
     final ref = _doc(uid);
     final snap = await ref.get();
     final data = snap.data() ?? <String, dynamic>{};
     final cur = ((data['balanceSar'] as num?) ?? 0).toDouble();
-    final moves = List<Map<String, dynamic>>.from(
-        ((data['movements'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e as Map)));
-    moves.add({
-      'id': DateTime.now().microsecondsSinceEpoch.toString(),
-      'type': 'credit',
-      'amountSar': amountSar,
-      'amountLocal': amountLocal,
-      'note': note,
-      'byName': byName,
-      'at': Timestamp.now(),
-    });
-    await ref.set({
-      'balanceSar': cur + amountSar,
-      'movements': moves,
+    final nextBalance = double.parse((cur + cleanSar).toStringAsFixed(2));
+    final txRef = _db.collection('wallet_transactions').doc();
+
+    final batch = _db.batch();
+    batch.set(ref, {
+      'userId': uid,
+      'balanceSar': nextBalance,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
+    batch.set(txRef, {
+      'userId': uid,
+      'type': type,
+      'amountSar': cleanSar,
+      'amountLocal': amountLocal,
+      'balanceBeforeSar': cur,
+      'balanceAfterSar': nextBalance,
+      'orderId': orderId,
+      'orderNo': orderNo,
+      'note': note,
+      'byName': byName,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
   }
 
-  /// خصم من الرصيد عند الشراء.
+  /// خصم من الرصيد ذرياً عبر Transaction (يمنع الرصيد السالب + يسجل wallet_transactions).
   Future<double> debit({
     required double amountSar,
     required double amountLocal,
     required String note,
+    String orderId = '',
+    String orderNo = '',
   }) async {
+    final double reqSar = double.parse(amountSar.toStringAsFixed(2));
+    if (reqSar <= 0 || _uid.isEmpty) return 0;
     final ref = _doc(_uid);
-    final snap = await ref.get();
-    final data = snap.data() ?? <String, dynamic>{};
-    final cur = ((data['balanceSar'] as num?) ?? 0).toDouble();
-    final used = amountSar > cur ? cur : amountSar;
-    if (used <= 0) return 0;
-    final moves = List<Map<String, dynamic>>.from(
-        ((data['movements'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e as Map)));
-    moves.add({
-      'id': DateTime.now().microsecondsSinceEpoch.toString(),
-      'type': 'debit',
-      'amountSar': used,
-      'amountLocal': amountLocal,
-      'note': note,
-      'at': Timestamp.now(),
+    final txRef = _db.collection('wallet_transactions').doc();
+
+    return _db.runTransaction<double>((tx) async {
+      final snap = await tx.get(ref);
+      final data = snap.data() ?? <String, dynamic>{};
+      final cur = ((data['balanceSar'] as num?) ?? 0).toDouble();
+      final used = reqSar > cur ? cur : reqSar;
+      if (used <= 0) return 0;
+      final double after = double.parse((cur - used).toStringAsFixed(2));
+      if (after < -0.001) {
+        throw 'رصيد المحفظة غير كافٍ لإتمام الخصم';
+      }
+      final double cleanAfter = after < 0 ? 0.0 : after;
+      tx.set(ref, {
+        'userId': _uid,
+        'balanceSar': cleanAfter,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      tx.set(txRef, {
+        'userId': _uid,
+        'type': 'debit',
+        'amountSar': double.parse(used.toStringAsFixed(2)),
+        'amountLocal': amountLocal,
+        'balanceBeforeSar': cur,
+        'balanceAfterSar': cleanAfter,
+        'orderId': orderId,
+        'orderNo': orderNo,
+        'note': note,
+        'byName': 'العميل',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      return used;
     });
-    await ref.set({
-      'balanceSar': cur - used,
-      'movements': moves,
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
-    return used;
   }
 
   /// طلب سحب نقدي.

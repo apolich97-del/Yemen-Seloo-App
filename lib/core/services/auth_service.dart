@@ -10,6 +10,7 @@ import 'package:get/get.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import 'customer_accounting_service.dart';
+import 'system_limits_service.dart';
 
 DateTime? _parseAuthDate(dynamic v) {
   if (v == null) return null;
@@ -43,6 +44,9 @@ class AppUser {
   final double totalPurchasedSar;
   final bool isScannerUnlocked;
   final String delegateBadgeApprovedBy;
+  final DateTime? trialStartedAt;
+  final int goldenTrialUsesLeft;
+  final bool hasPaidOrder;
   final double? deferredCreditLimitSar;
   final DateTime? lastOrderAt;
   final DateTime? createdAt;
@@ -66,6 +70,9 @@ class AppUser {
     this.totalPurchasedSar = 0.0,
     this.isScannerUnlocked = false,
     this.delegateBadgeApprovedBy = '',
+    this.trialStartedAt,
+    this.goldenTrialUsesLeft = 3,
+    this.hasPaidOrder = false,
     this.deferredCreditLimitSar,
     this.lastOrderAt,
     this.createdAt,
@@ -164,6 +171,9 @@ class AppUser {
     double? totalPurchasedSar,
     bool? isScannerUnlocked,
     String? delegateBadgeApprovedBy,
+    DateTime? trialStartedAt,
+    int? goldenTrialUsesLeft,
+    bool? hasPaidOrder,
     double? deferredCreditLimitSar,
   }) =>
       AppUser(
@@ -186,6 +196,9 @@ class AppUser {
         isScannerUnlocked: isScannerUnlocked ?? this.isScannerUnlocked,
         delegateBadgeApprovedBy:
             delegateBadgeApprovedBy ?? this.delegateBadgeApprovedBy,
+        trialStartedAt: trialStartedAt ?? this.trialStartedAt,
+        goldenTrialUsesLeft: goldenTrialUsesLeft ?? this.goldenTrialUsesLeft,
+        hasPaidOrder: hasPaidOrder ?? this.hasPaidOrder,
         deferredCreditLimitSar: deferredCreditLimitSar ?? this.deferredCreditLimitSar,
         lastOrderAt: lastOrderAt,
         createdAt: createdAt,
@@ -538,6 +551,10 @@ class AuthService extends GetxService {
         isScannerUnlocked: (d['isScannerUnlocked'] as bool?) ?? false,
         delegateBadgeApprovedBy:
             (d['delegateBadgeApprovedBy'] ?? '').toString(),
+        trialStartedAt: _parseAuthDate(d['trialStartedAt']),
+        goldenTrialUsesLeft:
+            (d['goldenTrialUsesLeft'] as num?)?.toInt() ?? 0,
+        hasPaidOrder: d['hasPaidOrder'] == true,
         deferredCreditLimitSar:
             (d['deferredCreditLimitSar'] as num?)?.toDouble(),
         lastOrderAt: _parseAuthDate(d['lastOrderAt']),
@@ -583,14 +600,21 @@ class AuthService extends GetxService {
     }
   }
 
-  Map<String, dynamic> _newCustomerDefaults() => <String, dynamic>{
-        'role': 'customer',
-        'isActive': true,
-        'customerTier': 'regular',
-        'totalPurchasedSar': 0.0,
-        'isScannerUnlocked': false,
-        'delegateBadgeApprovedBy': '',
-      };
+  Map<String, dynamic> _newCustomerDefaults() {
+    final int maxTrialUses =
+        SystemLimitsService.loadCachedSync().goldenTrialMaxUses.clamp(1, 3);
+    return <String, dynamic>{
+      'role': 'customer',
+      'isActive': true,
+      'customerTier': 'regular',
+      'totalPurchasedSar': 0.0,
+      'isScannerUnlocked': false,
+      'delegateBadgeApprovedBy': '',
+      'trialStartedAt': FieldValue.serverTimestamp(),
+      'goldenTrialUsesLeft': maxTrialUses,
+      'hasPaidOrder': false,
+    };
+  }
 
   Future<void> _ensureNewCustomerDefaultsIfMissing() async {
     final u = _auth.currentUser;
