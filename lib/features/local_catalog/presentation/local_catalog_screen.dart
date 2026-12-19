@@ -128,13 +128,13 @@ class _LocalCatalogScreenState extends State<LocalCatalogScreen> {
       sku: item.sku.isNotEmpty ? item.sku : item.id,
       variantId: '${item.id}_${item.size}',
       source: 'local_catalog',
-      clientTs: DateTime.now().millisecondsSinceEpoch,
+      clientTs: DateTime.now(),
     );
     final BridgeResult res = await _cart.addToCart(draft);
     if (!mounted) return;
     if (res.isOk) {
       if (Get.isRegistered<CartCounter>()) {
-        Get.find<CartCounter>().refresh();
+        await Get.find<CartCounter>().onItemAdded();
       }
       Get.snackbar(
         'تمت الإضافة للسلة ✓',
