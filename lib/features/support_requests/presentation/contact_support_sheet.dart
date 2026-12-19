@@ -136,7 +136,7 @@ class _ContactSupportSheetState extends State<ContactSupportSheet> {
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: T.primary.withValues(alpha: 0.12),
+                color: T.primary.withOpacity(0.12),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Icon(Icons.support_agent_rounded, color: T.primary, size: 22),
@@ -173,10 +173,10 @@ class _ContactSupportSheetState extends State<ContactSupportSheet> {
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: const Color(0xFF10B981).withValues(alpha: 0.1),
+              color: const Color(0xFF10B981).withOpacity(0.1),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: const Color(0xFF10B981).withValues(alpha: 0.35),
+                color: const Color(0xFF10B981).withOpacity(0.35),
               ),
             ),
             child: Column(
