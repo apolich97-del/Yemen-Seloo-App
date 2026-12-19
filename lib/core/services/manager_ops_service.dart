@@ -2049,6 +2049,10 @@ class ManagerOpsService extends GetxService {
         'createdAt': FieldValue.serverTimestamp(),
         'read': false,
       });
+      await FcmWorkerClient().notifySorterAssigned(
+        shipmentCode: shipment.sheinOrderNo.isNotEmpty ? shipment.sheinOrderNo : shipment.trackingNo,
+        orderId: shipment.linkedItems.isNotEmpty ? shipment.linkedItems.first.orderId : '',
+      );
     } catch (_) {}
   }
 

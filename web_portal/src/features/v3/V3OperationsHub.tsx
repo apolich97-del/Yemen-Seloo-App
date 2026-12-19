@@ -68,6 +68,8 @@ import { PWAInstallButton } from './PWAInstallButton';
 interface V3OperationsHubProps {
   onBack: () => void;
   onOpenTrackingToken?: (token: string) => void;
+  onOpenSupportRequests?: () => void;
+  onOpenNotificationSettings?: () => void;
 }
 
 type HubSection = 'splitter' | 'sorting' | 'tracking' | 'finance' | 'settings';
@@ -75,6 +77,8 @@ type HubSection = 'splitter' | 'sorting' | 'tracking' | 'finance' | 'settings';
 export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
   onBack,
   onOpenTrackingToken,
+  onOpenSupportRequests,
+  onOpenNotificationSettings,
 }) => {
   const [section, setSection] = useState<HubSection>('splitter');
   const [sparkUser, setSparkUser] = useState<User | null>(null);
@@ -334,6 +338,24 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenSupportRequests && (
+              <button
+                type="button"
+                onClick={onOpenSupportRequests}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                طلبات التواصل
+              </button>
+            )}
+            {onOpenNotificationSettings && (
+              <button
+                type="button"
+                onClick={onOpenNotificationSettings}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                إعدادات الإشعارات
+              </button>
+            )}
             <PWAInstallButton variant="header" />
             <button
               type="button"

@@ -650,7 +650,9 @@ export type SubViewKey =
   | 'profile'
   | 'admin'
   | 'v3ops'
-  | 'policies';
+  | 'policies'
+  | 'supportRequests'
+  | 'notificationSettings';
 
 export type SupportChatMode = 'ai' | 'waiting_agent' | 'live' | 'resolved';
 export type SupportSender = 'customer' | 'ai' | 'agent' | 'system';

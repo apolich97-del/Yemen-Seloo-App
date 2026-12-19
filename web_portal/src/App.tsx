@@ -34,7 +34,12 @@ import { ProfileScreen } from './components/ProfileScreen';
 import { ReceiptPdfActions } from './components/ReceiptPdfActions';
 import { ReceiptsScreen } from './components/ReceiptsScreen';
 import { SheinStoreTab } from './components/SheinStoreTab';
-import { SupportTab } from './components/SupportTab';
+import {
+  ContactSupportInlineView,
+  SupportRequestModal,
+} from './components/SupportRequestModal';
+import { SupportRequestsStaffScreen } from './components/SupportRequestsStaffScreen';
+import { NotificationSettingsScreen } from './components/NotificationSettingsScreen';
 import { WelcomeOnboarding } from './components/WelcomeOnboarding';
 import { formatDateAr } from './config/selooConfig';
 import { T } from './config/themeTokens';
@@ -100,6 +105,7 @@ const AppShell: React.FC = () => {
     toast,
   } = useSeloo();
   const [currencyOpen, setCurrencyOpen] = useState(false);
+  const [supportModalOpen, setSupportModalOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifFilter, setNotifFilter] = useState<'all' | CustomerNotificationType>('all');
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
@@ -207,11 +213,24 @@ const AppShell: React.FC = () => {
     if (subView === 'orderDetail') return <OrderDetailView />;
     if (subView === 'profile') return <ProfileScreen />;
     if (subView === 'admin') return <AdminShell simulatorPhoneMode={isPhoneFrame} />;
+    if (subView === 'supportRequests') {
+      return <SupportRequestsStaffScreen onBack={() => openSubView(null)} />;
+    }
+    if (subView === 'notificationSettings') {
+      return (
+        <NotificationSettingsScreen
+          onBack={() => openSubView(null)}
+          onOpenSupportRequests={() => openSubView('supportRequests')}
+        />
+      );
+    }
     if (subView === 'v3ops') {
       return (
         <V3OperationsHub
           onBack={() => openSubView(null)}
           onOpenTrackingToken={(tok) => setPublicTrackToken(tok)}
+          onOpenSupportRequests={() => openSubView('supportRequests')}
+          onOpenNotificationSettings={() => openSubView('notificationSettings')}
         />
       );
     }
@@ -271,8 +290,8 @@ const AppShell: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('support')}
-                title={isEn ? 'Support' : 'الدعم وخدمة العملاء'}
+                onClick={() => setSupportModalOpen(true)}
+                title={isEn ? 'Contact Support' : '💬 تواصل مع الدعم'}
                 className="relative rounded-xl p-2 transition hover:bg-white/15"
               >
                 <Headphones className="h-5 w-5" />
@@ -303,7 +322,7 @@ const AppShell: React.FC = () => {
           {activeTab === 'cart' && <CartTab />}
           {activeTab === 'orders' && <OrdersTab />}
           {activeTab === 'me' && <ProfileScreen embedded />}
-          {activeTab === 'support' && <SupportTab />}
+          {activeTab === 'support' && <ContactSupportInlineView />}
         </main>
 
         <nav className={`fixed inset-x-0 bottom-0 z-30 ${T.navBar}`}>
@@ -357,6 +376,7 @@ const AppShell: React.FC = () => {
         </nav>
 
         <CurrencyModal open={currencyOpen} onClose={() => setCurrencyOpen(false)} />
+        <SupportRequestModal open={supportModalOpen} onClose={() => setSupportModalOpen(false)} />
 
         {/* Unified Notifications Center Modal */}
         {notifOpen && (

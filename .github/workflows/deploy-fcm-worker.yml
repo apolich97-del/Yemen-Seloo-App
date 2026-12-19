@@ -1,0 +1,48 @@
+name: Deploy Free Cloudflare FCM Worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'cloudflare/fcm_core.mjs'
+      - 'cloudflare/fcm_worker.js'
+      - 'cloudflare/wrangler-fcm.toml'
+      - 'cloudflare/test/fcm_core.test.mjs'
+      - '.github/workflows/deploy-fcm-worker.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  deploy_fcm_worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install dependencies & run fcm_worker tests
+        working-directory: cloudflare
+        run: |
+          npm install --no-audit --no-fund
+          node --check fcm_worker.js
+          node --check fcm_core.mjs
+          node --test test/fcm_core.test.mjs
+      - name: Deploy FCM Worker
+        working-directory: cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          set +x
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN غير مضاف في GitHub Secrets."
+            exit 0
+          fi
+          npx wrangler deploy --config wrangler-fcm.toml
+          if [ -n "${FIREBASE_SERVICE_ACCOUNT:-}" ]; then
+            printf '%s' "$FIREBASE_SERVICE_ACCOUNT" | npx wrangler secret put FIREBASE_SERVICE_ACCOUNT --config wrangler-fcm.toml
+          else
+            echo "::warning::FIREBASE_SERVICE_ACCOUNT غير مضاف في GitHub Secrets."
+          fi

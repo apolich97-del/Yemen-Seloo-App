@@ -31,6 +31,7 @@ import '../auth/edit_phone_dialog.dart';
 import '../auth/verify_phone_screen.dart';
 import 'widgets/region_selector.dart';
 import '../policies/policies_screen.dart';
+import '../support_requests/presentation/contact_support_sheet.dart';
 import '../wallet/wallet_screen.dart';
 import 'address_form_screen.dart';
 
@@ -965,8 +966,8 @@ class ProfileScreen extends StatelessWidget {
                 () => Get.to(() => const PoliciesScreen())),
             _tile(Icons.slideshow_outlined, 'إعادة عرض الجولة التعريفية',
                 () => WelcomeOnboarding.show(force: true)),
-            _tile(Icons.headset_mic_outlined, 'خدمة العملاء',
-                () => Get.to(() => const SupportScreen())),
+            _tile(Icons.support_agent_rounded, '💬 تواصل مع الدعم',
+                () => ContactSupportSheet.show(context)),
             _appSettingsCard(),
           ],
         ),

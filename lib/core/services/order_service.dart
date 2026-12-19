@@ -791,6 +791,12 @@ class OrderService extends GetxService {
       'byName': 'العميل',
       'note': 'تم رفع بيانات الحوالة',
     });
+    try {
+      await FcmWorkerClient().notifyAccountantTransfer(
+        orderNo: orderId,
+        orderId: orderId,
+      );
+    } catch (_) {}
   }
 
   Future<void> requestExpedite(String orderId) async {
@@ -1058,20 +1064,16 @@ class OrderService extends GetxService {
       );
     }
     try {
-      final uSnap = await _db.collection('users').doc(order.userId).get();
-      final fcmToken = '${uSnap.data()?['fcmToken'] ?? ''}'.trim();
-      if (fcmToken.isNotEmpty) {
-        await FcmWorkerClient().sendPush(
-          fcmToken: fcmToken,
-          title: 'تنبيه نفاد قطعة — طلب ${order.orderNo}',
-          body: 'نفدت "${target.title}". اختر خلال 48 ساعة بين إرسال رابط بديل أو الاسترداد التلقائي للمحفظة.',
-          data: <String, String>{
-            'type': 'oos_replacement',
-            'orderId': order.id,
-            'orderNo': order.orderNo,
-          },
-        );
-      }
+      await FcmWorkerClient().notifyCustomer(
+        customerId: order.userId,
+        title: 'تنبيه نفاد قطعة — طلب ${order.orderNo}',
+        body: 'نفدت "${target.title}". اختر خلال 48 ساعة بين إرسال رابط بديل أو الاسترداد التلقائي للمحفظة.',
+        data: <String, String>{
+          'type': 'oos_replacement',
+          'orderId': order.id,
+          'orderNo': order.orderNo,
+        },
+      );
     } catch (_) {}
   }
 

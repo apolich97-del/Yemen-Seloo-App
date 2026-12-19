@@ -17,7 +17,7 @@ import '../../guide/interactive_guide.dart';
 import '../../guide/welcome_onboarding.dart';
 import '../../profile/profile_screen.dart';
 import '../../shein/presentation/shein_web_screen.dart';
-import '../../support/presentation/support_screen.dart';
+import '../../support_requests/presentation/contact_support_sheet.dart';
 import 'home_tab.dart';
 import 'main_tab_controller.dart';
 import 'orders_tab.dart';
@@ -311,7 +311,7 @@ class _MainShellState extends State<MainShell> {
                   IconButton(
                     tooltip: 'support'.tr,
                     icon: const Icon(Icons.support_agent_outlined, color: Colors.white),
-                    onPressed: () => Get.to(() => const SupportScreen()),
+                    onPressed: () => ContactSupportSheet.show(context),
                   ),
                   const ThemeToggleButton(),
                   IconButton(

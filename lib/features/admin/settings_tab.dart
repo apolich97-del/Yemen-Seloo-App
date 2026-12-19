@@ -11,6 +11,8 @@ import 'team_tab.dart';
 import 'role_guard.dart';
 import 'presentation/phone_verification_admin_screen.dart';
 import 'presentation/system_limits_screen.dart';
+import 'presentation/notification_settings_screen.dart';
+import '../support_requests/presentation/support_requests_screen.dart';
 
 /// الإعدادات: أسعار الصرف (140 / 413)، رسوم الشحن والتوصيل، بيانات الدعم، الكوبونات.
 class SettingsTab extends StatefulWidget {
@@ -238,6 +240,24 @@ class _SettingsTabState extends State<SettingsTab> {
                       onPressed: () => Get.to(() => const PhoneVerificationAdminScreen()),
                       icon: const Icon(Icons.verified_user_outlined, size: 16),
                       label: const Text('توثيق الأرقام وطلبات استعادة PIN'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => Get.to(() => const NotificationSettingsScreen()),
+                      icon: const Icon(Icons.notifications_active_outlined, size: 16),
+                      label: const Text('مفاتيح التحكم بالإشعارات وواتساب الآلي'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => Get.to(() => const SupportRequestsScreen()),
+                      icon: const Icon(Icons.support_agent_rounded, size: 16),
+                      label: const Text('طلبات التواصل مع الدعم'),
                     ),
                   ),
                 ],

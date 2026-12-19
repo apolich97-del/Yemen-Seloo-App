@@ -29,6 +29,7 @@ import '../domain/cart_item.dart';
 import '../../../core/models/currency.dart';
 import '../../../core/services/settings_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../support_requests/presentation/contact_support_sheet.dart';
 import '../../../core/widgets/seloo_cached_image.dart';
 import '../../home/presentation/main_tab_controller.dart';
 import '../../../core/widgets/brand_header.dart';
@@ -3084,6 +3085,26 @@ class _SelectedSummary extends StatelessWidget {
               style: TextStyle(
                   fontSize: 10.5,
                   color: remaining <= 0 ? T.success : T.muted),
+            ),
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => ContactSupportSheet.show(
+                  context,
+                  initialMessage: 'أحتاج مساعدة بخصوص السلة الحالية',
+                ),
+                icon: Icon(Icons.support_agent_rounded, size: 15, color: T.primary),
+                label: Text(
+                  '💬 تواصل مع الدعم',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: T.primary),
+                ),
+              ),
             ),
           ],
         ),

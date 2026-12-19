@@ -121,6 +121,9 @@ class AuthWorkerService {
 
   Future<PhoneVerificationConfig> fetchPhoneVerificationConfig() async {
     try {
+      if (_auth.currentUser == null) {
+        return PhoneVerificationConfig.defaults;
+      }
       final DocumentSnapshot<Map<String, dynamic>> doc =
           await FirebaseFirestore.instance
               .collection('app_config')

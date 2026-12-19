@@ -8,6 +8,8 @@ import '../../features/auth/signup_phone_screen.dart';
 import '../../features/auth/verify_phone_screen.dart';
 import '../../features/local_catalog/presentation/local_catalog_screen.dart';
 import '../../features/policies/policies_screen.dart';
+import '../../features/support_requests/presentation/support_requests_screen.dart';
+import '../../features/admin/presentation/notification_settings_screen.dart';
 import '../../features/cart/presentation/cart_screen.dart';
 import '../../features/shein/presentation/app_price_match_screen.dart';
 import '../../features/checkout/presentation/checkout_screen.dart';
@@ -60,6 +62,8 @@ class AppRoutes {
   static const changePin = '/change-pin';
   static const biometricSettings = '/biometric-settings';
   static const localCatalog = '/local-catalog';
+  static const supportRequests = '/support-requests';
+  static const notificationSettings = '/notification-settings';
 }
 
 class InitialBinding extends Bindings {
@@ -126,5 +130,7 @@ class AppPages {
     GetPage(name: AppRoutes.changePin, page: () => const ChangePinScreen()),
     GetPage(name: AppRoutes.biometricSettings, page: () => const BiometricSettingsScreen()),
     GetPage(name: AppRoutes.localCatalog, page: () => const LocalCatalogScreen()),
+    GetPage(name: AppRoutes.supportRequests, page: () => const SupportRequestsScreen()),
+    GetPage(name: AppRoutes.notificationSettings, page: () => const NotificationSettingsScreen()),
   ];
 }

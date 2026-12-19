@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:hive/hive.dart';
 import 'package:uuid/uuid.dart';
@@ -194,6 +195,9 @@ class SystemLimitsService {
         }
       }
 
+      if (FirebaseAuth.instance.currentUser == null) {
+        return SystemLimitsConfig.defaults;
+      }
       final DocumentSnapshot<Map<String, dynamic>> snap =
           await _firestore.collection('app_config').doc('system_limits').get();
       if (snap.exists && snap.data() != null) {

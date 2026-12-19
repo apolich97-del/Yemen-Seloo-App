@@ -1,3 +1,4 @@
+import { SupportRequestModal } from './SupportRequestModal';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -47,6 +48,7 @@ const DEFAULT_COLORS = ['أسود', 'أبيض', 'بيج', 'أزرق', 'وردي'
 const DEFAULT_SIZES = ['S', 'M', 'L', 'XL', 'قياس موحّد'];
 
 export const CartTab: React.FC = () => {
+  const [supportOpen, setSupportOpen] = useState(false);
   const {
     cartItems,
     currency,
@@ -1235,6 +1237,18 @@ export const CartTab: React.FC = () => {
                 <Copy className="h-4 w-4" />
                 نسخ
               </button>
+              <button
+                type="button"
+                onClick={() => setSupportOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#7C3AED]/40 px-3 py-2.5 text-xs font-bold text-[#7C3AED] hover:bg-[#7C3AED]/10 dark:text-[#C4B5FD]"
+              >
+                💬 تواصل مع الدعم
+              </button>
+              <SupportRequestModal
+                open={supportOpen}
+                onClose={() => setSupportOpen(false)}
+                initialMessage="أحتاج مساعدة بخصوص السلة الحالية"
+              />
             </div>
           </div>
         </div>
