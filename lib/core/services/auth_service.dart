@@ -48,6 +48,14 @@ class AppUser {
   final int goldenTrialUsesLeft;
   final bool hasPaidOrder;
   final double? deferredCreditLimitSar;
+  final String authProvider;
+  final bool emailVerified;
+  final bool googleLinked;
+  final bool phoneVerified;
+  final String verifyCode;
+  final DateTime? goldenTrialExpiry;
+  final bool hasPin;
+  final bool biometricEnabled;
   final DateTime? lastOrderAt;
   final DateTime? createdAt;
 
@@ -74,6 +82,14 @@ class AppUser {
     this.goldenTrialUsesLeft = 3,
     this.hasPaidOrder = false,
     this.deferredCreditLimitSar,
+    this.authProvider = 'google',
+    this.emailVerified = false,
+    this.googleLinked = false,
+    this.phoneVerified = false,
+    this.verifyCode = '',
+    this.goldenTrialExpiry,
+    this.hasPin = false,
+    this.biometricEnabled = false,
     this.lastOrderAt,
     this.createdAt,
   });
@@ -175,6 +191,14 @@ class AppUser {
     int? goldenTrialUsesLeft,
     bool? hasPaidOrder,
     double? deferredCreditLimitSar,
+    String? authProvider,
+    bool? emailVerified,
+    bool? googleLinked,
+    bool? phoneVerified,
+    String? verifyCode,
+    DateTime? goldenTrialExpiry,
+    bool? hasPin,
+    bool? biometricEnabled,
   }) =>
       AppUser(
         uid: uid,
@@ -200,6 +224,14 @@ class AppUser {
         goldenTrialUsesLeft: goldenTrialUsesLeft ?? this.goldenTrialUsesLeft,
         hasPaidOrder: hasPaidOrder ?? this.hasPaidOrder,
         deferredCreditLimitSar: deferredCreditLimitSar ?? this.deferredCreditLimitSar,
+        authProvider: authProvider ?? this.authProvider,
+        emailVerified: emailVerified ?? this.emailVerified,
+        googleLinked: googleLinked ?? this.googleLinked,
+        phoneVerified: phoneVerified ?? this.phoneVerified,
+        verifyCode: verifyCode ?? this.verifyCode,
+        goldenTrialExpiry: goldenTrialExpiry ?? this.goldenTrialExpiry,
+        hasPin: hasPin ?? this.hasPin,
+        biometricEnabled: biometricEnabled ?? this.biometricEnabled,
         lastOrderAt: lastOrderAt,
         createdAt: createdAt,
       );
@@ -219,6 +251,22 @@ class AuthService extends GetxService {
   String get role => user.value?.role ?? 'customer';
   List<String> get roles => user.value?.effectiveRoles ?? const ['customer'];
   bool get isStaff => user.value?.isStaff ?? false;
+  bool get isPhoneVerified => isStaff || (user.value?.phoneVerified == true);
+
+  /// تسجيل الدخول عبر Custom Token صادر من auth_worker (هاتف+PIN أو بصمة).
+  Future<void> signInWithCustomTokenFromWorker(String customToken) async {
+    loading.value = true;
+    error.value = '';
+    try {
+      await _auth.signInWithCustomToken(customToken);
+      await refreshProfile();
+    } on FirebaseAuthException catch (e) {
+      error.value = _ar(e.code);
+      rethrow;
+    } finally {
+      loading.value = false;
+    }
+  }
   bool hasRole(String r) => isMainManager || (user.value?.hasRole(r) ?? false);
   bool hasAnyRole(Iterable<String> allow) =>
       isMainManager || (user.value?.hasAnyRole(allow) ?? false);
@@ -557,6 +605,14 @@ class AuthService extends GetxService {
         hasPaidOrder: d['hasPaidOrder'] == true,
         deferredCreditLimitSar:
             (d['deferredCreditLimitSar'] as num?)?.toDouble(),
+        authProvider: (d['authProvider'] ?? 'google').toString(),
+        emailVerified: d['emailVerified'] == true || u.emailVerified,
+        googleLinked: d['googleLinked'] == true,
+        phoneVerified: d['phoneVerified'] == true,
+        verifyCode: (d['verifyCode'] ?? '').toString(),
+        goldenTrialExpiry: _parseAuthDate(d['goldenTrialExpiry']),
+        hasPin: d['hasPin'] == true,
+        biometricEnabled: d['biometricEnabled'] == true,
         lastOrderAt: _parseAuthDate(d['lastOrderAt']),
         createdAt: _parseAuthDate(d['createdAt']),
       );
@@ -834,10 +890,28 @@ class AuthService extends GetxService {
         idToken: auth.idToken,
       );
       await _auth.signInWithCredential(cred);
-      final uRef = _db.collection('users').doc(_auth.currentUser!.uid);
+      final User fbUser = _auth.currentUser!;
+      final uRef = _db.collection('users').doc(fbUser.uid);
       final uSnap = await uRef.get();
+      final Map<String, dynamic> existing = uSnap.data() ?? <String, dynamic>{};
+      final String display = (account.displayName ?? fbUser.displayName ?? '').trim();
+      final List<String> parts = display.isEmpty ? <String>[] : display.split(RegExp(r'\s+'));
+      final String first = parts.isNotEmpty ? parts.first : '';
+      final String last = parts.length > 1 ? parts.sublist(1).join(' ') : '';
       await uRef.set({
         if (!uSnap.exists) ..._newCustomerDefaults(),
+        if (!uSnap.exists) 'phoneVerified': false,
+        if (first.isNotEmpty && ((existing['firstName'] ?? '').toString().trim().isEmpty))
+          'firstName': first,
+        if (last.isNotEmpty && ((existing['lastName'] ?? '').toString().trim().isEmpty))
+          'lastName': last,
+        if (display.isNotEmpty && ((existing['fullName'] ?? '').toString().trim().isEmpty))
+          'fullName': display,
+        if ((account.photoUrl ?? fbUser.photoURL ?? '').isNotEmpty)
+          'photoUrl': account.photoUrl ?? fbUser.photoURL,
+        'authProvider': 'google',
+        'emailVerified': true,
+        'googleLinked': true,
         'email': account.email.trim().toLowerCase(),
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));

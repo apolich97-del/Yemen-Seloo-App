@@ -137,6 +137,34 @@ jobs:
           sed -i 's|android:label="[^"]*"|android:label="يمن سيلو"|' "$F"
           grep "android:label" "$F"
 
+      - name: ⭐ ضبط Theme.AppCompat في styles.xml لدعم local_auth
+        run: |
+          python3 << 'PYEOF'
+          import re
+          from pathlib import Path
+
+          for rel, parent in [
+              ('android/app/src/main/res/values/styles.xml', 'Theme.AppCompat.Light.NoActionBar'),
+              ('android/app/src/main/res/values-night/styles.xml', 'Theme.AppCompat.NoActionBar'),
+          ]:
+              p = Path(rel)
+              if not p.exists():
+                  continue
+              s = p.read_text(encoding='utf-8')
+              s = re.sub(
+                  r'(<style[^>]*name="LaunchTheme"[^>]*parent=")[^"]+(")',
+                  rf'\1{parent}\2',
+                  s,
+              )
+              s = re.sub(
+                  r'(<style[^>]*name="NormalTheme"[^>]*parent=")[^"]+(")',
+                  rf'\1{parent}\2',
+                  s,
+              )
+              p.write_text(s, encoding='utf-8')
+              print('✓ Updated', rel, '->', parent)
+          PYEOF
+
       - name: إضافة إذن الكاميرا (باركود الفرز)
         run: |
           python3 << 'PYEOF'
@@ -242,6 +270,7 @@ jobs:
               'android.permission.FOREGROUND_SERVICE',
               'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
               'android.permission.POST_NOTIFICATIONS',
+              'android.permission.USE_BIOMETRIC',
           ]
           for perm in scanner_perms:
               if perm not in s:
@@ -272,6 +301,8 @@ jobs:
           assert 'seloo/deeplink' in text, 'seloo/deeplink missing'
           assert 'shein_launcher' in text, 'shein_launcher missing'
           assert 'shein_scanner' in text, 'shein_scanner missing'
+          assert 'FlutterFragmentActivity' in text, 'FlutterFragmentActivity missing'
+          assert 'super.onActivityResult' in text, 'super.onActivityResult missing'
           print('✓ MainActivity verified:', files[0])
           PYEOF
 

@@ -25,6 +25,10 @@ import '../guide/welcome_onboarding.dart';
 import '../home/presentation/main_tab_controller.dart';
 import '../support/data/support_models.dart';
 import '../support/data/support_service.dart';
+import '../auth/biometric_settings_screen.dart';
+import '../auth/change_pin_screen.dart';
+import '../auth/verify_phone_screen.dart';
+import '../policies/policies_screen.dart';
 import '../wallet/wallet_screen.dart';
 import 'address_form_screen.dart';
 
@@ -941,6 +945,16 @@ class ProfileScreen extends StatelessWidget {
                 () => Get.toNamed(AppRoutes.accountStatement)),
             _tile(Icons.request_quote_outlined, 'إيصالات السداد',
                 () => Get.toNamed(AppRoutes.myReceipts)),
+            _tile(Icons.verified_outlined, 'توثيق رقم الهاتف',
+                () => Get.to(() => const VerifyPhoneScreen())),
+            _tile(Icons.pin_outlined, 'تغيير / إنشاء الرمز السري (PIN)',
+                () => Get.to(() => const ChangePinScreen())),
+            _tile(Icons.fingerprint, 'البصمة والأمان',
+                () => Get.to(() => const BiometricSettingsScreen())),
+            _tile(Icons.policy_outlined, 'سياسة يمن سيلو وميثاقها',
+                () => Get.to(() => const PoliciesScreen())),
+            _tile(Icons.slideshow_outlined, 'إعادة عرض الجولة التعريفية',
+                () => WelcomeOnboarding.show(force: true)),
             _tile(Icons.headset_mic_outlined, 'خدمة العملاء',
                 () => Get.to(() => const SupportScreen())),
             _appSettingsCard(),

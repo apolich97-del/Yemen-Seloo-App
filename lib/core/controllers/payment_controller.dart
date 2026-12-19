@@ -13,7 +13,9 @@ import '../../features/cart/application/cart_counter.dart';
 import '../config/payment_accounts.dart';
 import '../models/currency.dart';
 import '../../features/orders/order_confirmed_screen.dart';
+import '../../features/auth/forgot_pin_screen.dart';
 import '../services/auth_service.dart';
+import '../services/auth_worker_service.dart';
 import '../models/cart.dart';
 import '../models/order.dart';
 import '../routes/app_routes.dart';
@@ -40,8 +42,8 @@ class TransferDraft {
 
 class PaymentController extends GetxController {
   final _orders = Get.find<OrderService>();
-  // ignore: unused_field
   final _auth = Get.find<AuthService>();
+  final _authWorker = AuthWorkerService();
   final _cart = Get.find<CartRepository>();
   final _cartCounter = Get.find<CartCounter>();
 
@@ -52,6 +54,7 @@ class PaymentController extends GetxController {
   final deliveryAddress = Rxn<Address>();
   final busy = false.obs;
   final uploading = false.obs;
+  final acceptedTerms = false.obs;
 
   final amountCtrl = TextEditingController();
   final senderCtrl = TextEditingController();
@@ -115,6 +118,7 @@ class PaymentController extends GetxController {
   String get proofDataUri => proofImage.value;
 
   bool get canConfirm =>
+      acceptedTerms.value &&
       (isFullyCoveredByWallet ||
           (transfer.value != null &&
               transfer.value!.proofUrl.isNotEmpty &&
@@ -287,14 +291,133 @@ class PaymentController extends GetxController {
     }
   }
 
+  Future<Map<String, String>?> _promptWalletAuthorization() async {
+    final BiometricAvailability avail =
+        await _authWorker.checkBiometricAvailability();
+    final bool bioActive = avail.available &&
+        avail.hasSavedSecret &&
+        (_auth.user.value?.biometricEnabled ?? false);
+    if (bioActive) {
+      final bool ok = await _authWorker.authenticateLocally(
+        'تحقق بالبصمة لتأكيد خصم ${walletUsedSar.toStringAsFixed(2)} ر.س من المحفظة',
+      );
+      if (ok) {
+        final String? secret = await _authWorker.readStoredBiometricSecret();
+        if (secret != null && secret.isNotEmpty) {
+          return <String, String>{'biometricSecret': secret};
+        }
+      }
+      Get.snackbar('لم يتم التحقق', 'تم إلغاء البصمة أو تعذر قراءتها.');
+      return null;
+    }
+
+    final pinCtrl = TextEditingController();
+    final String? result = await Get.dialog<String>(
+      Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تأكيد خصم المحفظة'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'أدخل الرمز السري (PIN — 4 أرقام) لتأكيد خصم ${walletUsedSar.toStringAsFixed(2)} ر.س من رصيد محفظتك.',
+                style: const TextStyle(fontSize: 12.5, height: 1.5),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: pinCtrl,
+                autofocus: true,
+                obscureText: true,
+                maxLength: 4,
+                keyboardType: TextInputType.number,
+                textDirection: TextDirection.ltr,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: const InputDecoration(
+                  labelText: 'الرمز السري (PIN)',
+                  hintText: '••••',
+                  counterText: '',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  TextButton(
+                    onPressed: () {
+                      Get.back<String>();
+                      Get.back();
+                    },
+                    child: const Text('الدفع بطريقة أخرى',
+                        style: TextStyle(fontSize: 11.5)),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      Get.back<String>();
+                      Get.to(() => const ForgotPinScreen());
+                    },
+                    child: const Text('نسيان الرمز',
+                        style: TextStyle(fontSize: 11.5)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Get.back<String>(),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final v = AuthWorkerService.toLatinDigits(pinCtrl.text).trim();
+                if (!RegExp(r'^\d{4}$').hasMatch(v)) {
+                  Get.snackbar('رمز غير صحيح', 'أدخل 4 أرقام.');
+                  return;
+                }
+                Get.back<String>(result: v);
+              },
+              child: const Text('تأكيد الخصم'),
+            ),
+          ],
+        ),
+      ),
+      barrierDismissible: false,
+    );
+    pinCtrl.dispose();
+    if (result == null || result.isEmpty) return null;
+    return <String, String>{'pin': result};
+  }
+
   Future<void> confirmPayment() async {
+    if (!acceptedTerms.value) {
+      Get.snackbar('موافقة مطلوبة', 'يرجى الموافقة على سياسة يمن سيلو للمتابعة.');
+      return;
+    }
     final bool byWalletOnly = isFullyCoveredByWallet;
     final t = transfer.value;
     final acc = selected.value;
     if (!byWalletOnly && (t == null || acc == null)) return;
+
+    // V14.9.1: البصمة أو PIN تُطلب فقط عند الخصم من المحفظة (وليس للدفع عند الاستلام أو حوالة الكريمي).
+    String? walletPin;
+    String? walletBioSecret;
+    String? checkoutReqId;
+    if (walletUsedSar > 0) {
+      final authCred = await _promptWalletAuthorization();
+      if (authCred == null) return;
+      walletPin = authCred['pin'];
+      walletBioSecret = authCred['biometricSecret'];
+      final String uidTag = (_auth.uid ?? 'u');
+      checkoutReqId = 'w_${DateTime.now().millisecondsSinceEpoch}_${uidTag.substring(0, uidTag.length > 6 ? 6 : uidTag.length)}';
+    }
+
     busy.value = true;
     try {
       final cc = _cartCounter;
+      final String termsIso = DateTime.now().toUtc().toIso8601String();
       final SubmittedOrderRef sub = await _orders.submitOrder(
         lines: payload.lines,
         currency: currency,
@@ -305,6 +428,10 @@ class PaymentController extends GetxController {
         upfrontPercent: payload.upfrontPercent,
         walletUseSar: walletUsedSar,
         shipping: payload.shipping,
+        termsAcceptedAt: termsIso,
+        checkoutRequestId: checkoutReqId,
+        walletPin: walletPin,
+        walletBiometricSecret: walletBioSecret,
         payment: byWalletOnly
             ? null
             : <String, dynamic>{
@@ -367,6 +494,13 @@ class PaymentController extends GetxController {
         refNo: byWalletOnly ? 'WALLET' : t!.refNo,
       );
 
+      if (walletUsedSar > 0 && sub.remainingWalletSar != null) {
+        Get.snackbar(
+          'تم الخصم من المحفظة',
+          'الرصيد المتبقي في محفظتك: ${sub.remainingWalletSar!.toStringAsFixed(2)} ر.س',
+          duration: const Duration(seconds: 4),
+        );
+      }
       final pieces = payload.lines.fold<int>(0, (s, l) => s + l.qty);
       Get.offAll(() => OrderConfirmedScreen(
             orderNo: sub.orderNo,

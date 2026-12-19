@@ -108,6 +108,7 @@ export const PaymentScreen: React.FC = () => {
     () => existingOrder?.payment?.verification ?? null,
   );
   const [addressModalOpen, setAddressModalOpen] = useState(false);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [slipZoomOpen, setSlipZoomOpen] = useState(false);
   const [zoomScale, setZoomScale] = useState<1 | 1.5 | 2>(1);
 
@@ -179,6 +180,10 @@ export const PaymentScreen: React.FC = () => {
       return;
     }
 
+    if (!acceptedTerms) {
+      showToast('يرجى الموافقة على سياسة يمن سيلو للمتابعة.', 'error');
+      return;
+    }
     const payment = {
       accountId: selectedAccount.id,
       accountNumber: selectedNumber || selectedAccount.numbers[0],
@@ -188,6 +193,7 @@ export const PaymentScreen: React.FC = () => {
       proofUrl,
       amount: parsedAmount,
       submittedAt: new Date().toISOString(),
+      termsAcceptedAt: new Date().toISOString(),
       verification,
     };
 
@@ -565,9 +571,29 @@ export const PaymentScreen: React.FC = () => {
             onVerified={setVerification}
           />
 
+          <div className="rounded-xl border border-gray-200 bg-white p-3 dark:border-[#2D2354] dark:bg-[#1B1536]">
+            <label className="flex cursor-pointer items-center gap-2.5 text-xs font-extrabold text-[#1B1F1D] dark:text-[#F5F3FF]">
+              <input
+                type="checkbox"
+                checked={acceptedTerms}
+                onChange={(e) => setAcceptedTerms(e.target.checked)}
+                className="h-4 w-4 accent-[#7C3AED]"
+              />
+              <span>أوافق على سياسة يمن سيلو</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => openSubView('policies')}
+              className="mt-1.5 mr-6 text-[11px] font-bold text-[#7C3AED] underline dark:text-[#A78BFA]"
+            >
+              قراءة سياسة يمن سيلو وميثاقها كاملة
+            </button>
+          </div>
+
           <button
             type="submit"
-            className={`w-full rounded-xl py-3.5 text-base font-extrabold shadow-sm ${T.brandBtn}`}
+            disabled={!acceptedTerms}
+            className={`w-full rounded-xl py-3.5 text-base font-extrabold shadow-sm transition disabled:cursor-not-allowed disabled:opacity-50 ${T.brandBtn}`}
           >
             إرسال وتأكيد الطلب
           </button>

@@ -177,6 +177,7 @@ export interface PaymentInfo {
   proofUrl: string;
   amount: number;
   submittedAt?: string;
+  termsAcceptedAt?: string;
   verification?: TransferVerificationResult | null;
 }
 
@@ -648,7 +649,8 @@ export type SubViewKey =
   | 'statement'
   | 'profile'
   | 'admin'
-  | 'v3ops';
+  | 'v3ops'
+  | 'policies';
 
 export type SupportChatMode = 'ai' | 'waiting_agent' | 'live' | 'resolved';
 export type SupportSender = 'customer' | 'ai' | 'agent' | 'system';

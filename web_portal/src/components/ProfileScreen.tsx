@@ -396,6 +396,13 @@ export const ProfileScreen: React.FC<{ embedded?: boolean }> = ({ embedded = fal
             </button>
             <button
               type="button"
+              onClick={() => openSubView('policies')}
+              className="inline-flex items-center gap-1 font-bold text-[#7C3AED] hover:underline dark:text-[#A78BFA]"
+            >
+              <span>سياسة يمن سيلو وميثاقها</span>
+            </button>
+            <button
+              type="button"
               onClick={resetInteractiveGuide}
               className="inline-flex items-center gap-1 font-bold text-[#7C3AED] hover:underline dark:text-[#A78BFA]"
             >

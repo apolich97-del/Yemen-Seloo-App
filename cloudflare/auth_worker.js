@@ -1,0 +1,1323 @@
+// Yemen Seloo Auth & Wallet Security Worker (IMP-ORDER-V14.9.1)
+// Endpoints:
+//   POST /signup-phone
+//   POST /signin-phone
+//   POST /request-phone-otp
+//   POST /verify-phone-otp
+//   POST /verify-phone-manual
+//   POST /biometric-enable
+//   POST /biometric-signin
+//   POST /biometric-revoke
+//   POST /smart-reset-verify
+//   POST /set-new-pin
+//   POST /change-pin
+//   POST /admin/create-temp-pin
+//   POST /wallet-checkout
+//
+// Zero firebase-admin — uses jose Custom Tokens + Web Crypto PBKDF2-SHA256 + Firestore REST API.
+
+import { createRemoteJWKSet, jwtVerify, SignJWT, importPKCS8 } from 'jose';
+import {
+  DEFAULT_PHONE_VERIFICATION_CONFIG,
+  GOLDEN_TRIAL_MS,
+  OTP_TTL_MS,
+  TEMP_PIN_TTL_MS,
+  evaluateSmartResetPolicy,
+  evaluateThrottle,
+  generateHexSecret,
+  generateRandomDigits,
+  hashPinPbkdf2,
+  isFinanceOrAdminRole,
+  isStaffRole,
+  isValidPhone,
+  isValidPin,
+  nextThrottleAfterFailure,
+  nextThrottleAfterRequest,
+  nextThrottleAfterSuccess,
+  normalizePhone,
+  round2,
+  sha256Hex,
+  timingSafeEqualStr,
+  toE164,
+  toLatinDigits,
+  verifyPinPbkdf2,
+} from './auth_core.mjs';
+
+const FIREBASE_JWKS = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
+);
+
+function corsHeaders(origin = '*') {
+  return {
+    'Access-Control-Allow-Origin': origin || '*',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Device-Id',
+    'Access-Control-Max-Age': '86400',
+  };
+}
+
+function jsonResponse(payload, status = 200, origin = '*') {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...corsHeaders(origin),
+    },
+  });
+}
+
+function readServiceAccount(env) {
+  if (env.FIREBASE_SERVICE_ACCOUNT) {
+    return JSON.parse(String(env.FIREBASE_SERVICE_ACCOUNT));
+  }
+  const clientEmail = String(env.FIREBASE_CLIENT_EMAIL || '').trim();
+  const privateKey = String(env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+  const projectId = String(env.FIREBASE_PROJECT_ID || 'yemen-seloo-app').trim();
+  if (!clientEmail || !privateKey) {
+    throw new Error('Missing Firebase service account credentials');
+  }
+  return { client_email: clientEmail, private_key: privateKey, project_id: projectId };
+}
+
+let cachedAccessToken = { token: '', expMs: 0 };
+
+async function getGoogleAccessToken(env) {
+  if (cachedAccessToken.token && Date.now() < cachedAccessToken.expMs - 60_000) {
+    return cachedAccessToken.token;
+  }
+  const sa = readServiceAccount(env);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const pk = await importPKCS8(sa.private_key, 'RS256');
+  const assertion = await new SignJWT({
+    scope: 'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/identitytoolkit',
+  })
+    .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
+    .setIssuer(sa.client_email)
+    .setSubject(sa.client_email)
+    .setAudience('https://oauth2.googleapis.com/token')
+    .setIssuedAt(nowSec)
+    .setExpirationTime(nowSec + 3600)
+    .sign(pk);
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Google OAuth token exchange failed (${res.status})`);
+  }
+  const data = await res.json();
+  cachedAccessToken = {
+    token: data.access_token,
+    expMs: Date.now() + (Number(data.expires_in) || 3600) * 1000,
+  };
+  return cachedAccessToken.token;
+}
+
+async function createFirebaseCustomToken(env, uid, claims = {}) {
+  const sa = readServiceAccount(env);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const pk = await importPKCS8(sa.private_key, 'RS256');
+  return new SignJWT({
+    uid: String(uid),
+    claims,
+  })
+    .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
+    .setIssuer(sa.client_email)
+    .setSubject(sa.client_email)
+    .setAudience('https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit')
+    .setIssuedAt(nowSec)
+    .setExpirationTime(nowSec + 3600)
+    .sign(pk);
+}
+
+function toFsValue(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') {
+    if (Number.isInteger(v)) return { integerValue: String(v) };
+    return { doubleValue: v };
+  }
+  if (v instanceof Date) return { timestampValue: v.toISOString() };
+  if (typeof v === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(v)) {
+      return { timestampValue: v };
+    }
+    return { stringValue: v };
+  }
+  if (Array.isArray(v)) {
+    return { arrayValue: { values: v.map(toFsValue) } };
+  }
+  if (typeof v === 'object') {
+    return { mapValue: { fields: toFsFields(v) } };
+  }
+  return { stringValue: String(v) };
+}
+
+function toFsFields(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v === undefined) continue;
+    out[k] = toFsValue(v);
+  }
+  return out;
+}
+
+function fromFsValue(fv) {
+  if (!fv || typeof fv !== 'object') return null;
+  if ('stringValue' in fv) return fv.stringValue;
+  if ('integerValue' in fv) return Number(fv.integerValue);
+  if ('doubleValue' in fv) return Number(fv.doubleValue);
+  if ('booleanValue' in fv) return Boolean(fv.booleanValue);
+  if ('timestampValue' in fv) return fv.timestampValue;
+  if ('nullValue' in fv) return null;
+  if ('arrayValue' in fv) {
+    return (fv.arrayValue?.values || []).map(fromFsValue);
+  }
+  if ('mapValue' in fv) {
+    return fromFsDoc({ fields: fv.mapValue?.fields || {} });
+  }
+  return null;
+}
+
+function fromFsDoc(doc) {
+  const fields = doc?.fields;
+  if (!fields || typeof fields !== 'object') return null;
+  const out = {};
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = fromFsValue(v);
+  }
+  return out;
+}
+
+function fsBase(projectId) {
+  return `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
+}
+
+async function getFsDoc(projectId, accessToken, docPath) {
+  const res = await fetch(`${fsBase(projectId)}/${docPath}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Firestore read failed (${res.status})`);
+  const json = await res.json();
+  return fromFsDoc(json);
+}
+
+async function patchFsDoc(projectId, accessToken, docPath, data, updateMask = null) {
+  let url = `${fsBase(projectId)}/${docPath}`;
+  if (Array.isArray(updateMask) && updateMask.length > 0) {
+    url += '?' + updateMask.map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`).join('&');
+  }
+  const res = await fetch(url, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields: toFsFields(data) }),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`Firestore write failed (${res.status}): ${err.slice(0, 200)}`);
+  }
+  return res.json();
+}
+
+async function queryLastUserOrder(projectId, accessToken, uid) {
+  const url = `${fsBase(projectId)}:runQuery`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'orders' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'userId' },
+            op: 'EQUAL',
+            value: { stringValue: uid },
+          },
+        },
+        orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }],
+        limit: 1,
+      },
+    }),
+  });
+  if (!res.ok) return null;
+  const rows = await res.json();
+  for (const row of rows) {
+    if (row?.document) return fromFsDoc(row.document);
+  }
+  return null;
+}
+
+async function logSecurityEvent(projectId, accessToken, event) {
+  const id = `sec_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+  await patchFsDoc(projectId, accessToken, `security_logs/${id}`, {
+    ...event,
+    createdAt: new Date(),
+  });
+}
+
+async function verifyCallerIdToken(request, projectId) {
+  const authHeader = request.headers.get('Authorization') || '';
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!idToken) return null;
+  const { payload } = await jwtVerify(idToken, FIREBASE_JWKS, {
+    issuer: `https://securetoken.google.com/${projectId}`,
+    audience: projectId,
+  });
+  if (!payload.sub) return null;
+  return { uid: String(payload.sub), email: String(payload.email || ''), payload };
+}
+
+async function ensureFirebaseAuthUser(projectId, accessToken, { uid, phoneE164, displayName }) {
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${projectId}/accounts`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      localId: uid,
+      displayName: displayName || undefined,
+      phoneNumber: phoneE164 || undefined,
+      emailVerified: false,
+    }),
+  });
+  if (res.ok) {
+    return res.json();
+  }
+  // If phone already exists or user exists, try lookup safely.
+  const errText = await res.text();
+  if (!errText.includes('DUPLICATE_LOCAL_ID') && !errText.includes('PHONE_NUMBER_EXISTS')) {
+    // Allow fallback custom token creation with deterministic uid if Identity Toolkit rejects optional phone field
+    const fallbackRes = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ localId: uid, displayName: displayName || undefined }),
+    });
+    if (fallbackRes.ok) return fallbackRes.json();
+  }
+  return { localId: uid };
+}
+
+async function sendWhatsAppOtpTemplate(env, phoneDigits, otpCode) {
+  const phoneNumberId = String(env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+  const accessToken = String(env.WHATSAPP_ACCESS_TOKEN || '').trim();
+  const templateName = String(env.WHATSAPP_OTP_TEMPLATE_NAME || '').trim();
+  if (!phoneNumberId || !accessToken || !templateName) {
+    throw new Error('WhatsApp Cloud API secrets are not configured on auth_worker');
+  }
+  const url = `https://graph.facebook.com/v20.0/${encodeURIComponent(phoneNumberId)}/messages`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to: phoneDigits,
+      type: 'template',
+      template: {
+        name: templateName,
+        language: { code: 'ar' },
+        components: [
+          {
+            type: 'body',
+            parameters: [{ type: 'text', text: String(otpCode) }],
+          },
+        ],
+      },
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`WhatsApp Cloud API failed (${res.status}): ${err.slice(0, 200)}`);
+  }
+  return res.json();
+}
+
+export default {
+  async fetch(request, env) {
+    const origin = request.headers.get('Origin') || '*';
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+    }
+    if (request.method !== 'POST') {
+      return jsonResponse({ error: 'Method Not Allowed' }, 405, origin);
+    }
+
+    const projectId = String(env.FIREBASE_PROJECT_ID || 'yemen-seloo-app').trim();
+    const pepper = String(env.PIN_PEPPER || '');
+    if (!pepper) {
+      return jsonResponse({ error: 'Server secret PIN_PEPPER is not configured' }, 500, origin);
+    }
+
+    const pathname = new URL(request.url).pathname.replace(/\/+$/, '') || '/';
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400, origin);
+    }
+
+    const accessToken = await getGoogleAccessToken(env);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    try {
+      // ── 1) POST /signup-phone ──────────────────────────────────────────────
+      if (pathname === '/signup-phone') {
+        const phone = normalizePhone(body?.phone);
+        const pin = toLatinDigits(body?.pin).trim();
+        const confirmPin = toLatinDigits(body?.confirmPin ?? pin).trim();
+        const fullName = String(body?.fullName ?? '').trim();
+        const city = String(body?.city ?? '').trim();
+        const addressLine = String(body?.addressLine ?? body?.address ?? '').trim();
+
+        if (!isValidPhone(phone)) {
+          return jsonResponse({ error: 'أدخل رقم هاتف صالحاً.' }, 400, origin);
+        }
+        if (fullName.length < 3) {
+          return jsonResponse({ error: 'الاسم الكامل مطلوب.' }, 400, origin);
+        }
+        if (!isValidPin(pin) || pin !== confirmPin) {
+          return jsonResponse({ error: 'يجب أن يكون الرمز السري (PIN) 4 أرقام ومتطابقاً.' }, 400, origin);
+        }
+
+        const throttleRef = `auth_throttle/signup_${phone}`;
+        const throttle = await getFsDoc(projectId, accessToken, throttleRef);
+        const tCheck = evaluateThrottle(throttle, nowMs, { checkHourlyRequests: true });
+        if (!tCheck.allowed) {
+          return jsonResponse({ error: tCheck.reason, code: tCheck.code }, 429, origin);
+        }
+
+        const existingCred = await getFsDoc(projectId, accessToken, `auth_credentials/${phone}`);
+        if (existingCred) {
+          await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterRequest(throttle, nowMs));
+          return jsonResponse({ error: 'رقم الهاتف مسجل مسبقاً — يرجى تسجيل الدخول.' }, 409, origin);
+        }
+
+        const uid = `ph_${phone}`;
+        const nameParts = fullName.split(/\s+/);
+        const firstName = nameParts[0] || fullName;
+        const lastName = nameParts.slice(1).join(' ');
+        const phoneE164 = toE164(phone);
+        const verifyCode = generateRandomDigits(4);
+        const pinData = await hashPinPbkdf2(pin, pepper);
+
+        await ensureFirebaseAuthUser(projectId, accessToken, {
+          uid,
+          phoneE164,
+          displayName: fullName,
+        });
+
+        await patchFsDoc(projectId, accessToken, `auth_credentials/${phone}`, {
+          uid,
+          phone,
+          phoneE164,
+          pinHash: pinData.hash,
+          pinSalt: pinData.salt,
+          pinIterations: pinData.iterations,
+          pinAlgo: pinData.algo,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+
+        await patchFsDoc(projectId, accessToken, `users/${uid}`, {
+          uid,
+          firstName,
+          lastName,
+          fullName,
+          phone: phoneE164,
+          phoneNormalized: phone,
+          city,
+          addressLine,
+          role: 'customer',
+          roles: ['customer'],
+          isActive: true,
+          authProvider: 'phone_pin',
+          emailVerified: false,
+          googleLinked: false,
+          phoneVerified: false,
+          verifyCode,
+          hasPin: true,
+          biometricEnabled: false,
+          customerTier: 'regular',
+          isScannerUnlocked: false,
+          totalPurchasedSar: 0,
+          delegateBadgeApprovedBy: '',
+          hasPaidOrder: false,
+          goldenTrialUsesLeft: 3,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+
+        await patchFsDoc(projectId, accessToken, `wallets/${uid}`, {
+          userId: uid,
+          uid,
+          balanceSar: 0,
+          updatedAt: nowIso,
+        });
+
+        await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterRequest(throttle, nowMs));
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'signup_phone',
+          uid,
+          phone,
+          status: 'success',
+        });
+
+        const customToken = await createFirebaseCustomToken(env, uid, {
+          role: 'customer',
+          authProvider: 'phone_pin',
+        });
+        return jsonResponse({ customToken, uid, verifyCode, phoneVerified: false }, 201, origin);
+      }
+
+      // ── 2) POST /signin-phone ──────────────────────────────────────────────
+      if (pathname === '/signin-phone') {
+        const phone = normalizePhone(body?.phone);
+        const pin = toLatinDigits(body?.pin).trim();
+        if (!isValidPhone(phone) || !isValidPin(pin)) {
+          return jsonResponse({ error: 'بيانات الدخول غير صحيحة.' }, 400, origin);
+        }
+
+        const throttleRef = `auth_throttle/signin_${phone}`;
+        const throttle = await getFsDoc(projectId, accessToken, throttleRef);
+        const tCheck = evaluateThrottle(throttle, nowMs);
+        if (!tCheck.allowed) {
+          return jsonResponse({ error: tCheck.reason, code: tCheck.code }, 429, origin);
+        }
+
+        const cred = await getFsDoc(projectId, accessToken, `auth_credentials/${phone}`);
+        if (!cred) {
+          await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterFailure(throttle, nowMs));
+          return jsonResponse({ error: 'رقم الهاتف أو الرمز السري غير صحيح.' }, 401, origin);
+        }
+
+        // Check temp PIN first if valid and unexpired
+        let matchedTemp = false;
+        const pinValid = await verifyPinPbkdf2(pin, pepper, {
+          hash: cred.pinHash,
+          salt: cred.pinSalt,
+          iterations: cred.pinIterations,
+        });
+        if (!pinValid && cred.tempPinHash && Number(cred.tempPinExpiresAtMs) > nowMs) {
+          matchedTemp = await verifyPinPbkdf2(pin, pepper, {
+            hash: cred.tempPinHash,
+            salt: cred.tempPinSalt,
+            iterations: cred.tempPinIterations,
+          });
+        }
+
+        if (!pinValid && !matchedTemp) {
+          await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterFailure(throttle, nowMs));
+          await logSecurityEvent(projectId, accessToken, {
+            type: 'signin_phone_failed',
+            phone,
+            uid: cred.uid,
+            status: 'failed',
+          });
+          return jsonResponse({ error: 'رقم الهاتف أو الرمز السري غير صحيح.' }, 401, origin);
+        }
+
+        await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterSuccess(nowMs));
+        const userDoc = await getFsDoc(projectId, accessToken, `users/${cred.uid}`);
+        const customToken = await createFirebaseCustomToken(env, cred.uid, {
+          role: userDoc?.role || 'customer',
+          authProvider: 'phone_pin',
+        });
+        await logSecurityEvent(projectId, accessToken, {
+          type: matchedTemp ? 'signin_temp_pin' : 'signin_phone',
+          uid: cred.uid,
+          phone,
+          status: 'success',
+        });
+        return jsonResponse({
+          customToken,
+          uid: cred.uid,
+          usedTempPin: matchedTemp,
+          phoneVerified: Boolean(userDoc?.phoneVerified),
+        }, 200, origin);
+      }
+
+      // ── 3) POST /request-phone-otp ─────────────────────────────────────────
+      if (pathname === '/request-phone-otp') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) {
+          return jsonResponse({ error: 'يجب تسجيل الدخول أولاً.' }, 401, origin);
+        }
+        const cfgDoc = await getFsDoc(projectId, accessToken, 'app_config/phone_verification');
+        const autoEnabled = cfgDoc?.auto_phone_otp_enabled === true;
+        if (!autoEnabled) {
+          return jsonResponse({
+            error: 'التحقق الآلي عبر واتساب غير مفعّل حالياً — استخدم زر «توثيق عبر واتساب» اليدوي.',
+            code: 'AUTO_OTP_DISABLED',
+            manualEnabled: cfgDoc?.manual_verification_enabled ?? DEFAULT_PHONE_VERIFICATION_CONFIG.manual_verification_enabled,
+          }, 403, origin);
+        }
+        const userDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const phone = normalizePhone(body?.phone || userDoc?.phone || userDoc?.phoneNormalized);
+        if (!isValidPhone(phone)) {
+          return jsonResponse({ error: 'رقم الهاتف غير صالح.' }, 400, origin);
+        }
+        const throttleRef = `auth_throttle/otp_${phone}`;
+        const throttle = await getFsDoc(projectId, accessToken, throttleRef);
+        const tCheck = evaluateThrottle(throttle, nowMs, { checkHourlyRequests: true });
+        if (!tCheck.allowed) {
+          return jsonResponse({ error: tCheck.reason, code: tCheck.code }, 429, origin);
+        }
+
+        const otpCode = generateRandomDigits(6);
+        const otpHash = await sha256Hex(`${otpCode}:${caller.uid}:${pepper}`);
+        await patchFsDoc(projectId, accessToken, `phone_verifications/${caller.uid}`, {
+          uid: caller.uid,
+          phone,
+          otpHash,
+          expiresAtMs: nowMs + OTP_TTL_MS,
+          attempts: 0,
+          createdAt: nowIso,
+        });
+        await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterRequest(throttle, nowMs));
+        await sendWhatsAppOtpTemplate(env, phone, otpCode);
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'request_phone_otp',
+          uid: caller.uid,
+          phone,
+          status: 'sent',
+        });
+        return jsonResponse({ sent: true, expiresInSec: OTP_TTL_MS / 1000 }, 200, origin);
+      }
+
+      // ── 4) POST /verify-phone-otp ──────────────────────────────────────────
+      if (pathname === '/verify-phone-otp') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) {
+          return jsonResponse({ error: 'يجب تسجيل الدخول أولاً.' }, 401, origin);
+        }
+        const code = toLatinDigits(body?.code).trim();
+        if (!/^\d{4,6}$/.test(code)) {
+          return jsonResponse({ error: 'رمز التحقق غير صالح.' }, 400, origin);
+        }
+        const ver = await getFsDoc(projectId, accessToken, `phone_verifications/${caller.uid}`);
+        if (!ver || Number(ver.expiresAtMs) < nowMs) {
+          return jsonResponse({ error: 'انتهت صلاحية رمز التحقق — أعد طلبه.' }, 400, origin);
+        }
+        const expectedHash = await sha256Hex(`${code}:${caller.uid}:${pepper}`);
+        if (!timingSafeEqualStr(expectedHash, ver.otpHash)) {
+          await patchFsDoc(projectId, accessToken, `phone_verifications/${caller.uid}`, {
+            attempts: (Number(ver.attempts) || 0) + 1,
+          }, ['attempts']);
+          return jsonResponse({ error: 'رمز التحقق غير صحيح.' }, 401, origin);
+        }
+        const userDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const usesLeft = Number(userDoc?.goldenTrialUsesLeft ?? 3);
+        const expiryIso = new Date(nowMs + GOLDEN_TRIAL_MS).toISOString();
+        const updates = {
+          phoneVerified: true,
+          updatedAt: nowIso,
+          ...(usesLeft > 0 ? { goldenTrialExpiry: expiryIso, trialStartedAt: nowIso } : {}),
+        };
+        await patchFsDoc(projectId, accessToken, `users/${caller.uid}`, updates, Object.keys(updates));
+        await patchFsDoc(projectId, accessToken, `phone_verifications/${caller.uid}`, {
+          expiresAtMs: 0,
+          verifiedAt: nowIso,
+        }, ['expiresAtMs', 'verifiedAt']);
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'verify_phone_otp',
+          uid: caller.uid,
+          status: 'success',
+        });
+        return jsonResponse({ phoneVerified: true, goldenTrialExpiry: usesLeft > 0 ? expiryIso : null }, 200, origin);
+      }
+
+      // ── 5) POST /verify-phone-manual (admin / cs) ──────────────────────────
+      if (pathname === '/verify-phone-manual') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        const staffDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isStaffRole(staffDoc?.role, staffDoc?.roles)) {
+          return jsonResponse({ error: 'صلاحية الإدارة أو خدمة العملاء مطلوبة.' }, 403, origin);
+        }
+        const targetUid = String(body?.targetUid || '').trim();
+        if (!targetUid) return jsonResponse({ error: 'targetUid مطلوب.' }, 400, origin);
+        const targetDoc = await getFsDoc(projectId, accessToken, `users/${targetUid}`);
+        if (!targetDoc) return jsonResponse({ error: 'المستخدم غير موجود.' }, 404, origin);
+
+        const usesLeft = Number(targetDoc.goldenTrialUsesLeft ?? 3);
+        const expiryIso = new Date(nowMs + GOLDEN_TRIAL_MS).toISOString();
+        const updates = {
+          phoneVerified: true,
+          phoneVerifiedBy: caller.uid,
+          phoneVerifiedAt: nowIso,
+          updatedAt: nowIso,
+          ...(usesLeft > 0 ? { goldenTrialExpiry: expiryIso, trialStartedAt: nowIso } : {}),
+        };
+        await patchFsDoc(projectId, accessToken, `users/${targetUid}`, updates, Object.keys(updates));
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'verify_phone_manual',
+          uid: targetUid,
+          actorUid: caller.uid,
+          phone: targetDoc.phone || '',
+          status: 'success',
+        });
+        return jsonResponse({ verified: true, targetUid, goldenTrialExpiry: usesLeft > 0 ? expiryIso : null }, 200, origin);
+      }
+
+      // ── 6) POST /biometric-enable ──────────────────────────────────────────
+      if (pathname === '/biometric-enable') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'يجب تسجيل الدخول أولاً.' }, 401, origin);
+        const deviceId = String(request.headers.get('X-Device-Id') || body?.deviceId || '').trim().slice(0, 100);
+        const pin = toLatinDigits(body?.pin).trim();
+        const userDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const phone = normalizePhone(userDoc?.phone || userDoc?.phoneNormalized || body?.phone);
+
+        // Require PIN verification if phone credential exists
+        if (phone && isValidPhone(phone)) {
+          const cred = await getFsDoc(projectId, accessToken, `auth_credentials/${phone}`);
+          if (cred && cred.uid && cred.uid !== caller.uid) {
+            return jsonResponse({ error: 'رقم الهاتف مرتبط بحساب آخر.' }, 409, origin);
+          }
+          if (cred && cred.pinHash) {
+            const ok = await verifyPinPbkdf2(pin, pepper, {
+              hash: cred.pinHash,
+              salt: cred.pinSalt,
+              iterations: cred.pinIterations,
+            });
+            if (!ok) {
+              return jsonResponse({ error: 'الرمز السري (PIN) غير صحيح لتفعيل البصمة.' }, 401, origin);
+            }
+          } else if (isValidPin(pin)) {
+            const pinData = await hashPinPbkdf2(pin, pepper);
+            await patchFsDoc(projectId, accessToken, `auth_credentials/${phone}`, {
+              uid: caller.uid,
+              phone,
+              phoneE164: toE164(phone),
+              pinHash: pinData.hash,
+              pinSalt: pinData.salt,
+              pinIterations: pinData.iterations,
+              pinAlgo: pinData.algo,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          } else {
+            return jsonResponse({ error: 'يرجى إنشاء رمز سري (PIN) من 4 أرقام لتفعيل البصمة.' }, 400, origin);
+          }
+        }
+
+        const biometricSecret = generateHexSecret(32); // 256-bit random secret
+        const secretHash = await sha256Hex(`${biometricSecret}:${pepper}`);
+        await patchFsDoc(projectId, accessToken, `biometric_credentials/${caller.uid}`, {
+          uid: caller.uid,
+          secretHash,
+          deviceId,
+          active: true,
+          createdAt: nowIso,
+          revokedAt: null,
+        });
+        await patchFsDoc(projectId, accessToken, `users/${caller.uid}`, {
+          biometricEnabled: true,
+          hasPin: true,
+          updatedAt: nowIso,
+        }, ['biometricEnabled', 'hasPin', 'updatedAt']);
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'biometric_enable',
+          uid: caller.uid,
+          deviceId,
+          status: 'success',
+        });
+        return jsonResponse({ biometricSecret, enabled: true }, 200, origin);
+      }
+
+      // ── 7) POST /biometric-signin ──────────────────────────────────────────
+      if (pathname === '/biometric-signin') {
+        const uid = String(body?.uid || '').trim();
+        const biometricSecret = String(body?.biometricSecret || '').trim();
+        if (!uid || biometricSecret.length < 32) {
+          return jsonResponse({ error: 'بيانات الدخول بالبصمة غير صالحة.' }, 400, origin);
+        }
+        const throttleRef = `auth_throttle/bio_${uid}`;
+        const throttle = await getFsDoc(projectId, accessToken, throttleRef);
+        const tCheck = evaluateThrottle(throttle, nowMs);
+        if (!tCheck.allowed) {
+          return jsonResponse({ error: tCheck.reason, code: tCheck.code }, 429, origin);
+        }
+        const bioDoc = await getFsDoc(projectId, accessToken, `biometric_credentials/${uid}`);
+        const candidateHash = await sha256Hex(`${biometricSecret}:${pepper}`);
+        if (!bioDoc || bioDoc.active !== true || !timingSafeEqualStr(candidateHash, bioDoc.secretHash)) {
+          await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterFailure(throttle, nowMs));
+          await logSecurityEvent(projectId, accessToken, {
+            type: 'biometric_signin_failed',
+            uid,
+            status: 'failed',
+          });
+          return jsonResponse({ error: 'تم إبطال أو انتهاء صلاحية الدخول بالبصمة — سجل دخولك بالرمز السري.' }, 401, origin);
+        }
+        await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterSuccess(nowMs));
+        const userDoc = await getFsDoc(projectId, accessToken, `users/${uid}`);
+        const customToken = await createFirebaseCustomToken(env, uid, {
+          role: userDoc?.role || 'customer',
+          authProvider: 'biometric',
+        });
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'biometric_signin',
+          uid,
+          status: 'success',
+        });
+        return jsonResponse({ customToken, uid }, 200, origin);
+      }
+
+      // ── 8) POST /biometric-revoke ──────────────────────────────────────────
+      if (pathname === '/biometric-revoke') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'يجب تسجيل الدخول أولاً.' }, 401, origin);
+        const requestedUid = String(body?.targetUid || caller.uid).trim();
+        let targetUid = caller.uid;
+        if (requestedUid !== caller.uid) {
+          const staffDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+          if (!isStaffRole(staffDoc?.role, staffDoc?.roles)) {
+            return jsonResponse({ error: 'غير مصرح.' }, 403, origin);
+          }
+          targetUid = requestedUid;
+        }
+        await patchFsDoc(projectId, accessToken, `biometric_credentials/${targetUid}`, {
+          active: false,
+          revokedAt: nowIso,
+        }, ['active', 'revokedAt']);
+        await patchFsDoc(projectId, accessToken, `users/${targetUid}`, {
+          biometricEnabled: false,
+          updatedAt: nowIso,
+        }, ['biometricEnabled', 'updatedAt']);
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'biometric_revoke',
+          uid: targetUid,
+          actorUid: caller.uid,
+          status: 'success',
+        });
+        return jsonResponse({ revoked: true, targetUid }, 200, origin);
+      }
+
+      // ── 9) POST /smart-reset-verify ────────────────────────────────────────
+      if (pathname === '/smart-reset-verify') {
+        const phone = normalizePhone(body?.phone);
+        const fullName = String(body?.fullName || '').trim();
+        const city = String(body?.city || '').trim();
+        const address = String(body?.address || body?.addressLine || '').trim();
+        if (!isValidPhone(phone) || fullName.length < 3) {
+          return jsonResponse({ error: 'رقم الجوال والاسم الكامل مطلوبان.' }, 400, origin);
+        }
+        const throttleRef = `auth_throttle/reset_${phone}`;
+        const throttle = await getFsDoc(projectId, accessToken, throttleRef);
+        const tCheck = evaluateThrottle(throttle, nowMs, { checkHourlyRequests: true });
+        if (!tCheck.allowed) {
+          return jsonResponse({ error: tCheck.reason, code: tCheck.code }, 429, origin);
+        }
+
+        await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterRequest(throttle, nowMs));
+        const cred = await getFsDoc(projectId, accessToken, `auth_credentials/${phone}`);
+        if (!cred) {
+          // Generic message to prevent phone enumeration
+          return jsonResponse({
+            autoApproved: false,
+            ticketCreated: true,
+            message: 'تم استلام طلب الاستعادة وسيتم مراجعته من خدمة العملاء.',
+          }, 200, origin);
+        }
+        const uid = cred.uid;
+        const [userDoc, walletDoc, lastOrder] = await Promise.all([
+          getFsDoc(projectId, accessToken, `users/${uid}`),
+          getFsDoc(projectId, accessToken, `wallets/${uid}`),
+          queryLastUserOrder(projectId, accessToken, uid),
+        ]);
+        const accountFullName =
+          userDoc?.fullName ||
+          `${userDoc?.firstName || ''} ${userDoc?.lastName || ''}`.trim();
+        const decision = evaluateSmartResetPolicy({
+          inputPhone: phone,
+          inputFullName: fullName,
+          inputCity: city,
+          inputAddress: address,
+          inputLastOrderNo: body?.lastOrderNo,
+          inputLastOrderAmountSar: body?.lastOrderAmountSar,
+          accountPhone: userDoc?.phone || phone,
+          accountFullName,
+          accountCity: userDoc?.city || '',
+          accountAddress: userDoc?.addressLine || '',
+          walletBalanceSar: Number(walletDoc?.balanceSar) || 0,
+          hasOrders: Boolean(lastOrder),
+          isVipOrScannerUnlocked:
+            userDoc?.customerTier === 'vip_delegate' || userDoc?.isScannerUnlocked === true,
+          lastOrderNo: lastOrder?.orderNo || '',
+          lastOrderAmountSar: lastOrder?.totalSar ?? null,
+        });
+
+        if (decision.autoApprove) {
+          const tempPin = generateRandomDigits(4);
+          const tempPinData = await hashPinPbkdf2(tempPin, pepper);
+          const expiresAtMs = nowMs + TEMP_PIN_TTL_MS;
+          await patchFsDoc(projectId, accessToken, `auth_credentials/${phone}`, {
+            tempPinHash: tempPinData.hash,
+            tempPinSalt: tempPinData.salt,
+            tempPinIterations: tempPinData.iterations,
+            tempPinExpiresAtMs: expiresAtMs,
+            updatedAt: nowIso,
+          }, ['tempPinHash', 'tempPinSalt', 'tempPinIterations', 'tempPinExpiresAtMs', 'updatedAt']);
+          await logSecurityEvent(projectId, accessToken, {
+            type: 'smart_reset_auto_approved',
+            uid,
+            phone,
+            status: 'success',
+          });
+          return jsonResponse({
+            autoApproved: true,
+            tempPin,
+            expiresInSec: TEMP_PIN_TTL_MS / 1000,
+          }, 200, origin);
+        }
+
+        // Route to manual CS ticket
+        await patchFsDoc(projectId, accessToken, `pin_reset_tickets/${uid}`, {
+          uid,
+          phone: toE164(phone),
+          inputFullName: fullName,
+          inputCity: city,
+          inputAddress: address,
+          status: 'pending_review',
+          highRiskAccount: decision.highRiskAccount,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'smart_reset_ticket_created',
+          uid,
+          phone,
+          status: 'pending_review',
+        });
+        return jsonResponse({
+          autoApproved: false,
+          ticketCreated: true,
+          message: 'تم رفع طلب استعادة الرمز إلى خدمة العملاء للمراجعة والتواصل عبر واتساب.',
+        }, 200, origin);
+      }
+
+      // ── 10) POST /set-new-pin ──────────────────────────────────────────────
+      if (pathname === '/set-new-pin') {
+        const newPin = toLatinDigits(body?.newPin).trim();
+        const confirmPin = toLatinDigits(body?.confirmPin ?? newPin).trim();
+        if (!isValidPin(newPin) || newPin !== confirmPin) {
+          return jsonResponse({ error: 'الرمز الجديد يجب أن يكون 4 أرقام ومتطابقاً.' }, 400, origin);
+        }
+
+        const caller = await verifyCallerIdToken(request, projectId);
+        let uid = caller?.uid || '';
+        let phone = normalizePhone(body?.phone);
+        let authorized = Boolean(caller);
+
+        if (!authorized) {
+          const tempPin = toLatinDigits(body?.tempPin).trim();
+          if (!isValidPhone(phone) || !isValidPin(tempPin)) {
+            return jsonResponse({ error: 'بيانات التحقق غير صالحة.' }, 400, origin);
+          }
+          const cred = await getFsDoc(projectId, accessToken, `auth_credentials/${phone}`);
+          if (cred && Number(cred.tempPinExpiresAtMs) > nowMs && cred.tempPinHash) {
+            const ok = await verifyPinPbkdf2(tempPin, pepper, {
+              hash: cred.tempPinHash,
+              salt: cred.tempPinSalt,
+              iterations: cred.tempPinIterations,
+            });
+            if (ok) {
+              authorized = true;
+              uid = cred.uid;
+            }
+          }
+        } else if (!phone) {
+          const userDoc = await getFsDoc(projectId, accessToken, `users/${uid}`);
+          phone = normalizePhone(userDoc?.phone || userDoc?.phoneNormalized || `967${uid}`);
+        }
+
+        if (!authorized || !uid || !isValidPhone(phone)) {
+          return jsonResponse({ error: 'رمز الاستعادة المؤقت غير صالح أو منتهي الصلاحية.' }, 401, origin);
+        }
+
+        const existingTargetCred = await getFsDoc(projectId, accessToken, `auth_credentials/${phone}`);
+        if (existingTargetCred && existingTargetCred.uid && existingTargetCred.uid !== uid) {
+          return jsonResponse({ error: 'رقم الهاتف مرتبط بحساب آخر.' }, 409, origin);
+        }
+
+        const pinData = await hashPinPbkdf2(newPin, pepper);
+        await patchFsDoc(projectId, accessToken, `auth_credentials/${phone}`, {
+          uid,
+          phone,
+          phoneE164: toE164(phone),
+          pinHash: pinData.hash,
+          pinSalt: pinData.salt,
+          pinIterations: pinData.iterations,
+          pinAlgo: pinData.algo,
+          tempPinHash: null,
+          tempPinSalt: null,
+          tempPinExpiresAtMs: 0,
+          updatedAt: nowIso,
+        });
+        await patchFsDoc(projectId, accessToken, `biometric_credentials/${uid}`, {
+          active: false,
+          revokedAt: nowIso,
+        }, ['active', 'revokedAt']);
+        await patchFsDoc(projectId, accessToken, `users/${uid}`, {
+          hasPin: true,
+          biometricEnabled: false,
+          updatedAt: nowIso,
+        }, ['hasPin', 'biometricEnabled', 'updatedAt']);
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'set_new_pin',
+          uid,
+          phone,
+          status: 'success',
+        });
+        return jsonResponse({ updated: true, biometricRevoked: true }, 200, origin);
+      }
+
+      // ── 11) POST /change-pin ───────────────────────────────────────────────
+      if (pathname === '/change-pin') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'يجب تسجيل الدخول أولاً.' }, 401, origin);
+        const oldPin = toLatinDigits(body?.oldPin || '').trim();
+        const newPin = toLatinDigits(body?.newPin || '').trim();
+        const confirmPin = toLatinDigits(body?.confirmPin ?? newPin).trim();
+        if (!isValidPin(newPin) || newPin !== confirmPin) {
+          return jsonResponse({ error: 'الرمز الجديد يجب أن يكون 4 أرقام ومتطابقاً.' }, 400, origin);
+        }
+        const userDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const phone = normalizePhone(body?.phone || userDoc?.phone || userDoc?.phoneNormalized);
+        if (!isValidPhone(phone)) {
+          return jsonResponse({ error: 'أضف رقم جوال صالح لحسابك أولاً.' }, 400, origin);
+        }
+        const cred = await getFsDoc(projectId, accessToken, `auth_credentials/${phone}`);
+        if (cred && cred.uid && cred.uid !== caller.uid) {
+          return jsonResponse({ error: 'رقم الهاتف مرتبط بحساب آخر.' }, 409, origin);
+        }
+        if (cred && cred.pinHash) {
+          if (!isValidPin(oldPin)) {
+            return jsonResponse({ error: 'الرمز السري الحالي مطلوب.' }, 400, origin);
+          }
+          const ok = await verifyPinPbkdf2(oldPin, pepper, {
+            hash: cred.pinHash,
+            salt: cred.pinSalt,
+            iterations: cred.pinIterations,
+          });
+          if (!ok) {
+            return jsonResponse({ error: 'الرمز السري الحالي غير صحيح.' }, 401, origin);
+          }
+        }
+        const pinData = await hashPinPbkdf2(newPin, pepper);
+        await patchFsDoc(projectId, accessToken, `auth_credentials/${phone}`, {
+          uid: caller.uid,
+          phone,
+          phoneE164: toE164(phone),
+          pinHash: pinData.hash,
+          pinSalt: pinData.salt,
+          pinIterations: pinData.iterations,
+          pinAlgo: pinData.algo,
+          updatedAt: nowIso,
+        });
+        await patchFsDoc(projectId, accessToken, `biometric_credentials/${caller.uid}`, {
+          active: false,
+          revokedAt: nowIso,
+        }, ['active', 'revokedAt']);
+        await patchFsDoc(projectId, accessToken, `users/${caller.uid}`, {
+          hasPin: true,
+          biometricEnabled: false,
+          updatedAt: nowIso,
+        }, ['hasPin', 'biometricEnabled', 'updatedAt']);
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'change_pin',
+          uid: caller.uid,
+          phone,
+          status: 'success',
+        });
+        return jsonResponse({ updated: true, biometricRevoked: true }, 200, origin);
+      }
+
+      // ── 12) POST /admin/create-temp-pin ────────────────────────────────────
+      if (pathname === '/admin/create-temp-pin') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        const staffDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isStaffRole(staffDoc?.role, staffDoc?.roles)) {
+          return jsonResponse({ error: 'صلاحية الإدارة أو خدمة العملاء مطلوبة.' }, 403, origin);
+        }
+        const targetUid = String(body?.targetUid || '').trim();
+        if (!targetUid) return jsonResponse({ error: 'targetUid مطلوب.' }, 400, origin);
+        const targetDoc = await getFsDoc(projectId, accessToken, `users/${targetUid}`);
+        const phone = normalizePhone(body?.phone || targetDoc?.phone || targetDoc?.phoneNormalized);
+        if (!isValidPhone(phone)) return jsonResponse({ error: 'رقم الهاتف غير صالح.' }, 400, origin);
+
+        const tempPin = generateRandomDigits(4);
+        const tempPinData = await hashPinPbkdf2(tempPin, pepper);
+        const expiresAtMs = nowMs + TEMP_PIN_TTL_MS;
+        await patchFsDoc(projectId, accessToken, `auth_credentials/${phone}`, {
+          uid: targetUid,
+          phone,
+          phoneE164: toE164(phone),
+          tempPinHash: tempPinData.hash,
+          tempPinSalt: tempPinData.salt,
+          tempPinIterations: tempPinData.iterations,
+          tempPinExpiresAtMs: expiresAtMs,
+          updatedAt: nowIso,
+        }, ['uid', 'phone', 'phoneE164', 'tempPinHash', 'tempPinSalt', 'tempPinIterations', 'tempPinExpiresAtMs', 'updatedAt']);
+        await patchFsDoc(projectId, accessToken, `pin_reset_tickets/${targetUid}`, {
+          status: 'temp_pin_issued',
+          issuedBy: caller.uid,
+          issuedAt: nowIso,
+          expiresAtMs,
+          updatedAt: nowIso,
+        }, ['status', 'issuedBy', 'issuedAt', 'expiresAtMs', 'updatedAt']);
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'admin_create_temp_pin',
+          uid: targetUid,
+          actorUid: caller.uid,
+          phone,
+          status: 'success',
+        });
+        return jsonResponse({ tempPin, expiresInSec: TEMP_PIN_TTL_MS / 1000, phone: toE164(phone) }, 200, origin);
+      }
+
+      // ── 13) POST /wallet-checkout ──────────────────────────────────────────
+      if (pathname === '/wallet-checkout') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'يجب تسجيل الدخول أولاً.' }, 401, origin);
+
+        const checkoutRequestId = String(body?.checkoutRequestId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        const amountSar = round2(Number(body?.amountSar) || 0);
+        const orderId = String(body?.orderId || `ord_${checkoutRequestId || Date.now()}`).trim();
+        const orderData = body?.orderData && typeof body.orderData === 'object' ? body.orderData : null;
+        if (!checkoutRequestId || amountSar <= 0) {
+          return jsonResponse({ error: 'checkoutRequestId ومبلغ الخصم مطلوبان.' }, 400, origin);
+        }
+
+        // Idempotency check
+        const txId = `wchk_${checkoutRequestId}`;
+        const existingTx = await getFsDoc(projectId, accessToken, `wallet_transactions/${txId}`);
+        if (existingTx) {
+          const wNow = await getFsDoc(projectId, accessToken, `wallets/${caller.uid}`);
+          return jsonResponse({
+            success: true,
+            idempotent: true,
+            orderId: existingTx.orderId || orderId,
+            remainingBalanceSar: round2(Number(wNow?.balanceSar) || 0),
+          }, 200, origin);
+        }
+
+        // Verify biometricSecret if biometric enabled, else verify PIN
+        const bioDoc = await getFsDoc(projectId, accessToken, `biometric_credentials/${caller.uid}`);
+        const userDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (userDoc?.phoneVerified !== true) {
+          return jsonResponse({ error: 'يجب توثيق رقم الهاتف أولاً قبل استخدام المحفظة.' }, 403, origin);
+        }
+
+        let authMethod = 'pin';
+        if (bioDoc?.active === true) {
+          const bioSecret = String(body?.biometricSecret || '').trim();
+          const candHash = await sha256Hex(`${bioSecret}:${pepper}`);
+          if (bioSecret.length >= 32 && timingSafeEqualStr(candHash, bioDoc.secretHash)) {
+            authMethod = 'biometric';
+          } else {
+            return jsonResponse({ error: 'التحقق بالبصمة مطلوب لإتمام الدفع من المحفظة.' }, 401, origin);
+          }
+        } else {
+          const pin = toLatinDigits(body?.pin || '').trim();
+          const phone = normalizePhone(userDoc?.phone || userDoc?.phoneNormalized);
+          const cred = phone ? await getFsDoc(projectId, accessToken, `auth_credentials/${phone}`) : null;
+          if (!cred || !cred.pinHash) {
+            return jsonResponse({ error: 'يرجى إنشاء رمز سري (PIN) للمحفظة أولاً.' }, 403, origin);
+          }
+          const ok = await verifyPinPbkdf2(pin, pepper, {
+            hash: cred.pinHash,
+            salt: cred.pinSalt,
+            iterations: cred.pinIterations,
+          });
+          if (!ok) {
+            return jsonResponse({ error: 'الرمز السري (PIN) غير صحيح.' }, 401, origin);
+          }
+        }
+
+        // Firestore REST atomic commit transaction (beginTransaction -> read -> commit)
+        const base = fsBase(projectId);
+        const beginRes = await fetch(`${base}:beginTransaction`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ options: { readWrite: {} } }),
+        });
+        if (!beginRes.ok) throw new Error('Failed to start Firestore transaction');
+        const { transaction } = await beginRes.json();
+
+        const walletReadRes = await fetch(`${base}/wallets/${caller.uid}?transaction=${encodeURIComponent(transaction)}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const rollbackTx = async () => {
+          try {
+            await fetch(`${base}:rollback`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ transaction }),
+            });
+          } catch {}
+        };
+        if (!walletReadRes.ok) {
+          await rollbackTx();
+          return jsonResponse({ error: 'رصيد المحفظة غير متوفر.' }, 400, origin);
+        }
+        const walletData = fromFsDoc(await walletReadRes.json()) || {};
+        const currentBal = round2(Number(walletData.balanceSar) || 0);
+        if (currentBal + 0.001 < amountSar) {
+          await rollbackTx();
+          return jsonResponse({ error: 'رصيد المحفظة غير كافٍ لإتمام هذه العملية.' }, 400, origin);
+        }
+        const nextBal = round2(Math.max(0, currentBal - amountSar));
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/wallets/${caller.uid}`,
+              fields: toFsFields({ userId: caller.uid, uid: caller.uid, balanceSar: nextBal, updatedAt: nowIso }),
+            },
+            updateMask: { fieldPaths: ['userId', 'uid', 'balanceSar', 'updatedAt'] },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/wallet_transactions/${txId}`,
+              fields: toFsFields({
+                uid: caller.uid,
+                userId: caller.uid,
+                type: 'debit',
+                amountSar,
+                balanceBeforeSar: currentBal,
+                balanceAfterSar: nextBal,
+                orderId,
+                checkoutRequestId,
+                reasonAr: 'دفع طلب من المحفظة',
+                authMethod,
+                createdAt: nowIso,
+              }),
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_w_${checkoutRequestId}`,
+              fields: toFsFields({
+                type: 'wallet_checkout',
+                uid: caller.uid,
+                orderId,
+                amountSar,
+                authMethod,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+        if (orderData) {
+          writes.push({
+            update: {
+              name: `${dbPrefix}/orders/${orderId}`,
+              fields: toFsFields({
+                ...orderData,
+                userId: caller.uid,
+                walletUsedSar: amountSar,
+                termsAcceptedAt: orderData.termsAcceptedAt || nowIso,
+                updatedAt: nowIso,
+              }),
+            },
+          });
+        }
+
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const err = await commitRes.text();
+          throw new Error(`Wallet transaction commit failed (${commitRes.status}): ${err.slice(0, 200)}`);
+        }
+
+        return jsonResponse({
+          success: true,
+          orderId,
+          debitedSar: amountSar,
+          remainingBalanceSar: nextBal,
+          authMethod,
+        }, 200, origin);
+      }
+
+      // Optional helper for CS/Admin OOS refund through Worker
+      if (pathname === '/wallet-oos-refund') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        const staffDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isFinanceOrAdminRole(staffDoc?.role, staffDoc?.roles)) {
+          return jsonResponse({ error: 'صلاحية الإدارة أو المحاسبة أو خدمة العملاء مطلوبة.' }, 403, origin);
+        }
+        const targetUid = String(body?.targetUid || '').trim();
+        const orderId = String(body?.orderId || '').trim();
+        const amountSar = round2(Number(body?.amountSar) || 0);
+        if (!targetUid || !orderId || amountSar <= 0) {
+          return jsonResponse({ error: 'بيانات الاسترداد غير مكتملة.' }, 400, origin);
+        }
+        const walletDoc = await getFsDoc(projectId, accessToken, `wallets/${targetUid}`);
+        const currentBal = round2(Number(walletDoc?.balanceSar) || 0);
+        const nextBal = round2(currentBal + amountSar);
+        const txId = `woos_${orderId}_${Date.now()}`;
+        await patchFsDoc(projectId, accessToken, `wallets/${targetUid}`, {
+          userId: targetUid,
+          uid: targetUid,
+          balanceSar: nextBal,
+          updatedAt: nowIso,
+        }, ['userId', 'uid', 'balanceSar', 'updatedAt']);
+        await patchFsDoc(projectId, accessToken, `wallet_transactions/${txId}`, {
+          uid: targetUid,
+          userId: targetUid,
+          type: 'refund',
+          amountSar,
+          balanceBeforeSar: currentBal,
+          balanceAfterSar: nextBal,
+          orderId,
+          reasonAr: 'استرداد قيمة قطعة غير متوفرة (OOS)',
+          actorUid: caller.uid,
+          createdAt: nowIso,
+        });
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'wallet_oos_refund',
+          uid: targetUid,
+          actorUid: caller.uid,
+          orderId,
+          amountSar,
+          status: 'success',
+        });
+        return jsonResponse({ refunded: true, balanceSar: nextBal }, 200, origin);
+      }
+
+      return jsonResponse({ error: 'Not Found' }, 404, origin);
+    } catch (err) {
+      return jsonResponse({
+        error: 'حدث خطأ داخلي في خدمة المصادقة.',
+        detail: String(err?.message || err).slice(0, 200),
+      }, 500, origin);
+    }
+  },
+};

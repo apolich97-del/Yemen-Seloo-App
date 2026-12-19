@@ -15,6 +15,7 @@ import 'audit_service.dart';
 import 'notification_service.dart';
 import 'pricing_service.dart';
 import 'auth_service.dart';
+import 'auth_worker_service.dart';
 import 'settings_service.dart';
 import 'vip_delegate_service.dart';
 import '../../features/v3/services/fcm_worker_client.dart';
@@ -23,7 +24,8 @@ import '../../features/v3/services/fcm_worker_client.dart';
 class SubmittedOrderRef {
   final String id;
   final String orderNo;
-  const SubmittedOrderRef(this.id, this.orderNo);
+  final double? remainingWalletSar;
+  const SubmittedOrderRef(this.id, this.orderNo, {this.remainingWalletSar});
 }
 
 /// كتابة مباشرة في Firestore (بلا Cloud Functions). القواعد تمنع تعديل
@@ -140,6 +142,10 @@ class OrderService extends GetxService {
     double upfrontPercent = 100,
     double walletUseSar = 0,
     Map<String, dynamic> shipping = const <String, dynamic>{},
+    String? termsAcceptedAt,
+    String? checkoutRequestId,
+    String? walletPin,
+    String? walletBiometricSecret,
   }) async {
     if (lines.isEmpty) throw 'السلة فارغة';
     if (estimate == null) throw 'أعد فتح شاشة الملخص لحساب الإجمالي';
@@ -292,108 +298,138 @@ class OrderService extends GetxService {
       if (matchSummary.isNotEmpty) 'price_match_summary': matchSummary,
       'revision': 1,
       'editingLocked': payment != null,
+      if (termsAcceptedAt != null && termsAcceptedAt.trim().isNotEmpty)
+        'termsAcceptedAt': termsAcceptedAt.trim(),
       'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     };
 
     final bool hasCoupon = appliedCoupon.isNotEmpty && e.discountSar > 0;
     final bool hasWalletDebit = requestedWalletSar > 0;
+    double? remainingWalletSar;
 
-    if (hasCoupon || hasWalletDebit) {
-      final cRef = hasCoupon ? _db.collection('coupons').doc(appliedCoupon) : null;
-      final uRef = hasCoupon
-          ? _db
-              .collection('coupon_usage')
-              .doc(appliedCoupon)
-              .collection('users')
-              .doc(_uid)
-          : null;
-      final wRef = hasWalletDebit ? _db.collection('wallets').doc(_uid) : null;
-      final wTxRef = hasWalletDebit ? _db.collection('wallet_transactions').doc() : null;
+    if (hasWalletDebit) {
+      // V14.9.1: خصم المحفظة وإنشاء الطلب يتمان ذرياً عبر auth_worker (/wallet-checkout)
+      // لحماية wallets/{uid} ومنع أي تعديل مباشر من جهة العميل.
+      final String nowIso = DateTime.now().toUtc().toIso8601String();
+      final String reqId = (checkoutRequestId ?? '').trim().isNotEmpty
+          ? checkoutRequestId!.trim()
+          : 'chk_${ref.id}';
+      final Map<String, dynamic> workerOrderData =
+          Map<String, dynamic>.from(orderData)
+            ..['termsAcceptedAt'] =
+                (termsAcceptedAt ?? '').trim().isNotEmpty
+                    ? termsAcceptedAt!.trim()
+                    : nowIso
+            ..['createdAt'] = nowIso
+            ..['updatedAt'] = nowIso
+            ..['timeline'] = <Map<String, dynamic>>[
+              <String, dynamic>{
+                'status': st,
+                'at': nowIso,
+                'byName': 'العميل',
+                'note': payment != null
+                    ? 'تم رفع بيانات الحوالة وخصم المحفظة'
+                    : 'تم إنشاء الطلب والدفع من المحفظة',
+              },
+            ];
+      final AuthWorkerResponse wRes = await AuthWorkerService().walletCheckout(
+        checkoutRequestId: reqId,
+        amountSar: requestedWalletSar,
+        orderId: ref.id,
+        orderData: workerOrderData,
+        pin: walletPin,
+        biometricSecret: walletBiometricSecret,
+      );
+      if (!wRes.ok) {
+        throw wRes.error.isNotEmpty
+            ? wRes.error
+            : 'تعذر إتمام خصم المحفظة عبر خادم التحقق.';
+      }
+      final dynamic remRaw = wRes.data['remainingBalanceSar'];
+      if (remRaw is num) remainingWalletSar = remRaw.toDouble();
+
+      if (hasCoupon) {
+        final cRef = _db.collection('coupons').doc(appliedCoupon);
+        final uRef = _db
+            .collection('coupon_usage')
+            .doc(appliedCoupon)
+            .collection('users')
+            .doc(_uid);
+        try {
+          await _db.runTransaction((tx) async {
+            final cSnap = await tx.get(cRef);
+            if (!cSnap.exists) return;
+            final c = Coupon.fromMap(appliedCoupon, cSnap.data()!);
+            final uSnap = await tx.get(uRef);
+            final prevCount = ((uSnap.data()?['count'] as num?)?.toInt() ?? 0);
+            tx.update(cRef, {
+              'usedCount': c.usedCount + 1,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+            if (!uSnap.exists) {
+              tx.set(uRef, {
+                'userId': _uid,
+                'count': 1,
+                'lastOrderNo': orderNo,
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
+            } else {
+              tx.update(uRef, {
+                'count': prevCount + 1,
+                'lastOrderNo': orderNo,
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
+            }
+          });
+        } catch (_) {}
+      }
+    } else if (hasCoupon) {
+      final cRef = _db.collection('coupons').doc(appliedCoupon);
+      final uRef = _db
+          .collection('coupon_usage')
+          .doc(appliedCoupon)
+          .collection('users')
+          .doc(_uid);
 
       await _db.runTransaction((tx) async {
-        Coupon? c;
-        int prevUserCount = 0;
-        bool uSnapExists = false;
-        if (hasCoupon && cRef != null && uRef != null) {
-          final cSnap = await tx.get(cRef);
-          if (!cSnap.exists) {
-            throw 'الكوبون $appliedCoupon غير موجود أو تم حذفه';
-          }
-          c = Coupon.fromMap(appliedCoupon, cSnap.data()!);
-          if (!c.active) {
-            throw 'الكوبون $appliedCoupon غير مُفعّل حالياً';
-          }
-          if (c.expiresAt != null && c.expiresAt!.isBefore(DateTime.now())) {
-            throw 'انتهت صلاحية الكوبون $appliedCoupon';
-          }
-          if (c.maxUses > 0 && c.usedCount >= c.maxUses) {
-            throw 'تم استنفاد الحد الأقصى لاستخدام الكوبون $appliedCoupon';
-          }
-          final uSnap = await tx.get(uRef);
-          uSnapExists = uSnap.exists;
-          prevUserCount = ((uSnap.data()?['count'] as num?)?.toInt() ?? 0);
-          if (c.maxUsesPerUser > 0 && prevUserCount >= c.maxUsesPerUser) {
-            throw 'تجاوزت الحد المسموح لاستخدام الكوبون $appliedCoupon';
-          }
+        final cSnap = await tx.get(cRef);
+        if (!cSnap.exists) {
+          throw 'الكوبون $appliedCoupon غير موجود أو تم حذفه';
         }
-
-        double walletBefore = 0.0;
-        double walletAfter = 0.0;
-        if (hasWalletDebit && wRef != null) {
-          final wSnap = await tx.get(wRef);
-          walletBefore =
-              ((wSnap.data()?['balanceSar'] as num?) ?? 0).toDouble();
-          if (walletBefore + 0.001 < requestedWalletSar) {
-            throw 'رصيد المحفظة غير كافٍ للخصم المطلوب (${walletBefore.toStringAsFixed(2)} ر.س متاح)';
-          }
-          final double rawAfter = walletBefore - requestedWalletSar;
-          walletAfter = double.parse(
-            (rawAfter < 0 ? 0.0 : rawAfter).toStringAsFixed(2),
-          );
+        final c = Coupon.fromMap(appliedCoupon, cSnap.data()!);
+        if (!c.active) {
+          throw 'الكوبون $appliedCoupon غير مُفعّل حالياً';
+        }
+        if (c.expiresAt != null && c.expiresAt!.isBefore(DateTime.now())) {
+          throw 'انتهت صلاحية الكوبون $appliedCoupon';
+        }
+        if (c.maxUses > 0 && c.usedCount >= c.maxUses) {
+          throw 'تم استنفاد الحد الأقصى لاستخدام الكوبون $appliedCoupon';
+        }
+        final uSnap = await tx.get(uRef);
+        final prevUserCount = ((uSnap.data()?['count'] as num?)?.toInt() ?? 0);
+        if (c.maxUsesPerUser > 0 && prevUserCount >= c.maxUsesPerUser) {
+          throw 'تجاوزت الحد المسموح لاستخدام الكوبون $appliedCoupon';
         }
 
         tx.set(ref, orderData);
-
-        if (hasCoupon && cRef != null && uRef != null && c != null) {
-          tx.update(cRef, {
-            'usedCount': c.usedCount + 1,
+        tx.update(cRef, {
+          'usedCount': c.usedCount + 1,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        if (!uSnap.exists) {
+          tx.set(uRef, {
+            'userId': _uid,
+            'count': 1,
+            'lastOrderNo': orderNo,
             'updatedAt': FieldValue.serverTimestamp(),
           });
-          if (!uSnapExists) {
-            tx.set(uRef, {
-              'userId': _uid,
-              'count': 1,
-              'lastOrderNo': orderNo,
-              'updatedAt': FieldValue.serverTimestamp(),
-            });
-          } else {
-            tx.update(uRef, {
-              'count': prevUserCount + 1,
-              'lastOrderNo': orderNo,
-              'updatedAt': FieldValue.serverTimestamp(),
-            });
-          }
-        }
-
-        if (hasWalletDebit && wRef != null && wTxRef != null) {
-          tx.set(wRef, {
-            'userId': _uid,
-            'balanceSar': walletAfter,
+        } else {
+          tx.update(uRef, {
+            'count': prevUserCount + 1,
+            'lastOrderNo': orderNo,
             'updatedAt': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
-          tx.set(wTxRef, {
-            'userId': _uid,
-            'type': 'debit',
-            'amountSar': requestedWalletSar,
-            'amountLocal': walletUsedLocal,
-            'balanceBeforeSar': walletBefore,
-            'balanceAfterSar': walletAfter,
-            'orderId': ref.id,
-            'orderNo': orderNo,
-            'note': 'خصم من المحفظة — طلب $orderNo',
-            'byName': 'العميل',
-            'createdAt': FieldValue.serverTimestamp(),
           });
         }
       });
@@ -436,7 +472,7 @@ class OrderService extends GetxService {
         orderId: ref.id,
       );
     }
-    return SubmittedOrderRef(ref.id, orderNo);
+    return SubmittedOrderRef(ref.id, orderNo, remainingWalletSar: remainingWalletSar);
   }
 
 

@@ -3,7 +3,9 @@ import 'package:get/get.dart';
 
 import '../../core/models/currency.dart';
 import '../../core/services/settings_service.dart';
+import '../../core/services/auth_service.dart';
 import '../../core/services/wallet_service.dart';
+import '../auth/verify_phone_screen.dart';
 import '../../core/theme/app_theme.dart';
 
 /// «محفظتي»: الرصيد والحركات وطلب السحب النقدي.
@@ -13,6 +15,8 @@ class WalletScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final svc = Get.put(WalletService(), permanent: false);
+    final auth = Get.isRegistered<AuthService>() ? Get.find<AuthService>() : null;
+    final bool isPhoneVerified = auth == null || auth.isPhoneVerified || (auth.user.value?.isStaff ?? false);
     final rate = Get.isRegistered<SettingsService>()
         ? Get.find<SettingsService>().settings.value.rateSouth
         : 0.0;
@@ -64,14 +68,63 @@ class WalletScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
+              if (!isPhoneVerified) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF7ED),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFF59E0B).withOpacity(.55)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.verified_user_outlined, size: 18, color: Color(0xFFD97706)),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'لتفعيل السحب والدفع من المحفظة يجب توثيق رقم هاتفك أولاً.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF92400E),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: () => Get.to(() => const VerifyPhoneScreen()),
+                        icon: const Icon(Icons.verified_outlined, size: 17),
+                        label: const Text('توثيق رقم الهاتف الآن'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               Row(
                 children: [
                   Expanded(
                     child: ElevatedButton.icon(
-                      onPressed: () => _withdrawSheet(context, svc, balance),
-                      icon: const Icon(Icons.account_balance_outlined, size: 17),
-                      label: const Text('طلب سحب نقدي',
-                          style: TextStyle(fontSize: 12)),
+                      onPressed: isPhoneVerified
+                          ? () => _withdrawSheet(context, svc, balance)
+                          : () => Get.to(() => const VerifyPhoneScreen()),
+                      icon: Icon(
+                        isPhoneVerified
+                            ? Icons.account_balance_outlined
+                            : Icons.lock_outline,
+                        size: 17,
+                      ),
+                      label: Text(
+                        isPhoneVerified
+                            ? 'طلب سحب نقدي'
+                            : 'وثّق رقمك لتفعيل السحب',
+                        style: const TextStyle(fontSize: 12),
+                      ),
                     ),
                   ),
                 ],

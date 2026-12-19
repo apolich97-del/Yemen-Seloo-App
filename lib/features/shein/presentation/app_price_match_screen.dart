@@ -24,6 +24,7 @@ import '../../../core/services/pricing_requests_service.dart';
 import '../../../core/services/system_limits_service.dart';
 import 'widgets/diagonal_quote_watermark.dart';
 import 'widgets/price_quote_timer_banner.dart';
+import '../../auth/verify_phone_screen.dart';
 import 'widgets/shein_instructions_sheet.dart';
 
 /// الشاشة الإجبارية بعد استيراد سلة SHEIN لمطابقة أسعار تطبيق شي إن الحقيقية
@@ -1340,6 +1341,33 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
                   ),
                 ],
               ),
+              if (_scanner.isSupportedAndroid && !canUseSmartScanner && Get.isRegistered<AuthService>() && !Get.find<AuthService>().isPhoneVerified && !(Get.find<AuthService>().user.value?.isStaff ?? false)) ...<Widget>[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF7ED),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFF59E0B).withOpacity(.55)),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(Icons.lock_outline, size: 17, color: Color(0xFFD97706)),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'الماسح الذكي مقفل حتى توثيق رقم الهاتف (يمكنك المتابعة برفع لقطات الشاشة).',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => Get.to(() => const VerifyPhoneScreen()),
+                        child: const Text('توثيق', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               if (_scanner.isSupportedAndroid && canUseSmartScanner) ...<Widget>[
                 const SizedBox(height: 10),
                 Row(
@@ -1703,13 +1731,17 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
           fallbackRoles: fallbackRoles,
           limits: _limits,
         );
-        final bool canUseScanner = staffEligible ||
+        final bool isPhoneVerified = staffEligible ||
+            (userData?['phoneVerified'] == true) ||
+            (auth?.isPhoneVerified ?? false);
+        final bool scannerRoleEligible = staffEligible ||
             VipDelegateService.canAccessScannerFromUserData(
               userData,
               fallbackRole: fallbackRole,
               fallbackRoles: fallbackRoles,
             ) ||
             _activeTrial.canUseFloatingScanner;
+        final bool canUseScanner = isPhoneVerified && scannerRoleEligible;
         final bool showVipBadge = !staffEligible &&
             VipDelegateService.isApprovedDelegateFromUserData(userData);
 

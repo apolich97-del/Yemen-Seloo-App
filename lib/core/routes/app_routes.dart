@@ -1,6 +1,12 @@
 import 'package:get/get.dart';
 
+import '../../features/auth/biometric_settings_screen.dart';
+import '../../features/auth/change_pin_screen.dart';
+import '../../features/auth/forgot_pin_screen.dart';
 import '../../features/auth/login_screen.dart';
+import '../../features/auth/signup_phone_screen.dart';
+import '../../features/auth/verify_phone_screen.dart';
+import '../../features/policies/policies_screen.dart';
 import '../../features/cart/presentation/cart_screen.dart';
 import '../../features/shein/presentation/app_price_match_screen.dart';
 import '../../features/checkout/presentation/checkout_screen.dart';
@@ -46,6 +52,12 @@ class AppRoutes {
   static const admin = '/admin';
   static const notifications = '/notifications';
   static const appPriceMatch = '/app-price-match';
+  static const policies = '/policies';
+  static const signupPhone = '/signup-phone';
+  static const forgotPin = '/forgot-pin';
+  static const verifyPhone = '/verify-phone';
+  static const changePin = '/change-pin';
+  static const biometricSettings = '/biometric-settings';
 }
 
 class InitialBinding extends Bindings {
@@ -105,5 +117,11 @@ class AppPages {
     GetPage(name: AppRoutes.admin, page: () => const AdminShell()),
     GetPage(name: AppRoutes.notifications, page: () => const NotificationsScreen()),
     GetPage(name: AppRoutes.appPriceMatch, page: () => const AppPriceMatchScreen()),
+    GetPage(name: AppRoutes.policies, page: () => const PoliciesScreen()),
+    GetPage(name: AppRoutes.signupPhone, page: () => const SignUpPhoneScreen()),
+    GetPage(name: AppRoutes.forgotPin, page: () => const ForgotPinScreen()),
+    GetPage(name: AppRoutes.verifyPhone, page: () => const VerifyPhoneScreen()),
+    GetPage(name: AppRoutes.changePin, page: () => const ChangePinScreen()),
+    GetPage(name: AppRoutes.biometricSettings, page: () => const BiometricSettingsScreen()),
   ];
 }

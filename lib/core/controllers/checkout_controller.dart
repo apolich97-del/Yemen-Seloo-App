@@ -72,6 +72,7 @@ class CheckoutController extends GetxController {
   final couponMessage = ''.obs;
   final couponAccepted = false.obs;
   final busy = false.obs;
+  final acceptedTerms = false.obs;
   /// الخصم من رصيد المحفظة (0 = بلا خصم).
   final walletUseSar = 0.0.obs;
   final loadingAddress = true.obs;
@@ -382,6 +383,14 @@ class CheckoutController extends GetxController {
       Get.snackbar('تأكيد التنبيه مطلوب', 'يرجى تأكيد الاطلاع على التنبيهات الهامة أعلى الصفحة');
       return;
     }
+    if (!acceptedTerms.value) {
+      Get.snackbar('موافقة مطلوبة', 'يرجى الموافقة على سياسة يمن سيلو للمتابعة');
+      return;
+    }
+    if (effectiveWalletUseSar > 0) {
+      continueToPayment();
+      return;
+    }
     if (lines.isEmpty) {
       Get.snackbar('السلة فارغة', 'أضف منتجاً واحداً على الأقل');
       return;
@@ -467,8 +476,9 @@ class CheckoutController extends GetxController {
         estimate: est,
         paymentPlan: 'half_deferred',
         upfrontPercent: upfrontPct,
-        walletUseSar: effectiveWalletUseSar,
+        walletUseSar: 0,
         shipping: shippingMap,
+        termsAcceptedAt: DateTime.now().toUtc().toIso8601String(),
         payment: null,
         commission: cc == null
             ? null

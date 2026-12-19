@@ -1,10 +1,14 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../../core/services/auth_service.dart';
+import '../../core/services/auth_worker_service.dart';
 import '../../core/theme/app_theme.dart';
+import 'forgot_pin_screen.dart';
+import 'signup_phone_screen.dart';
 
-/// تسجيل الدخول مع التسجيل لمرة واحدة فقط لكل حساب Google في قاعدة بيانات عملاء يمن سيلو.
+/// تسجيل الدخول (Google + رقم الهاتف ورمز PIN + البصمة) مع استكمال البيانات لمرة واحدة.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
   @override
@@ -15,22 +19,39 @@ class _LoginScreenState extends State<LoginScreen> {
   final _firstName = TextEditingController();
   final _lastName = TextEditingController();
   final _phone = TextEditingController(text: '+967');
+  final _pin = TextEditingController();
   final _city = TextEditingController();
   final _district = TextEditingController();
   final _addressLine = TextEditingController();
   final _code = TextEditingController();
   final _auth = Get.find<AuthService>();
+  final _worker = AuthWorkerService();
 
   String? _verificationId;
   bool _whatsapp = false;
   bool _codeSent = false;
   bool _needsOnboarding = false;
+  bool _showLegacyOtp = false;
+  bool _obscurePin = true;
+  bool _workerBusy = false;
+  bool _biometricReady = false;
   String? _formError;
+  String? _authError;
 
   @override
   void initState() {
     super.initState();
     _prefillFromUser(_auth.user.value);
+    _checkBiometric();
+  }
+
+  Future<void> _checkBiometric() async {
+    final BiometricAvailability avail =
+        await _worker.checkBiometricAvailability();
+    if (!mounted) return;
+    setState(() {
+      _biometricReady = avail.available && avail.hasSavedSecret;
+    });
   }
 
   void _prefillFromUser(AppUser? u) {
@@ -48,6 +69,7 @@ class _LoginScreenState extends State<LoginScreen> {
     _firstName.dispose();
     _lastName.dispose();
     _phone.dispose();
+    _pin.dispose();
     _city.dispose();
     _district.dispose();
     _addressLine.dispose();
@@ -111,12 +133,11 @@ class _LoginScreenState extends State<LoginScreen> {
       }
       return;
     }
-    // أول مرة لهذا الحساب فقط: نُعبّئ الاسم من Google إن وُجد ونفتح نموذج التسجيل لمرة واحدة
     _prefillFromUser(u);
     final fbUser = FirebaseAuth.instance.currentUser;
     final display = (fbUser?.displayName ?? '').trim();
     if (display.isNotEmpty && _firstName.text.trim().isEmpty) {
-      final parts = display.split(RegExp(r'\\s+'));
+      final parts = display.split(RegExp(r'\s+'));
       _firstName.text = parts.first;
       if (parts.length > 1 && _lastName.text.trim().isEmpty) {
         _lastName.text = parts.sublist(1).join(' ');
@@ -126,6 +147,7 @@ class _LoginScreenState extends State<LoginScreen> {
       setState(() {
         _needsOnboarding = true;
         _formError = null;
+        _authError = null;
       });
     }
   }
@@ -134,6 +156,95 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!_validateRegistration()) return;
     await _syncCustomerProfile();
     Get.offAllNamed('/orders');
+  }
+
+  Future<void> _loginPhonePin() async {
+    final normalized = AuthWorkerService.normalizePhone(_phone.text);
+    final pin = AuthWorkerService.toLatinDigits(_pin.text).trim();
+    if (normalized.replaceAll('+', '').length < 9) {
+      setState(() => _authError = 'أدخل رقم هاتف يمني صحيحاً.');
+      return;
+    }
+    if (!RegExp(r'^\d{4}$').hasMatch(pin)) {
+      setState(() => _authError = 'أدخل الرمز السري (PIN) من 4 أرقام.');
+      return;
+    }
+    setState(() {
+      _workerBusy = true;
+      _authError = null;
+    });
+    try {
+      final AuthWorkerResponse res = await _worker.signinPhone(
+        phone: normalized,
+        pin: pin,
+      );
+      if (!res.ok) {
+        if (mounted) {
+          setState(() {
+            _authError = res.error.isNotEmpty
+                ? res.error
+                : 'تعذر تسجيل الدخول، تحقق من الرقم والرمز السري.';
+          });
+        }
+        return;
+      }
+      final String customToken = (res.data['customToken'] ?? '').toString();
+      if (customToken.isEmpty) {
+        if (mounted) {
+          setState(() => _authError = 'تعذر إنشاء جلسة الدخول، حاول مجدداً.');
+        }
+        return;
+      }
+      await _auth.signInWithCustomTokenFromWorker(customToken);
+      await _handleSignedInAccount();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _authError = 'تعذر إتمام تسجيل الدخول: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _workerBusy = false);
+    }
+  }
+
+  Future<void> _loginBiometric() async {
+    setState(() {
+      _workerBusy = true;
+      _authError = null;
+    });
+    try {
+      final AuthWorkerResponse res = await _worker.signinWithBiometric();
+      if (!res.ok) {
+        if (res.statusCode == 401 || res.statusCode == 403 || res.code == 'biometric_revoked') {
+          if (res.code == 'biometric_revoked') {
+            await _worker.clearLocalBiometricSecret();
+            if (mounted) setState(() => _biometricReady = false);
+          }
+        }
+        if (mounted) {
+          setState(() {
+            _authError = res.error.isNotEmpty
+                ? res.error
+                : 'تعذر الدخول بالبصمة، استخدم الرمز السري (PIN).';
+          });
+        }
+        return;
+      }
+      final String customToken = (res.data['customToken'] ?? '').toString();
+      if (customToken.isEmpty) {
+        if (mounted) {
+          setState(() => _authError = 'تعذر إنشاء جلسة الدخول بالبصمة.');
+        }
+        return;
+      }
+      await _auth.signInWithCustomTokenFromWorker(customToken);
+      await _handleSignedInAccount();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _authError = 'تعذر إتمام الدخول بالبصمة: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _workerBusy = false);
+    }
   }
 
   Future<void> _send() async {
@@ -173,6 +284,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _loginGoogle() async {
+    setState(() => _authError = null);
     await _auth.signInWithGoogle();
     if (_auth.isSignedIn) {
       await _handleSignedInAccount();
@@ -190,7 +302,7 @@ class _LoginScreenState extends State<LoginScreen> {
             : 'تسجيل الدخول'),
       ),
       body: Obx(() {
-        final busy = _auth.loading.value;
+        final busy = _auth.loading.value || _workerBusy;
         return ListView(
           padding: const EdgeInsets.all(20),
           children: [
@@ -219,7 +331,8 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Text(
                 _needsOnboarding
                     ? 'سجّل بيانات التوصيل لمرة واحدة فقط لهذا الحساب'
-                    : 'دخول سريع بحساب Google أو برقم الهاتف',
+                    : 'دخول سريع بحساب Google أو برقم الهاتف والرمز السري (PIN)',
+                textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12, color: T.muted),
               ),
             ),
@@ -248,13 +361,33 @@ class _LoginScreenState extends State<LoginScreen> {
                   style: TextStyle(fontSize: 10.5, color: T.muted),
                 ),
               ),
+              if (_biometricReady) ...[
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _loginBiometric,
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    side: BorderSide(color: T.primary, width: 1.4),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ),
+                  icon: Icon(Icons.fingerprint, color: T.primary, size: 24),
+                  label: Text(
+                    'الدخول السريع بالبصمة',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13.5,
+                        color: T.primary),
+                  ),
+                ),
+              ],
               const SizedBox(height: 18),
               Row(
                 children: [
                   const Expanded(child: Divider()),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Text('أو الدخول برقم الهاتف / واتساب',
+                    child: Text('أو الدخول برقم الهاتف والرمز السري',
                         style: TextStyle(fontSize: 11, color: T.muted)),
                   ),
                   const Expanded(child: Divider()),
@@ -268,59 +401,170 @@ class _LoginScreenState extends State<LoginScreen> {
                 decoration: const InputDecoration(
                   labelText: 'رقم الهاتف / واتساب',
                   hintText: '+9677xxxxxxxx',
+                  prefixIcon: Icon(Icons.phone_outlined),
                   isDense: true,
                 ),
               ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: RadioListTile<bool>(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      value: false,
-                      groupValue: _whatsapp,
-                      onChanged: (v) => setState(() {
-                        _whatsapp = v ?? false;
-                        _codeSent = false;
-                      }),
-                      title: const Text('رسالة SMS', style: TextStyle(fontSize: 12.5)),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _pin,
+                obscureText: _obscurePin,
+                keyboardType: TextInputType.number,
+                textDirection: TextDirection.ltr,
+                maxLength: 4,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                ],
+                decoration: InputDecoration(
+                  labelText: 'الرمز السري (PIN — 4 أرقام)',
+                  hintText: '••••',
+                  counterText: '',
+                  prefixIcon: const Icon(Icons.lock_outline),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscurePin
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                    onPressed: () => setState(() => _obscurePin = !_obscurePin),
+                  ),
+                  isDense: true,
+                ),
+              ),
+              if (_authError != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: T.danger.withOpacity(.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: T.danger.withOpacity(.3)),
+                  ),
+                  child: Text(
+                    _authError!,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: T.danger,
                     ),
                   ),
-                  Expanded(
-                    child: RadioListTile<bool>(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      value: true,
-                      groupValue: _whatsapp,
-                      onChanged: (v) => setState(() {
-                        _whatsapp = v ?? false;
-                        _codeSent = false;
-                      }),
-                      title: const Text('واتساب', style: TextStyle(fontSize: 12.5)),
+                ),
+              ],
+              const SizedBox(height: 12),
+              ElevatedButton.icon(
+                onPressed: busy ? null : _loginPhonePin,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: T.text,
+                  foregroundColor: T.card,
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                ),
+                icon: busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.login, size: 20),
+                label: const Text(
+                  'دخول بالهاتف والرمز السري',
+                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () => Get.to(() => const ForgotPinScreen()),
+                    child: const Text(
+                      'نسيت الرمز السري (PIN)؟',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () => Get.to(() => const SignUpPhoneScreen()),
+                    icon: const Icon(Icons.person_add_alt_1, size: 17),
+                    label: const Text(
+                      'إنشاء حساب جديد بالهاتف',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900),
                     ),
                   ),
                 ],
               ),
-              if (_codeSent) ...[
-                TextField(
-                  controller: _code,
-                  keyboardType: TextInputType.number,
-                  textDirection: TextDirection.ltr,
-                  decoration: const InputDecoration(
-                      labelText: 'رمز التحقق', hintText: '6 أرقام'),
+              const SizedBox(height: 8),
+              Center(
+                child: TextButton(
+                  onPressed: () =>
+                      setState(() => _showLegacyOtp = !_showLegacyOtp),
+                  child: Text(
+                    _showLegacyOtp
+                        ? 'إخفاء خيار رمز SMS / واتساب'
+                        : 'تسجيل الدخول برمز SMS / واتساب (بديل)',
+                    style: TextStyle(fontSize: 11, color: T.muted),
+                  ),
                 ),
-                const SizedBox(height: 12),
-              ],
-              OutlinedButton(
-                onPressed: busy ? null : (_codeSent ? _verify : _send),
-                child: busy
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2))
-                    : Text(_codeSent ? 'تحقق ودخول' : 'إرسال رمز التحقق'),
               ),
+              if (_showLegacyOtp) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: RadioListTile<bool>(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        value: false,
+                        groupValue: _whatsapp,
+                        onChanged: (v) => setState(() {
+                          _whatsapp = v ?? false;
+                          _codeSent = false;
+                        }),
+                        title: const Text('رسالة SMS',
+                            style: TextStyle(fontSize: 12.5)),
+                      ),
+                    ),
+                    Expanded(
+                      child: RadioListTile<bool>(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        value: true,
+                        groupValue: _whatsapp,
+                        onChanged: (v) => setState(() {
+                          _whatsapp = v ?? false;
+                          _codeSent = false;
+                        }),
+                        title: const Text('واتساب',
+                            style: TextStyle(fontSize: 12.5)),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_codeSent) ...[
+                  TextField(
+                    controller: _code,
+                    keyboardType: TextInputType.number,
+                    textDirection: TextDirection.ltr,
+                    decoration: const InputDecoration(
+                        labelText: 'رمز التحقق', hintText: '6 أرقام'),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                OutlinedButton(
+                  onPressed: busy ? null : (_codeSent ? _verify : _send),
+                  child: busy
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : Text(_codeSent ? 'تحقق ودخول' : 'إرسال رمز التحقق'),
+                ),
+              ],
             ] else ...[
               Container(
                 padding: const EdgeInsets.all(14),

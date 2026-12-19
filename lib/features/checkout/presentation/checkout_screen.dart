@@ -13,6 +13,7 @@ import '../../../core/services/notification_service.dart';
 import '../../../core/services/settings_service.dart';
 import '../../cart/presentation/cart_share_card.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../policies/policies_screen.dart';
 import '../../../core/widgets/seloo_cached_image.dart';
 import '../../../core/services/wallet_service.dart';
 
@@ -787,9 +788,36 @@ class CheckoutScreen extends GetView<CheckoutController> {
                       'يمكنك متابعة دفع الدفعة الأولى الآن، أو تأكيد الطلب الآجل فوراً والانتقال لاستمارة تأكيد الطلب عبر واتساب.',
                       style: TextStyle(fontSize: 10.5, color: T.muted, height: 1.5),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: controller.acceptedTerms.value,
+                      onChanged: (bool? v) =>
+                          controller.acceptedTerms.value = v ?? false,
+                      title: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        children: [
+                          const Text('أوافق على سياسة يمن سيلو',
+                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                          InkWell(
+                            onTap: () => Get.to(() => const PoliciesScreen()),
+                            child: Text('عرض السياسة',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: T.primary,
+                                    decoration: TextDecoration.underline)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
                     OutlinedButton.icon(
-                      onPressed: (controller.busy.value || !ConnectivityService.online)
+                      onPressed: (controller.busy.value ||
+                              !controller.acceptedTerms.value ||
+                              !ConnectivityService.online)
                           ? null
                           : controller.confirmDeferredWithoutDeposit,
                       icon: const Icon(Icons.chat_outlined, size: 17),

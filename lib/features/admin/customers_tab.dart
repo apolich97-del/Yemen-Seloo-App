@@ -12,6 +12,7 @@ import '../../core/services/auth_service.dart';
 import '../../core/services/customer_accounting_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_cached_image.dart';
+import 'presentation/phone_verification_admin_screen.dart';
 import 'presentation/vip_delegates_screen.dart';
 
 /// تبويب «العملاء»: قاعدة بيانات عملاء يمن سيلو + كشف الحساب المحاسبي + الائتمان الآجل.
@@ -189,6 +190,21 @@ class _CustomersTabState extends State<CustomersTab> {
                           icon: const Icon(Icons.workspace_premium_outlined, size: 18),
                           label: const Text(
                             'بوابة مندوبي VIP والماسح الذكي',
+                            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () =>
+                              Get.to(() => const PhoneVerificationAdminScreen()),
+                          icon: const Icon(Icons.verified_user_outlined, size: 18),
+                          label: const Text(
+                            'توثيق الأرقام وتذاكر استعادة PIN',
                             style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
                           ),
                         ),

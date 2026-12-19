@@ -29,6 +29,7 @@ import { OrderConfirmationView } from './components/OrderConfirmationView';
 import { OrderDetailView } from './components/OrderDetailView';
 import { OrdersTab } from './components/OrdersTab';
 import { PaymentScreen } from './components/PaymentScreen';
+import { PoliciesScreen } from './components/PoliciesScreen';
 import { ProfileScreen } from './components/ProfileScreen';
 import { ReceiptPdfActions } from './components/ReceiptPdfActions';
 import { ReceiptsScreen } from './components/ReceiptsScreen';
@@ -102,6 +103,13 @@ const AppShell: React.FC = () => {
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifFilter, setNotifFilter] = useState<'all' | CustomerNotificationType>('all');
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+  const [directPoliciesRoute, setDirectPoliciesRoute] = useState<boolean>(() => {
+    try {
+      return window.location.pathname === '/policies' || window.location.hash === '#/policies';
+    } catch {
+      return false;
+    }
+  });
   const [publicTrackToken, setPublicTrackToken] = useState<string>(() => {
     try {
       const searchParams = new URLSearchParams(window.location.search);
@@ -175,6 +183,23 @@ const AppShell: React.FC = () => {
       );
     }
     if (subView === 'checkout') return <CheckoutScreen />;
+    if (directPoliciesRoute || subView === 'policies') {
+      return (
+        <PoliciesScreen
+          onBack={() => {
+            setDirectPoliciesRoute(false);
+            if (subView === 'policies') openSubView(null);
+            try {
+              if (window.location.pathname === '/policies' || window.location.hash === '#/policies') {
+                window.history.replaceState({}, '', '/');
+              }
+            } catch {
+              // ignore
+            }
+          }}
+        />
+      );
+    }
     if (subView === 'payment') return <PaymentScreen />;
     if (subView === 'orderConfirm') return <OrderConfirmationView />;
     if (subView === 'receipts') return <ReceiptsScreen />;

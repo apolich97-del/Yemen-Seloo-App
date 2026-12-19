@@ -10,6 +10,7 @@ import '../../core/models/currency.dart';
 import '../../core/services/settings_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_cached_image.dart';
+import '../policies/policies_screen.dart';
 
 /// المرحلة 2 — «الدفع»: اختيار الحساب وإثبات الحوالة.
 class PaymentScreen extends GetView<PaymentController> {
@@ -165,6 +166,54 @@ class PaymentScreen extends GetView<PaymentController> {
             );
           }),
           ],
+          const SizedBox(height: 14),
+          Obx(() => Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: T.card,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: controller.acceptedTerms.value
+                        ? T.primary.withOpacity(.6)
+                        : T.border,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: controller.acceptedTerms.value,
+                      onChanged: (bool? v) =>
+                          controller.acceptedTerms.value = v ?? false,
+                      title: const Text(
+                        'أوافق على سياسة يمن سيلو',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(start: 12, bottom: 4),
+                      child: InkWell(
+                        onTap: () => Get.to(() => const PoliciesScreen()),
+                        child: Text(
+                          'قراءة سياسة يمن سيلو وميثاقها كاملة',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: T.primary,
+                            decoration: TextDecoration.underline,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )),
           const SizedBox(height: 100),
         ],
       ),
