@@ -6,6 +6,7 @@ import '../../features/auth/forgot_pin_screen.dart';
 import '../../features/auth/login_screen.dart';
 import '../../features/auth/signup_phone_screen.dart';
 import '../../features/auth/verify_phone_screen.dart';
+import '../../features/local_catalog/presentation/local_catalog_screen.dart';
 import '../../features/policies/policies_screen.dart';
 import '../../features/cart/presentation/cart_screen.dart';
 import '../../features/shein/presentation/app_price_match_screen.dart';
@@ -58,6 +59,7 @@ class AppRoutes {
   static const verifyPhone = '/verify-phone';
   static const changePin = '/change-pin';
   static const biometricSettings = '/biometric-settings';
+  static const localCatalog = '/local-catalog';
 }
 
 class InitialBinding extends Bindings {
@@ -123,5 +125,6 @@ class AppPages {
     GetPage(name: AppRoutes.verifyPhone, page: () => const VerifyPhoneScreen()),
     GetPage(name: AppRoutes.changePin, page: () => const ChangePinScreen()),
     GetPage(name: AppRoutes.biometricSettings, page: () => const BiometricSettingsScreen()),
+    GetPage(name: AppRoutes.localCatalog, page: () => const LocalCatalogScreen()),
   ];
 }

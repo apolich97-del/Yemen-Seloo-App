@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 
 import '../../../core/services/system_limits_service.dart';
 import '../../../core/theme/app_theme.dart';
+import 'currency_rates_admin_screen.dart';
 import '../role_guard.dart';
 
 /// شاشة إدارة الحدود المركزية والماسح الذكي (`app_config/system_limits`) — للمدير فقط.
@@ -300,6 +301,13 @@ class _SystemLimitsScreenState extends State<SystemLimitsScreen> {
                         'حفظ الحدود المركزية',
                         style: TextStyle(fontWeight: FontWeight.w900),
                       ),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          Get.to(() => const CurrencyRatesAdminScreen()),
+                      icon: const Icon(Icons.currency_exchange_rounded),
+                      label: const Text('إدارة أسعار الصرف (الشمال / الجنوب)'),
                     ),
                   ],
                 ),

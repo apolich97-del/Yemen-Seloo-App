@@ -673,8 +673,8 @@ service cloud.firestore {
     }
 
     match /local_inventory/{itemId} {
-      allow read: if isActiveUser() && (isAdmin() || isAccountant() || isCollector() || isDispatchManager() || isDriver());
-      allow write: if isAdmin() || isAccountant() || isDispatchManager();
+      allow read: if true;
+      allow write: if isAdmin() || hasAnyRole(['cs', 'support']) || isAccountant() || isDispatchManager();
     }
 
     match /work_guides/{roleId} {
@@ -732,9 +732,13 @@ service cloud.firestore {
     match /biometric_credentials/{uid} { allow read, write: if false; }
     match /phone_verifications/{uid} { allow read, write: if false; }
     match /auth_throttle/{key} { allow read, write: if false; }
+    match /app_config/currency_rates {
+      allow get: if true;
+      allow list, write: if isAdmin();
+    }
     match /app_config/{docId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if true;
+      allow list, write: if isAdmin();
     }
     match /pin_reset_tickets/{id} {
       allow read, update: if isAdmin() || hasAnyRole(['cs', 'support']);

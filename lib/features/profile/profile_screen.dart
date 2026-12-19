@@ -27,7 +27,9 @@ import '../support/data/support_models.dart';
 import '../support/data/support_service.dart';
 import '../auth/biometric_settings_screen.dart';
 import '../auth/change_pin_screen.dart';
+import '../auth/edit_phone_dialog.dart';
 import '../auth/verify_phone_screen.dart';
+import 'widgets/region_selector.dart';
 import '../policies/policies_screen.dart';
 import '../wallet/wallet_screen.dart';
 import 'address_form_screen.dart';
@@ -933,6 +935,8 @@ class ProfileScreen extends StatelessWidget {
           children: [
             _tile(Icons.notifications_none_rounded, 'notifications'.tr,
                 () => Get.toNamed(AppRoutes.notifications)),
+            _tile(Icons.inventory_2_outlined, 'الكتالوج المحلي الجاهز',
+                () => Get.toNamed(AppRoutes.localCatalog)),
             _tile(Icons.shopping_cart_outlined, 'سلة التسوق',
                 () => Get.toNamed(AppRoutes.cart)),
             _tile(Icons.account_balance_wallet_outlined, 'محفظتي والسحب النقدي',
@@ -945,8 +949,14 @@ class ProfileScreen extends StatelessWidget {
                 () => Get.toNamed(AppRoutes.accountStatement)),
             _tile(Icons.request_quote_outlined, 'إيصالات السداد',
                 () => Get.toNamed(AppRoutes.myReceipts)),
+            _tile(Icons.phone_outlined, 'إضافة / تعديل رقم الهاتف',
+                () => showEditPhoneDialog(context)),
             _tile(Icons.verified_outlined, 'توثيق رقم الهاتف',
                 () => Get.to(() => const VerifyPhoneScreen())),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: RegionSelector(),
+            ),
             _tile(Icons.pin_outlined, 'تغيير / إنشاء الرمز السري (PIN)',
                 () => Get.to(() => const ChangePinScreen())),
             _tile(Icons.fingerprint, 'البصمة والأمان',

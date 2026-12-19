@@ -13,6 +13,8 @@
 //   POST /change-pin
 //   POST /admin/create-temp-pin
 //   POST /wallet-checkout
+//   POST /set-phone
+//   POST /ensure-verify-code
 //
 // Zero firebase-admin — uses jose Custom Tokens + Web Crypto PBKDF2-SHA256 + Firestore REST API.
 
@@ -22,6 +24,7 @@ import {
   GOLDEN_TRIAL_MS,
   OTP_TTL_MS,
   TEMP_PIN_TTL_MS,
+  evaluateEnsureVerifyCode,
   evaluateSmartResetPolicy,
   evaluateThrottle,
   generateHexSecret,
@@ -255,6 +258,36 @@ async function queryLastUserOrder(projectId, accessToken, uid) {
   const rows = await res.json();
   for (const row of rows) {
     if (row?.document) return fromFsDoc(row.document);
+  }
+  return null;
+}
+
+async function findOtherUserByPhone(projectId, accessToken, phone, excludeUid) {
+  const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
+  const res = await fetch(`${base}:runQuery`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'users' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'phoneNormalized' },
+            op: 'EQUAL',
+            value: { stringValue: phone },
+          },
+        },
+        limit: 5,
+      },
+    }),
+  });
+  if (!res.ok) return null;
+  const rows = await res.json();
+  if (!Array.isArray(rows)) return null;
+  for (const row of rows) {
+    const docName = row?.document?.name || '';
+    const docId = docName.split('/').pop() || '';
+    if (docId && docId !== excludeUid) return docId;
   }
   return null;
 }
@@ -1095,6 +1128,158 @@ export default {
           status: 'success',
         });
         return jsonResponse({ tempPin, expiresInSec: TEMP_PIN_TTL_MS / 1000, phone: toE164(phone) }, 200, origin);
+      }
+
+      // ── 12b) POST /set-phone (Batch 1.1: إضافة/تحديث رقم الهاتف لمستخدم Google) ──
+      if (pathname === '/set-phone') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'يجب تسجيل الدخول أولاً.' }, 401, origin);
+
+        const phone = normalizePhone(body?.phone);
+        if (!isValidPhone(phone)) {
+          return jsonResponse({ error: 'أدخل رقم هاتف يمني صحيحاً.' }, 400, origin);
+        }
+
+        const throttleRef = `auth_throttle/setphone_${caller.uid}`;
+        const throttle = await getFsDoc(projectId, accessToken, throttleRef);
+        const tCheck = evaluateThrottle(throttle, nowMs, { checkHourlyRequests: true });
+        if (!tCheck.allowed) {
+          return jsonResponse({ error: tCheck.reason, code: tCheck.code }, 429, origin);
+        }
+
+        const existingCred = await getFsDoc(projectId, accessToken, `auth_credentials/${phone}`);
+        if (existingCred && existingCred.uid && existingCred.uid !== caller.uid) {
+          await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterRequest(throttle, nowMs));
+          return jsonResponse({ error: 'رقم الهاتف مرتبط بحساب آخر.' }, 409, origin);
+        }
+        const otherUserId = await findOtherUserByPhone(projectId, accessToken, phone, caller.uid);
+        if (otherUserId) {
+          await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterRequest(throttle, nowMs));
+          return jsonResponse({ error: 'رقم الهاتف مرتبط بحساب آخر.' }, 409, origin);
+        }
+
+        const phoneE164 = toE164(phone);
+        const verifyCode = generateRandomDigits(4);
+        await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterRequest(throttle, nowMs));
+        await patchFsDoc(projectId, accessToken, `users/${caller.uid}`, {
+          phone: phoneE164,
+          phoneNormalized: phone,
+          phoneVerified: false,
+          verifyCode,
+          updatedAt: nowIso,
+        }, ['phone', 'phoneNormalized', 'phoneVerified', 'verifyCode', 'updatedAt']);
+
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'set_phone',
+          uid: caller.uid,
+          phone,
+          status: 'success',
+        });
+
+        return jsonResponse({
+          ok: true,
+          phone: phoneE164,
+          phoneNormalized: phone,
+          phoneVerified: false,
+          verifyCode,
+        }, 200, origin);
+      }
+
+      // ── 12c) POST /ensure-verify-code (Batch 1.1: إصدار/استرجاع كود التوثيق) ──
+      if (pathname === '/ensure-verify-code') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'يجب تسجيل الدخول أولاً.' }, 401, origin);
+
+        const throttleRef = `auth_throttle/ensurecode_${caller.uid}`;
+        const throttle = await getFsDoc(projectId, accessToken, throttleRef);
+        const tCheck = evaluateThrottle(throttle, nowMs, { checkHourlyRequests: true });
+        if (!tCheck.allowed) {
+          return jsonResponse({ error: tCheck.reason, code: tCheck.code }, 429, origin);
+        }
+
+        const userDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const decision = evaluateEnsureVerifyCode(userDoc);
+        if (decision.action === 'missing_phone') {
+          await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterRequest(throttle, nowMs));
+          return jsonResponse({ error: decision.error }, 400, origin);
+        }
+
+        await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterRequest(throttle, nowMs));
+        if (decision.action === 'reuse') {
+          await logSecurityEvent(projectId, accessToken, {
+            type: 'ensure_verify_code',
+            uid: caller.uid,
+            phone: decision.phone,
+            status: 'reused',
+          });
+          return jsonResponse({
+            ok: true,
+            verifyCode: decision.verifyCode,
+            reused: true,
+          }, 200, origin);
+        }
+
+        const verifyCode = generateRandomDigits(4);
+        await patchFsDoc(projectId, accessToken, `users/${caller.uid}`, {
+          verifyCode,
+          phoneNormalized: decision.phone,
+          updatedAt: nowIso,
+        }, ['verifyCode', 'phoneNormalized', 'updatedAt']);
+
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'ensure_verify_code',
+          uid: caller.uid,
+          phone: decision.phone,
+          status: 'generated',
+        });
+
+        return jsonResponse({
+          ok: true,
+          verifyCode,
+          reused: false,
+        }, 200, origin);
+      }
+
+      // ── 12d) POST /admin/update-currency-rates (Batch 2: أسعار الصرف الديناميكية) ──
+      if (pathname === '/admin/update-currency-rates') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'يجب تسجيل الدخول أولاً.' }, 401, origin);
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const role = String(callerDoc?.role || '').toLowerCase();
+        const roles = Array.isArray(callerDoc?.roles) ? callerDoc.roles.map((r) => String(r).toLowerCase()) : [];
+        const isAdminCaller = ['admin', 'manager', 'owner'].includes(role) ||
+          roles.some((r) => ['admin', 'manager', 'owner'].includes(r));
+        if (!isAdminCaller) {
+          return jsonResponse({ error: 'صلاحية الإدارة مطلوبة لتعديل أسعار الصرف.' }, 403, origin);
+        }
+        const northRate = Number(body?.northRate);
+        const southRate = Number(body?.southRate);
+        if (!Number.isFinite(northRate) || northRate <= 0 || !Number.isFinite(southRate) || southRate <= 0) {
+          return jsonResponse({ error: 'يجب إدخال أسعار صرف موجبة وصحيحة.' }, 400, origin);
+        }
+        const cleanNorth = round2(northRate);
+        const cleanSouth = round2(southRate);
+        await patchFsDoc(projectId, accessToken, 'app_config/currency_rates', {
+          northRate: cleanNorth,
+          southRate: cleanSouth,
+          updatedAt: nowIso,
+          updatedBy: caller.uid,
+        }, ['northRate', 'southRate', 'updatedAt', 'updatedBy']);
+        await logSecurityEvent(projectId, accessToken, {
+          type: 'update_currency_rates',
+          uid: caller.uid,
+          actorUid: caller.uid,
+          northRate: cleanNorth,
+          southRate: cleanSouth,
+          status: 'success',
+        });
+        return jsonResponse({
+          ok: true,
+          northRate: cleanNorth,
+          southRate: cleanSouth,
+          updatedAt: nowIso,
+          updatedBy: caller.uid,
+        }, 200, origin);
       }
 
       // ── 13) POST /wallet-checkout ──────────────────────────────────────────

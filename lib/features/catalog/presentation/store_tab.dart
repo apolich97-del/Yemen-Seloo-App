@@ -10,6 +10,8 @@ import '../../cart/application/cart_counter.dart';
 import '../../cart/data/seloo_cart_service.dart';
 import '../../cart/domain/cart_item.dart';
 import '../data/catalog_models.dart';
+import '../../local_catalog/presentation/local_catalog_screen.dart';
+import '../../local_catalog/presentation/widgets/shein_banner_card.dart';
 import '../data/catalog_repository.dart';
 
 /// كتالوج يمن سيلو للعملاء: تصنيفات، بحث، ألوان ومقاسات، وأسعار حسب العملة.
@@ -63,6 +65,14 @@ class _StoreTabState extends State<StoreTab> {
         return ListView(
           padding: const EdgeInsets.all(12),
           children: [
+            const SheinBannerCard(),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => Get.to(() => const LocalCatalogScreen()),
+              icon: const Icon(Icons.inventory_2_outlined, size: 18),
+              label: const Text('تصفح القطع المحلية الجاهزة للتسليم الفوري'),
+            ),
+            const SizedBox(height: 8),
             _regionBar(),
             const SizedBox(height: 10),
             TextField(

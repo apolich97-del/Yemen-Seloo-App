@@ -8,6 +8,7 @@ import '../../core/services/auth_worker_service.dart';
 import '../../core/theme/app_theme.dart';
 
 /// شاشة توثيق رقم الهاتف (يدوي عبر واتساب + آلي عبر Cloud API إذا كان مفعلاً فقط).
+/// دفعة 1.1: إصدار تلقائي لـ verifyCode عبر /ensure-verify-code وإدخال/حفظ الرقم عبر /set-phone.
 class VerifyPhoneScreen extends StatefulWidget {
   const VerifyPhoneScreen({super.key});
 
@@ -19,11 +20,16 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
   final _auth = Get.find<AuthService>();
   final _worker = AuthWorkerService();
   final _otpCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController(text: '+967');
 
   PhoneVerificationConfig _cfg = PhoneVerificationConfig.defaults;
   bool _loadingCfg = true;
+  bool _ensuringCode = false;
+  bool _savingPhone = false;
   bool _busy = false;
   bool _otpSent = false;
+  bool _autoEnsureAttempted = false;
+  String? _resolvedCode;
   String? _statusMessage;
 
   static const String _supportWhatsApp = '967770000000';
@@ -37,6 +43,7 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
   @override
   void dispose() {
     _otpCtrl.dispose();
+    _phoneCtrl.dispose();
     super.dispose();
   }
 
@@ -45,21 +52,94 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
     final PhoneVerificationConfig cfg =
         await _worker.fetchPhoneVerificationConfig();
     if (!mounted) return;
+    final AppUser? u = _auth.user.value;
+    final String existingPhone = (u?.phone ?? '').trim();
+    if (existingPhone.isNotEmpty) {
+      _phoneCtrl.text = existingPhone;
+    }
+    final String existingCode = (u?.verifyCode ?? '').trim();
     setState(() {
       _cfg = cfg;
       _loadingCfg = false;
+      if (existingCode.isNotEmpty) _resolvedCode = existingCode;
     });
+
+    if (u != null &&
+        !u.phoneVerified &&
+        existingPhone.isNotEmpty &&
+        existingCode.isEmpty &&
+        !_autoEnsureAttempted) {
+      _autoEnsureAttempted = true;
+      await _ensureVerifyCode();
+    }
   }
 
-  Future<void> _openWhatsAppManual() async {
+  Future<void> _ensureVerifyCode() async {
+    setState(() {
+      _ensuringCode = true;
+      _statusMessage = null;
+    });
+    final AuthWorkerResponse res = await _worker.ensureVerifyCode();
+    if (!mounted) return;
+    if (res.ok) {
+      final String code = (res.data['verifyCode'] ?? '').toString().trim();
+      await _auth.refreshProfile();
+      if (!mounted) return;
+      setState(() {
+        _ensuringCode = false;
+        if (code.isNotEmpty) _resolvedCode = code;
+      });
+    } else {
+      setState(() {
+        _ensuringCode = false;
+        _statusMessage = res.error.isNotEmpty
+            ? res.error
+            : 'تعذر إصدار كود التوثيق حالياً، حاول مجدداً.';
+      });
+    }
+  }
+
+  Future<void> _savePhoneAndEnsureCode() async {
+    final String normalized = AuthWorkerService.normalizePhone(_phoneCtrl.text);
+    if (normalized.replaceAll('+', '').length < 9) {
+      setState(() => _statusMessage = 'أدخل رقم هاتف يمني صحيحاً.');
+      return;
+    }
+    setState(() {
+      _savingPhone = true;
+      _statusMessage = null;
+    });
+    final AuthWorkerResponse res = await _worker.setPhone(normalized);
+    if (!mounted) return;
+    if (!res.ok) {
+      setState(() {
+        _savingPhone = false;
+        _statusMessage = res.error.isNotEmpty
+            ? res.error
+            : 'تعذر حفظ رقم الهاتف، حاول مجدداً.';
+      });
+      return;
+    }
+    final String returnedCode = (res.data['verifyCode'] ?? '').toString().trim();
+    await _auth.refreshProfile();
+    if (!mounted) return;
+    setState(() {
+      _savingPhone = false;
+      if (returnedCode.isNotEmpty) _resolvedCode = returnedCode;
+      _statusMessage = 'تم حفظ رقم الهاتف بنجاح ✓';
+    });
+    if (returnedCode.isEmpty) {
+      await _ensureVerifyCode();
+    }
+  }
+
+  Future<void> _openWhatsAppManual(String codeToSend) async {
     final AppUser? u = _auth.user.value;
     final String name = (u?.displayName ?? '').isNotEmpty
         ? u!.displayName
         : 'عميل يمن سيلو';
     final String phone = (u?.phone ?? '').trim();
-    final String code = (u?.verifyCode ?? '').trim().isNotEmpty
-        ? u!.verifyCode
-        : '----';
+    final String code = codeToSend.trim().isNotEmpty ? codeToSend.trim() : '----';
     final String text =
         'مرحباً يمن سيلو، أرغب بتوثيق رقم هاتفي:\nالاسم: $name\nالرقم: $phone\nكود التوثيق: $code';
     final Uri uri = Uri.parse(
@@ -81,7 +161,9 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
         _otpSent = true;
         _statusMessage = 'تم إرسال رمز التحقق عبر واتساب (صالح 5 دقائق).';
       } else {
-        _statusMessage = res.error;
+        _statusMessage = res.error.isNotEmpty
+            ? res.error
+            : 'تعذر إرسال رمز التحقق حالياً.';
       }
     });
   }
@@ -108,7 +190,9 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
     } else {
       setState(() {
         _busy = false;
-        _statusMessage = res.error;
+        _statusMessage = res.error.isNotEmpty
+            ? res.error
+            : 'رمز التحقق غير صحيح أو منتهي الصلاحية.';
       });
     }
   }
@@ -123,7 +207,10 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
         body: Obx(() {
           final AppUser? u = _auth.user.value;
           final bool verified = u?.phoneVerified == true;
-          final String verifyCode = (u?.verifyCode ?? '').trim();
+          final String currentPhone = (u?.phone ?? '').trim();
+          final String verifyCode = (_resolvedCode?.trim().isNotEmpty == true)
+              ? _resolvedCode!.trim()
+              : (u?.verifyCode ?? '').trim();
 
           return ListView(
             padding: const EdgeInsets.all(16),
@@ -154,6 +241,74 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
                     ],
                   ),
                 )
+              else if (currentPhone.isEmpty)
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: T.card,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: T.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      const Icon(Icons.phone_android_rounded,
+                          size: 40, color: AppColors.primary),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'أضف رقم هاتفك أولاً',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w900),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'أدخل رقم الواتساب الخاص بك لحفظه وإصدار كود التوثيق فوراً.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 12, color: T.muted),
+                      ),
+                      const SizedBox(height: 14),
+                      TextField(
+                        controller: _phoneCtrl,
+                        keyboardType: TextInputType.phone,
+                        textDirection: TextDirection.ltr,
+                        decoration: const InputDecoration(
+                          labelText: 'رقم الهاتف / واتساب',
+                          hintText: '+9677xxxxxxxx',
+                          prefixIcon: Icon(Icons.phone_outlined),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton.icon(
+                        onPressed:
+                            _savingPhone ? null : _savePhoneAndEnsureCode,
+                        icon: _savingPhone
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.save_outlined),
+                        label: const Text('حفظ الرقم وإصدار الكود'),
+                      ),
+                      if (_statusMessage != null) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Text(
+                          _statusMessage!,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: _statusMessage!.contains('بنجاح')
+                                ? const Color(0xFF059669)
+                                : const Color(0xFFB91C1C),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                )
               else ...<Widget>[
                 Container(
                   padding: const EdgeInsets.all(18),
@@ -172,7 +327,13 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
                         style: TextStyle(
                             fontSize: 14, fontWeight: FontWeight.w800),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 4),
+                      Text(
+                        currentPhone,
+                        textDirection: TextDirection.ltr,
+                        style: TextStyle(fontSize: 12, color: T.muted),
+                      ),
+                      const SizedBox(height: 10),
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 26, vertical: 12),
@@ -182,15 +343,21 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
                           border: Border.all(
                               color: AppColors.primary.withOpacity(0.3)),
                         ),
-                        child: SelectableText(
-                          verifyCode.isEmpty ? 'قيد الإصدار' : verifyCode,
-                          style: const TextStyle(
-                            fontSize: 28,
-                            letterSpacing: 6,
-                            fontWeight: FontWeight.w900,
-                            color: AppColors.primary,
-                          ),
-                        ),
+                        child: _ensuringCode
+                            ? const SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : SelectableText(
+                                verifyCode.isEmpty ? '----' : verifyCode,
+                                style: const TextStyle(
+                                  fontSize: 28,
+                                  letterSpacing: 6,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppColors.primary,
+                                ),
+                              ),
                       ),
                       const SizedBox(height: 12),
                       Text(
@@ -205,7 +372,9 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
                           width: double.infinity,
                           height: 48,
                           child: ElevatedButton.icon(
-                            onPressed: _openWhatsAppManual,
+                            onPressed: _ensuringCode || verifyCode.isEmpty
+                                ? null
+                                : () => _openWhatsAppManual(verifyCode),
                             icon: const Icon(Icons.chat_rounded),
                             label: const Text('توثيق عبر واتساب'),
                             style: ElevatedButton.styleFrom(
@@ -271,7 +440,10 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
                 ),
                 const SizedBox(height: 12),
                 TextButton.icon(
-                  onPressed: _loadConfig,
+                  onPressed: () {
+                    _autoEnsureAttempted = false;
+                    _loadConfig();
+                  },
                   icon: const Icon(Icons.refresh),
                   label: const Text('تحديث حالة التوثيق'),
                 ),

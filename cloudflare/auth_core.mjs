@@ -407,3 +407,19 @@ export function isFinanceOrAdminRole(role, roles = []) {
   }
   return false;
 }
+
+/**
+ * Evaluates whether /ensure-verify-code should reject, reuse existing code, or generate a new 4-digit code.
+ */
+export function evaluateEnsureVerifyCode(userDoc) {
+  const rawPhone = String(userDoc?.phone || userDoc?.phoneNormalized || '').trim();
+  const norm = normalizePhone(rawPhone);
+  if (!rawPhone || !isValidPhone(norm)) {
+    return { action: 'missing_phone', error: 'أضف رقم هاتفك أولاً.' };
+  }
+  const existingCode = String(userDoc?.verifyCode || '').trim();
+  if (/^\d{4}$/.test(existingCode)) {
+    return { action: 'reuse', verifyCode: existingCode, phone: norm };
+  }
+  return { action: 'generate', phone: norm };
+}

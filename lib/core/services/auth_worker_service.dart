@@ -231,6 +231,31 @@ class AuthWorkerService {
         requireAuth: true,
       );
 
+  Future<AuthWorkerResponse> setPhone(String phone) => _post(
+        '/set-phone',
+        <String, dynamic>{'phone': normalizePhone(phone)},
+        requireAuth: true,
+      );
+
+  Future<AuthWorkerResponse> ensureVerifyCode() => _post(
+        '/ensure-verify-code',
+        const <String, dynamic>{},
+        requireAuth: true,
+      );
+
+  Future<AuthWorkerResponse> updateCurrencyRates({
+    required double northRate,
+    required double southRate,
+  }) =>
+      _post(
+        '/admin/update-currency-rates',
+        <String, dynamic>{
+          'northRate': northRate,
+          'southRate': southRate,
+        },
+        requireAuth: true,
+      );
+
   Future<AuthWorkerResponse> verifyPhoneManual(String targetUid) =>
       _post(
         '/verify-phone-manual',

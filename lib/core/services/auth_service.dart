@@ -53,6 +53,7 @@ class AppUser {
   final bool googleLinked;
   final bool phoneVerified;
   final String verifyCode;
+  final String region;
   final DateTime? goldenTrialExpiry;
   final bool hasPin;
   final bool biometricEnabled;
@@ -87,6 +88,7 @@ class AppUser {
     this.googleLinked = false,
     this.phoneVerified = false,
     this.verifyCode = '',
+    this.region = 'north',
     this.goldenTrialExpiry,
     this.hasPin = false,
     this.biometricEnabled = false,
@@ -196,6 +198,7 @@ class AppUser {
     bool? googleLinked,
     bool? phoneVerified,
     String? verifyCode,
+    String? region,
     DateTime? goldenTrialExpiry,
     bool? hasPin,
     bool? biometricEnabled,
@@ -229,6 +232,7 @@ class AppUser {
         googleLinked: googleLinked ?? this.googleLinked,
         phoneVerified: phoneVerified ?? this.phoneVerified,
         verifyCode: verifyCode ?? this.verifyCode,
+        region: region ?? this.region,
         goldenTrialExpiry: goldenTrialExpiry ?? this.goldenTrialExpiry,
         hasPin: hasPin ?? this.hasPin,
         biometricEnabled: biometricEnabled ?? this.biometricEnabled,
@@ -610,6 +614,7 @@ class AuthService extends GetxService {
         googleLinked: d['googleLinked'] == true,
         phoneVerified: d['phoneVerified'] == true,
         verifyCode: (d['verifyCode'] ?? '').toString(),
+        region: (d['region'] ?? 'north').toString() == 'south' ? 'south' : 'north',
         goldenTrialExpiry: _parseAuthDate(d['goldenTrialExpiry']),
         hasPin: d['hasPin'] == true,
         biometricEnabled: d['biometricEnabled'] == true,

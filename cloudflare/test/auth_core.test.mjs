@@ -5,6 +5,7 @@ import {
   HOUR_MS,
   LOCKOUT_MS,
   computeArabicSimilarity,
+  evaluateEnsureVerifyCode,
   evaluateSmartResetPolicy,
   evaluateThrottle,
   generateHexSecret,
@@ -123,4 +124,19 @@ test('Phone verification defaults to auto OTP OFF and manual ON; biometric secre
   const h = await sha256Hex(secret);
   assert.equal(h.length, 64);
   assert.match(generateRandomDigits(4), /^\d{4}$/);
+});
+
+test('evaluateEnsureVerifyCode rejects missing phone, reuses valid 4-digit code, or generates', () => {
+  const missing = evaluateEnsureVerifyCode({ firstName: 'Ali' });
+  assert.equal(missing.action, 'missing_phone');
+  assert.equal(missing.error, 'أضف رقم هاتفك أولاً.');
+
+  const reuse = evaluateEnsureVerifyCode({ phone: '+967771234567', verifyCode: '4821' });
+  assert.equal(reuse.action, 'reuse');
+  assert.equal(reuse.verifyCode, '4821');
+  assert.equal(reuse.phone, '967771234567');
+
+  const gen = evaluateEnsureVerifyCode({ phone: '771234567', verifyCode: '' });
+  assert.equal(gen.action, 'generate');
+  assert.equal(gen.phone, '967771234567');
 });
