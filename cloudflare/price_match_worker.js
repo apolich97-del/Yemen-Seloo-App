@@ -1,12 +1,15 @@
 import { createRemoteJWKSet, jwtVerify, SignJWT, importPKCS8 } from 'jose';
 import {
   DEFAULT_SYSTEM_LIMITS,
+  GEMINI_COUPON_EXTRACTION_PROMPT,
+  GEMINI_COUPON_RESPONSE_SCHEMA,
   GEMINI_EXTRACTION_PROMPT,
   GEMINI_PRICE_MATCH_MODEL,
   GEMINI_RESPONSE_SCHEMA,
   evaluateGoldenTrialWorker,
   evaluateQuotaRequest,
   extractPageFromPayload,
+  parseGeminiCouponsJson,
   resolveQuotaTier,
   round2,
   runPriceMatchPipeline,
@@ -275,6 +278,102 @@ export default {
       uid = `guest_${rawDeviceId.slice(0, 64)}`;
     } else {
       return jsonResponse({ error: 'يجب تسجيل الدخول أو إرسال معرف جهاز صالح للمطابقة.' }, 401, origin);
+    }
+
+    // مسار استخراج بيانات الكوبون من لقطة شاشة عبر Gemini 3.5 Flash Lite (يتطلب تسجيل دخول صالح).
+    const reqUrl = new URL(request.url);
+    const reqMode = String(bodyJson?.mode || '').trim().toLowerCase();
+    const isCouponOcrRequest =
+      reqMode === 'coupon_ocr' || reqUrl.pathname.endsWith('/parse-coupon');
+    if (isCouponOcrRequest) {
+      if (isGuest || !idToken) {
+        return jsonResponse(
+          { error: 'تحليل لقطات الكوبون يتطلب تسجيل دخول بحساب موظف.' },
+          401,
+          origin
+        );
+      }
+      const candidateImages = Array.isArray(bodyJson?.images) && bodyJson.images.length > 0
+        ? bodyJson.images
+        : bodyJson?.image
+          ? [bodyJson.image]
+          : [];
+      if (candidateImages.length < 1 || candidateImages.length > MAX_IMAGES) {
+        return jsonResponse(
+          { error: 'يرجى إرسال من 1 إلى 5 صور للكوبون.' },
+          400,
+          origin
+        );
+      }
+      const couponImages = [];
+      for (let i = 0; i < candidateImages.length; i++) {
+        const img = candidateImages[i] || {};
+        const mimeTypeRaw = String(img.mimeType || 'image/jpeg').split(';')[0].trim().toLowerCase();
+        const mimeType = mimeTypeRaw === 'image/jpg' ? 'image/jpeg' : mimeTypeRaw;
+        const dataBase64 = String(img.dataBase64 || '').replace(/\s+/g, '');
+        if (!ALLOWED_MIME_TYPES.has(mimeType) || !dataBase64) {
+          return jsonResponse(
+            { error: `صيغة أو بيانات صورة الكوبون رقم ${i + 1} غير صالحة.` },
+            400,
+            origin
+          );
+        }
+        if (dataBase64.length > MAX_IMAGE_BASE64_CHARS) {
+          return jsonResponse(
+            { error: `حجم صورة الكوبون رقم ${i + 1} كبير جداً.` },
+            413,
+            origin
+          );
+        }
+        couponImages.push({ mimeType, dataBase64 });
+      }
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_PRICE_MATCH_MODEL}:generateContent`;
+      const geminiParts = [
+        ...couponImages.map((img) => ({
+          inlineData: { mimeType: img.mimeType, data: img.dataBase64 },
+        })),
+        { text: GEMINI_COUPON_EXTRACTION_PROMPT },
+      ];
+      const geminiRes = await fetch(geminiUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': String(env.GEMINI_API_KEY),
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: geminiParts }],
+          generationConfig: {
+            temperature: 0,
+            responseMimeType: 'application/json',
+            responseSchema: GEMINI_COUPON_RESPONSE_SCHEMA,
+          },
+        }),
+      });
+      if (!geminiRes.ok) {
+        const errDetail = await geminiRes.text();
+        return jsonResponse(
+          {
+            error: `تعذّر استخراج بيانات الكوبون عبر Gemini (${geminiRes.status})`,
+            detail: errDetail.slice(0, 400),
+          },
+          502,
+          origin
+        );
+      }
+      const geminiJson = await geminiRes.json();
+      const parts = geminiJson?.candidates?.[0]?.content?.parts;
+      const rawText = Array.isArray(parts)
+        ? parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n')
+        : '';
+      const coupons = parseGeminiCouponsJson(rawText);
+      return jsonResponse(
+        {
+          model: GEMINI_PRICE_MATCH_MODEL,
+          coupons,
+        },
+        200,
+        origin
+      );
     }
 
     // مصدر الالتقاط: screenshot (افتراضي) أو accessibility (ماسح شجرة وصول شي إن).

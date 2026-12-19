@@ -21,7 +21,6 @@ import '../widgets/contextual_guide_widgets.dart';
 import '../services/local_inventory_and_whatsapp.dart';
 import 'smart_sorter_camera_screen.dart';
 import 'work_guide_screen.dart';
-import 'shein_probe_screen.dart';
 import '../../admin/presentation/system_limits_screen.dart';
 import '../../support/presentation/pricing_requests_queue.dart';
 
@@ -49,32 +48,6 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
   final ContextualGuideService _guideService = ContextualGuideService();
 
   int _tabIndex = 0;
-
-  int _versionTapCount = 0;
-  DateTime? _versionWindowStart;
-
-  void _onVersionTap() {
-    final bool isAdmin = Get.isRegistered<AuthService>() &&
-        Get.find<AuthService>().isManager;
-    if (!isAdmin) return;
-    final DateTime now = DateTime.now();
-    if (_versionWindowStart == null ||
-        now.difference(_versionWindowStart!) > const Duration(seconds: 3)) {
-      _versionWindowStart = now;
-      _versionTapCount = 1;
-      return;
-    }
-    _versionTapCount++;
-    if (_versionTapCount >= 7) {
-      _versionTapCount = 0;
-      _versionWindowStart = null;
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => const SheinProbeScreen(),
-        ),
-      );
-    }
-  }
 
   // 1) Smart Splitter State
   List<VirtualCoupon> _coupons = <VirtualCoupon>[];
@@ -315,7 +288,7 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
 
     setState(() => _loadingCoupons = true);
     List<ParsedCouponDraft> drafts = <ParsedCouponDraft>[];
-    String sourceNote = 'Gemini 2.5 Flash (Spark Free)';
+    String sourceNote = 'Gemini 3.5 Flash Lite (Cloudflare Worker)';
     try {
       final bytes = await file.readAsBytes();
       drafts = await _couponParser.parseWithGeminiVision(bytes);
@@ -1726,20 +1699,16 @@ class _V3OperationsHubScreenState extends State<V3OperationsHubScreen> {
                   ),
                   const SizedBox(height: 8),
                   Center(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: _onVersionTap,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
-                        ),
-                        child: Text(
-                          'الإصدار: 1.0 · V3.2',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Colors.grey.shade500,
-                          ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        'الإصدار: 1.0 · V3.2',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Colors.grey.shade500,
                         ),
                       ),
                     ),

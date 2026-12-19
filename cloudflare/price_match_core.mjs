@@ -839,3 +839,86 @@ export function evaluateGoldenTrialWorker({
     nextUsesLeft: usesLeft - 1,
   };
 }
+
+export const GEMINI_COUPON_EXTRACTION_PROMPT = `أنت مساعد استخراج بيانات كوبونات متجر شي إن (SHEIN).
+استخرج من الصورة جميع الكوبونات الظاهرة وأعد النتيجة كمصفوفة JSON فقط (أو كائن يحتوي على حقل coupons) بهذا الشكل الدقيق:
+{
+  "coupons": [
+    {
+      "code": "كود الكوبون إن ظهر وإلا اكتب AUTO",
+      "discountType": "percent أو fixed",
+      "value": 0,
+      "minSpendSar": 0,
+      "maxDiscountSar": null,
+      "notes": "ملاحظات مختصرة عن الشروط أو الفئة"
+    }
+  ]
+}`;
+
+export const GEMINI_COUPON_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    coupons: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          code: { type: 'STRING' },
+          discountType: { type: 'STRING' },
+          value: { type: 'NUMBER' },
+          minSpendSar: { type: 'NUMBER' },
+          maxDiscountSar: { type: 'NUMBER', nullable: true },
+          notes: { type: 'STRING' },
+        },
+        required: ['code', 'discountType', 'value', 'minSpendSar'],
+      },
+    },
+  },
+  required: ['coupons'],
+};
+
+export function parseGeminiCouponsJson(rawText) {
+  let cleaned = String(rawText ?? '').trim();
+  if (!cleaned) return [];
+  cleaned = cleaned
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const decoded = JSON.parse(cleaned);
+    const list = Array.isArray(decoded)
+      ? decoded
+      : Array.isArray(decoded?.coupons)
+        ? decoded.coupons
+        : decoded && typeof decoded === 'object'
+          ? [decoded]
+          : [];
+    return list
+      .filter((entry) => entry && typeof entry === 'object')
+      .map((entry) => {
+        const rawCode = String(entry.code ?? 'AUTO').trim().toUpperCase();
+        const discountType =
+          String(entry.discountType ?? '').trim().toLowerCase() === 'fixed'
+            ? 'fixed'
+            : 'percent';
+        const rawMax = entry.maxDiscountSar;
+        const maxNum =
+          rawMax === null || rawMax === undefined || rawMax === ''
+            ? null
+            : Number(rawMax);
+        return {
+          code: rawCode || 'AUTO',
+          discountType,
+          value: round2(Math.max(0, Number(entry.value) || 0)),
+          minSpendSar: round2(Math.max(0, Number(entry.minSpendSar) || 0)),
+          maxDiscountSar:
+            maxNum !== null && Number.isFinite(maxNum) && maxNum > 0
+              ? round2(maxNum)
+              : null,
+          notes: String(entry.notes ?? '').trim().slice(0, 300),
+        };
+      });
+  } catch {
+    return [];
+  }
+}

@@ -16,6 +16,7 @@ import {
   evaluateQuotaRequest,
   resolveQuotaTier,
   sanitizeSystemLimits,
+  parseGeminiCouponsJson,
 } from '../price_match_core.mjs';
 
 test('Arabic normalization strips tashkeel, normalizes alef/ya/teh marbuta, Arabic digits and punctuation', () => {
@@ -436,4 +437,26 @@ test('evaluateGoldenTrialWorker checks 48h window, 3 uses, and hides threshold d
   });
   assert.equal(vip.allowed, true);
   assert.equal(vip.shouldDecrement, false);
+});
+
+test('parseGeminiCouponsJson parses fenced JSON object/array and normalizes defaults', () => {
+  const fromObject = parseGeminiCouponsJson(
+    '```json\n{"coupons":[{"code":"save25","discountType":"percent","value":25,"minSpendSar":200,"maxDiscountSar":70,"notes":"ملابس"}]}\n```'
+  );
+  assert.equal(fromObject.length, 1);
+  assert.equal(fromObject[0].code, 'SAVE25');
+  assert.equal(fromObject[0].discountType, 'percent');
+  assert.equal(fromObject[0].value, 25);
+  assert.equal(fromObject[0].minSpendSar, 200);
+  assert.equal(fromObject[0].maxDiscountSar, 70);
+
+  const fromArray = parseGeminiCouponsJson(
+    '[{"code":"","discountType":"fixed","value":30,"minSpendSar":150,"maxDiscountSar":null}]'
+  );
+  assert.equal(fromArray.length, 1);
+  assert.equal(fromArray[0].code, 'AUTO');
+  assert.equal(fromArray[0].discountType, 'fixed');
+  assert.equal(fromArray[0].maxDiscountSar, null);
+
+  assert.deepEqual(parseGeminiCouponsJson('not-json'), []);
 });

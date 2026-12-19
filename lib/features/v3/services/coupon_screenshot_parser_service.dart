@@ -1,8 +1,13 @@
 import 'dart:convert';
 import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_ai/firebase_ai.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:http/http.dart' as http;
+
+import 'cart_screenshot_price_sync_service.dart';
+import 'public_tracking_service.dart';
 
 class ParsedCouponDraft {
   final String code;
@@ -33,6 +38,27 @@ class ParsedCouponDraft {
 }
 
 class CouponScreenshotParserService {
+  CouponScreenshotParserService({
+    http.Client? httpClient,
+    FirebaseAuth? firebaseAuth,
+    PublicTrackingService? configService,
+    String? workerUrlOverride,
+    Future<String?> Function()? idTokenProvider,
+  })  : _httpClient = httpClient ?? http.Client(),
+        _firebaseAuth = firebaseAuth,
+        _configService = configService,
+        _workerUrlOverride = workerUrlOverride,
+        _idTokenProvider = idTokenProvider;
+
+  final http.Client _httpClient;
+  final FirebaseAuth? _firebaseAuth;
+  final PublicTrackingService? _configService;
+  final String? _workerUrlOverride;
+  final Future<String?> Function()? _idTokenProvider;
+
+  FirebaseAuth get _auth => _firebaseAuth ?? FirebaseAuth.instance;
+  PublicTrackingService get _cfg => _configService ?? PublicTrackingService();
+
   static List<ParsedCouponDraft> parseJsonResponse(String rawText) {
     var cleaned = rawText.trim();
     if (cleaned.startsWith('```')) {
@@ -72,38 +98,100 @@ class CouponScreenshotParserService {
     );
   }
 
-  /// تحليل لقطة شاشة كوبون شي إن عبر Firebase AI Logic (Gemini 2.5 Flash)
+  static String _inferMimeType(Uint8List bytes) {
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'image/png';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'image/webp';
+    }
+    return 'image/jpeg';
+  }
+
+  Future<String> _resolveWorkerUrl() async {
+    final String overrideUrl = (_workerUrlOverride ?? '').trim();
+    if (overrideUrl.isNotEmpty) return overrideUrl;
+
+    try {
+      final Map<String, dynamic> cached =
+          await _cfg.getSheinBridgeConfigCached();
+      final String cachedUrl =
+          (cached['priceMatchWorkerUrl'] ?? '').toString().trim();
+      if (cachedUrl.isNotEmpty) return cachedUrl;
+
+      final Map<String, dynamic> fresh =
+          await _cfg.getSheinBridgeConfigCached(forceRefresh: true);
+      final String freshUrl =
+          (fresh['priceMatchWorkerUrl'] ?? '').toString().trim();
+      if (freshUrl.isNotEmpty) return freshUrl;
+    } catch (_) {}
+
+    return kDefaultPriceMatchWorkerUrl;
+  }
+
+  /// تحليل لقطة شاشة كوبون شي إن عبر عامل Cloudflare (gemini-3.5-flash-lite).
   Future<List<ParsedCouponDraft>> parseWithGeminiVision(
     Uint8List imageBytes,
   ) async {
-    final model = FirebaseAI.googleAI().generativeModel(
-      model: 'gemini-2.5-flash',
-      generationConfig: GenerationConfig(responseMimeType: 'application/json'),
-    );
+    if (imageBytes.isEmpty) {
+      throw StateError('بيانات صورة الكوبون فارغة.');
+    }
 
-    const prompt = '''
-أنت مساعد استخراج بيانات كوبونات متجر شي إن (SHEIN).
-استخرج من الصورة جميع الكوبونات الظاهرة وأعد النتيجة كمصفوفة JSON فقط بهذا الشكل الدقيق:
-[
-  {
-    "code": "كود الكوبون إن ظهر وإلا اكتب AUTO",
-    "discountType": "percent أو fixed",
-    "value": رقم_الخصم_فقط,
-    "minSpendSar": الحد_الأدنى_للإنفاق_بالريال_أو_0,
-    "maxDiscountSar": الحد_الأقصى_للخصم_بالريال_أو_null,
-    "notes": "ملاحظات مختصرة عن الشروط أو الفئة"
-  }
-]
-''';
+    final String? idToken = _idTokenProvider != null
+        ? await _idTokenProvider.call()
+        : await _auth.currentUser?.getIdToken();
+    if (idToken == null || idToken.trim().isEmpty) {
+      throw StateError('يجب تسجيل الدخول أولاً لتحليل لقطة الكوبون.');
+    }
 
-    final response = await model.generateContent([
-      Content.multi([
-        TextPart(prompt),
-        InlineDataPart('image/jpeg', imageBytes),
-      ]),
-    ]);
+    final String workerUrl = await _resolveWorkerUrl();
+    if (workerUrl.isEmpty) {
+      throw StateError('عنوان عامل Cloudflare غير مضبوط.');
+    }
 
-    return parseJsonResponse(response.text ?? '[]');
+    final http.Response response = await _httpClient
+        .post(
+          Uri.parse(workerUrl),
+          headers: <String, String>{
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${idToken.trim()}',
+          },
+          body: jsonEncode(<String, dynamic>{
+            'mode': 'coupon_ocr',
+            'images': <Map<String, String>>[
+              <String, String>{
+                'mimeType': _inferMimeType(imageBytes),
+                'dataBase64': base64Encode(imageBytes),
+              },
+            ],
+          }),
+        )
+        .timeout(const Duration(seconds: 45));
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw StateError(
+        'تعذّر تحليل لقطة الكوبون عبر عامل Cloudflare (${response.statusCode})',
+      );
+    }
+
+    final String decodedBody = utf8.decode(response.bodyBytes);
+    final dynamic payload = jsonDecode(decodedBody);
+    if (payload is Map && payload['coupons'] is List) {
+      return parseJsonResponse(jsonEncode(payload['coupons']));
+    }
+    return parseJsonResponse(decodedBody);
   }
 
   /// بديل محلي مجاني أوفلاين (ML Kit OCR) لاستخراج الأرقام والنسب المبدئية

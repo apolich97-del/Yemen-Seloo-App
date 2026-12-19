@@ -17,7 +17,6 @@ import '../../../core/widgets/seloo_cached_image.dart';
 import '../../cart/application/cart_counter.dart';
 import '../../cart/data/seloo_cart_service.dart';
 import '../../cart/domain/cart_item.dart';
-import '../../v3/screens/shein_probe_screen.dart';
 import '../../v3/services/cart_screenshot_price_sync_service.dart';
 import '../application/shein_floating_scanner_service.dart';
 import 'scanner_settings_screen.dart';
@@ -44,7 +43,7 @@ class AppPriceMatchScreen extends StatefulWidget {
 }
 
 class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
-  static const MethodChannel _sheinProbeChannel = MethodChannel('shein_probe');
+  static const MethodChannel _sheinLauncherChannel = MethodChannel('shein_launcher');
 
   late final CartScreenshotPriceSyncService _syncService;
   final SystemLimitsService _limitsService = SystemLimitsService();
@@ -401,7 +400,7 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
     final Uri? uri = Uri.tryParse(url);
     if (uri == null) return;
     try {
-      final bool opened = await _sheinProbeChannel.invokeMethod<bool>(
+      final bool opened = await _sheinLauncherChannel.invokeMethod<bool>(
             'openSheinWithLink',
             <String, dynamic>{'url': url},
           ) ??
@@ -1545,12 +1544,10 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
         Get.isRegistered<AuthService>() ? Get.find<AuthService>() : null;
     final String fallbackRole = auth?.role ?? 'customer';
     final List<String> fallbackRoles = auth?.roles ?? const <String>[];
-    final bool isAdminAuth = auth?.isManager ?? false;
 
     Widget scaffoldFor({
       required bool canUseSmartScanner,
       required bool showVipBadge,
-      required bool isAdmin,
     }) {
       return PopScope(
         canPop: !widget.mandatoryPostImport || canProceed,
@@ -1575,18 +1572,6 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
               ),
               title: const Text('مطابقة أسعار تطبيق SHEIN'),
               centerTitle: true,
-              actions: <Widget>[
-                if (isAdmin)
-                  IconButton(
-                    icon: const Icon(Icons.bug_report_outlined),
-                    tooltip: 'تشخيص شجرة SHEIN',
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const SheinProbeScreen(),
-                      ),
-                    ),
-                  ),
-              ],
             ),
             body: Stack(
               children: <Widget>[
@@ -1680,7 +1665,6 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
       return scaffoldFor(
         canUseSmartScanner: staffEligible,
         showVipBadge: false,
-        isAdmin: isAdminAuth,
       );
     }
 
@@ -1698,13 +1682,6 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
                 .map((dynamic e) => '$e'.trim())
                 .toList()
             : const <String>[];
-        final bool isAdminDoc = isAdminAuth ||
-            docRole == 'admin' ||
-            docRole == 'manager' ||
-            docRole == 'owner' ||
-            docRoles.contains('admin') ||
-            docRoles.contains('manager') ||
-            docRoles.contains('owner');
         final bool staffEligible = VipDelegateService.isStaffEligible(
               role: fallbackRole,
               roles: fallbackRoles,
@@ -1754,7 +1731,6 @@ class _AppPriceMatchScreenState extends State<AppPriceMatchScreen> {
         return scaffoldFor(
           canUseSmartScanner: canUseScanner,
           showVipBadge: showVipBadge,
-          isAdmin: isAdminDoc,
         );
       },
     );

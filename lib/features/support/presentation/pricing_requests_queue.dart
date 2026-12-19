@@ -21,7 +21,7 @@ class PricingRequestsQueueScreen extends StatefulWidget {
 
 class _PricingRequestsQueueScreenState
     extends State<PricingRequestsQueueScreen> {
-  static const MethodChannel _sheinChannel = MethodChannel('shein_probe');
+  static const MethodChannel _sheinChannel = MethodChannel('shein_launcher');
 
   final PricingRequestsService _service = PricingRequestsService();
   final Set<String> _alertedRequestIds = <String>{};
