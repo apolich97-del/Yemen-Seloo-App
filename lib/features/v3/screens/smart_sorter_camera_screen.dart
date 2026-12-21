@@ -4,6 +4,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../services/contextual_guide_service.dart';
 import '../services/offline_shipment_sync_service.dart';
+import '../../historical_orders/data/historical_order_service.dart';
 import '../widgets/contextual_guide_widgets.dart';
 
 class MatchedShipmentItem {
@@ -130,6 +131,17 @@ class _SmartSorterCameraScreenState extends State<SmartSorterCameraScreen> {
       final matches = await _findMatchesInAssignedShipments(candidateCodes);
       if (!mounted) return;
       if (matches.isEmpty) {
+        try {
+          final historicalMatches =
+              await HistoricalOrderService().findHistoricalBySkuLast4(candidateCodes);
+          if (!mounted) return;
+          if (historicalMatches.isNotEmpty) {
+            await _showHistoricalMatchesDialog(historicalMatches);
+            return;
+          }
+        } catch (_) {
+          // عدم تعطيل الفرز عند غياب الإنترنت أو تعذر قراءة الطلبات التاريخية
+        }
         _showMessage(
           'لم يتم العثور على قطعة مطابقة في شحناتك المسندة',
           isError: true,
@@ -246,6 +258,63 @@ class _SmartSorterCameraScreenState extends State<SmartSorterCameraScreen> {
         await _scannerController.start();
       }
     }
+  }
+
+  Future<void> _showHistoricalMatchesDialog(
+    List<HistoricalBarcodeMatch> matches,
+  ) {
+    final first = matches.first;
+    _showMessage(first.cardMessage);
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تعرّف على طلب سابق'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: matches.map((m) {
+                return Card(
+                  color: Colors.amber.shade50,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          m.cardMessage,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'رقم المرجع: ${m.previousOrderRef} · SKU ****${m.matchedSkuLast4}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: Colors.grey.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('إغلاق'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _showMessage(String msg, {bool isError = false}) {

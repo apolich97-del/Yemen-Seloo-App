@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 
 import '../../core/models/currency.dart';
 import '../../core/models/order.dart';
+import '../../core/routes/app_routes.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/services/manager_ops_service.dart';
 import '../../core/services/order_service.dart';
@@ -130,6 +131,41 @@ class _OrdersTabState extends State<OrdersTab> {
               ],
             ),
           ),
+          if (Get.find<AuthService>().isManager ||
+              Get.find<AuthService>()
+                  .hasAnyRole(const ['support', 'cs', 'accounting']))
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => Get.toNamed(AppRoutes.historicalOrders),
+                      icon: const Icon(Icons.history_edu_outlined, size: 16),
+                      label: const Text('طلب تاريخي',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        minimumSize: const Size.fromHeight(38),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => Get.toNamed(AppRoutes.customerDebts),
+                      icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
+                      label: const Text('الذمم',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        minimumSize: const Size.fromHeight(38),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           SizedBox(
             height: 50,
             child: ListView(
@@ -290,6 +326,22 @@ class _OrdersTabState extends State<OrdersTab> {
                       ),
                       child: Text('+24س',
                           style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: T.warning)),
+                    ),
+                  ],
+                  if (o.isHistorical) ...[
+                    const SizedBox(width: 5),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.withOpacity(.16),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.amber.shade700.withOpacity(.4)),
+                      ),
+                      child: Text('🕰 سابق',
+                          style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.amber.shade900)),
                     ),
                   ],
                   if (o.isExternalOrder) ...[

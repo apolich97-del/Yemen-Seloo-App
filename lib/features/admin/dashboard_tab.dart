@@ -107,7 +107,7 @@ Widget _salesReport(List<QueryDocumentSnapshot> docs) {
 
   final orders = docs
       .map((d) => Order.fromDoc(d.id, d.data() as Map<String, dynamic>))
-      .where((o) => o.status != OrderStatus.cancelled)
+      .where((o) => o.status != OrderStatus.cancelled && !o.isHistorical && !o.skippedInDailyStats)
       .toList();
 
   final todayOrders =

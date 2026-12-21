@@ -47,6 +47,8 @@ import { SelooProvider, useSeloo } from './context/SelooContext';
 import { PublicTrackingView } from './features/v3/PublicTrackingView';
 import { PWAInstallButton } from './features/v3/PWAInstallButton';
 import { V3OperationsHub } from './features/v3/V3OperationsHub';
+import { HistoricalOrderForm } from './features/historical_orders/HistoricalOrderForm';
+import { CustomerDebtsScreen } from './features/debts/CustomerDebtsScreen';
 import type { CustomerNotificationType, MainTabKey } from './types/seloo';
 
 const TAB_TITLES_AR: Record<MainTabKey, string> = {
@@ -224,6 +226,22 @@ const AppShell: React.FC = () => {
         />
       );
     }
+    if (subView === 'historicalOrders') {
+      return (
+        <HistoricalOrderForm
+          onBack={() => openSubView('v3ops')}
+          onSaved={() => openSubView('customerDebts')}
+        />
+      );
+    }
+    if (subView === 'customerDebts') {
+      return (
+        <CustomerDebtsScreen
+          onBack={() => openSubView('v3ops')}
+          onOpenOrder={(orderId) => openOrderDetail(orderId)}
+        />
+      );
+    }
     if (subView === 'v3ops') {
       return (
         <V3OperationsHub
@@ -231,6 +249,8 @@ const AppShell: React.FC = () => {
           onOpenTrackingToken={(tok) => setPublicTrackToken(tok)}
           onOpenSupportRequests={() => openSubView('supportRequests')}
           onOpenNotificationSettings={() => openSubView('notificationSettings')}
+          onOpenHistoricalOrders={() => openSubView('historicalOrders')}
+          onOpenCustomerDebts={() => openSubView('customerDebts')}
         />
       );
     }

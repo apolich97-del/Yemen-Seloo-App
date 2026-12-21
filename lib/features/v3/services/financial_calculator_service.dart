@@ -99,6 +99,7 @@ class FinancialCalculatorService {
     required String receiptImageUrl,
     required String verifiedByUid,
     String status = 'pending',
+    bool isHistorical = false,
   }) async {
     final ref = _db.collection('cash_settlements').doc();
     await ref.set(<String, dynamic>{
@@ -113,16 +114,18 @@ class FinancialCalculatorService {
       'updatedAt': FieldValue.serverTimestamp(),
     });
 
-    final now = DateTime.now().toUtc();
-    final dateKey =
-        '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-    await _db.collection('daily_stats').doc(dateKey).set(<String, dynamic>{
+    if (!isHistorical) {
+      final now = DateTime.now().toUtc();
+      final dateKey =
+          '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      await _db.collection('daily_stats').doc(dateKey).set(<String, dynamic>{
       'date': dateKey,
       'settlementsCount': FieldValue.increment(1),
       'totalCollectedYer': FieldValue.increment(totalCollectedYer),
       'ordersSettledCount': FieldValue.increment(orderIds.length),
       'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+      }, SetOptions(merge: true));
+    }
 
     return ref.id;
   }

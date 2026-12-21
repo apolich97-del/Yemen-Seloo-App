@@ -224,7 +224,8 @@ class OrderDetailScreen extends StatelessWidget {
                   ),
                 ],
               ),
-              if (!o.status.isTerminal &&
+              if (!o.isHistorical &&
+                  !o.status.isTerminal &&
                   (o.status == OrderStatus.verifying ||
                       o.status == OrderStatus.processing ||
                       o.status == OrderStatus.shipped ||
@@ -1147,13 +1148,20 @@ class OrderDetailScreen extends StatelessWidget {
                   color: AppColors.danger),
             ],
           ),
-          if (o.isDeferred && o.currency != AppCurrency.sar) ...[
-            const SizedBox(height: 8),
-            Text(
-              'الطلب الآجل مثبّت بسعر الصرف يوم الطلب (1 ر.س = ${o.exchangeRate.toStringAsFixed(0)})',
-              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: T.muted),
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: T.soft,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: T.border),
             ),
-          ],
+            child: Text(
+              '🔒 سعر هذا الطلب مثبّت من تاريخ الاعتماد (${o.priceLockDate.day}/${o.priceLockDate.month}/${o.priceLockDate.year}) — لا يتغير بتغيّر سعر الصرف.',
+              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: T.muted, height: 1.4),
+            ),
+          ),
           if (!o.hasRemaining) ...[
             const SizedBox(height: 10),
             Row(

@@ -589,6 +589,16 @@ class Order {
   final String createdByStaffName;
   final String createdByStaffUid;
   final String customerPhoneNormalized;
+  final bool isHistorical;
+  final DateTime? historicalDate;
+  final String previousOrderRef;
+  final String previousOrderRefNormalized;
+  final String historicalNotes;
+  final String paymentMethodInitial;
+  final String sourceChannel;
+  final bool skippedInDailyStats;
+  final bool manualTotalLocalOverride;
+  final List<String> skuLast4List;
   final bool reviewRequired;
   final String priceMatchAuditId;
   final Map<String, dynamic> priceMatchSummary;
@@ -682,6 +692,16 @@ class Order {
     this.createdByStaffName = '',
     this.createdByStaffUid = '',
     this.customerPhoneNormalized = '',
+    this.isHistorical = false,
+    this.historicalDate,
+    this.previousOrderRef = '',
+    this.previousOrderRefNormalized = '',
+    this.historicalNotes = '',
+    this.paymentMethodInitial = '',
+    this.sourceChannel = '',
+    this.skippedInDailyStats = false,
+    this.manualTotalLocalOverride = false,
+    this.skuLast4List = const <String>[],
     this.reviewRequired = false,
     this.priceMatchAuditId = '',
     this.priceMatchSummary = const <String, dynamic>{},
@@ -696,6 +716,7 @@ class Order {
   ShippingMilestone get milestone =>
       ShippingMilestoneX.fromKey(shippingStage, fallbackStatus: status);
   String get shippingStageAr => milestone.labelAr;
+  DateTime get priceLockDate => historicalDate ?? createdAt;
   bool get isExpediteCooldownActive {
     final last = expediteRequestedAt;
     if (last == null) return false;
@@ -894,6 +915,19 @@ class Order {
       createdByStaffName: (m['createdByStaffName'] ?? '').toString(),
       createdByStaffUid: (m['createdByStaffUid'] ?? '').toString(),
       customerPhoneNormalized: (m['customerPhoneNormalized'] ?? '').toString(),
+      isHistorical: (m['isHistorical'] as bool?) ?? false,
+      historicalDate: _ts(m['historicalDate']),
+      previousOrderRef: (m['previousOrderRef'] ?? '').toString(),
+      previousOrderRefNormalized: (m['previousOrderRefNormalized'] ?? '').toString(),
+      historicalNotes: (m['historicalNotes'] ?? '').toString(),
+      paymentMethodInitial: (m['paymentMethodInitial'] ?? '').toString(),
+      sourceChannel: (m['sourceChannel'] ?? '').toString(),
+      skippedInDailyStats: (m['skippedInDailyStats'] as bool?) ?? false,
+      manualTotalLocalOverride: (m['manualTotalLocalOverride'] as bool?) ?? false,
+      skuLast4List: ((m['skuLast4List'] as List?) ?? const [])
+          .map((e) => e.toString().trim().toUpperCase())
+          .where((e) => e.isNotEmpty)
+          .toList(),
       reviewRequired: (m['review_required'] as bool?) ?? false,
       priceMatchAuditId: (m['price_match_audit_id'] ?? '').toString(),
       priceMatchSummary: Map<String, dynamic>.from(

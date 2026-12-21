@@ -652,7 +652,9 @@ export type SubViewKey =
   | 'v3ops'
   | 'policies'
   | 'supportRequests'
-  | 'notificationSettings';
+  | 'notificationSettings'
+  | 'historicalOrders'
+  | 'customerDebts';
 
 export type SupportChatMode = 'ai' | 'waiting_agent' | 'live' | 'resolved';
 export type SupportSender = 'customer' | 'ai' | 'agent' | 'system';

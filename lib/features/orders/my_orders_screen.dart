@@ -118,6 +118,25 @@ class MyOrdersScreen extends GetView<OrdersController> {
                     Text(o.orderNo,
                         style: TextStyle(
                             fontSize: 14, fontWeight: FontWeight.w800, color: T.text)),
+                    if (o.isHistorical) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withOpacity(.16),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: Colors.amber.shade700.withOpacity(.35)),
+                        ),
+                        child: Text(
+                          'طلب سابق (مؤرشف)',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.amber.shade900,
+                          ),
+                        ),
+                      ),
+                    ],
                     const Spacer(),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -167,7 +186,12 @@ class MyOrdersScreen extends GetView<OrdersController> {
                               fontWeight: FontWeight.w900,
                               color: T.primary),
                         ),
-                        if (o.currency != AppCurrency.sar)
+                        if (o.isHistorical)
+                          Text(
+                            'مدفوع: ${formatMoney(o.paidTotalLocal, o.currency)} · متبقٍ: ${formatMoney(o.remainingLocal, o.currency)}',
+                            style: const TextStyle(fontSize: 10, color: AppColors.muted, fontWeight: FontWeight.w700),
+                          )
+                        else if (o.currency != AppCurrency.sar)
                           Text(
                             '≈ ${formatMoney(o.totalSar, AppCurrency.sar)}',
                             style: const TextStyle(fontSize: 10, color: AppColors.muted),
@@ -192,7 +216,8 @@ class MyOrdersScreen extends GetView<OrdersController> {
                         child: const Text('تفاصيل الطلب'),
                       ),
                     ),
-                    if (!o.status.isTerminal &&
+                    if (!o.isHistorical &&
+                        !o.status.isTerminal &&
                         (o.status == OrderStatus.processing ||
                             o.status == OrderStatus.shipped ||
                             o.status == OrderStatus.verifying)) ...[

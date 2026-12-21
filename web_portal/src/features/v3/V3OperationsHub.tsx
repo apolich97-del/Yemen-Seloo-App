@@ -70,6 +70,8 @@ interface V3OperationsHubProps {
   onOpenTrackingToken?: (token: string) => void;
   onOpenSupportRequests?: () => void;
   onOpenNotificationSettings?: () => void;
+  onOpenHistoricalOrders?: () => void;
+  onOpenCustomerDebts?: () => void;
 }
 
 type HubSection = 'splitter' | 'sorting' | 'tracking' | 'finance' | 'settings';
@@ -79,6 +81,8 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
   onOpenTrackingToken,
   onOpenSupportRequests,
   onOpenNotificationSettings,
+  onOpenHistoricalOrders,
+  onOpenCustomerDebts,
 }) => {
   const [section, setSection] = useState<HubSection>('splitter');
   const [sparkUser, setSparkUser] = useState<User | null>(null);
@@ -337,7 +341,25 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
             <span>{sparkUser?.email || 'غير مسجل بـ Auth'}</span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            {onOpenHistoricalOrders && (
+              <button
+                type="button"
+                onClick={onOpenHistoricalOrders}
+                className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 whitespace-nowrap"
+              >
+                طلب تاريخي
+              </button>
+            )}
+            {onOpenCustomerDebts && (
+              <button
+                type="button"
+                onClick={onOpenCustomerDebts}
+                className="rounded-lg border border-rose-300 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/30 px-3 py-2 text-xs font-bold text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 whitespace-nowrap"
+              >
+                ذمم العملاء
+              </button>
+            )}
             {onOpenSupportRequests && (
               <button
                 type="button"

@@ -207,6 +207,8 @@ class OrderService extends GetxService {
     final orderData = <String, dynamic>{
       'orderNo': orderNo,
       'userId': _uid,
+      'isHistorical': false,
+      'skippedInDailyStats': false,
       'customerEmail': _email,
       'customerName': address.receiverName,
       'customerPhone': address.phone,
@@ -589,6 +591,8 @@ class OrderService extends GetxService {
       'orderNo': orderNo,
       'userId': 'external_$normPhone',
       'isExternalOrder': true,
+      'isHistorical': false,
+      'skippedInDailyStats': false,
       'externalSource': externalSource,
       'createdByStaffUid': staffUid,
       'createdByStaffName': staffName,
