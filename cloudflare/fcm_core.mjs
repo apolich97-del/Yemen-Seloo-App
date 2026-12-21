@@ -195,3 +195,22 @@ export function evaluateWhatsappQuota(settings, toggleKey, nowDate = new Date())
     fallbackReason: '',
   };
 }
+
+export function isCustomerAllowedStaffNotification(dataType, expandedRoles) {
+  const t = String(dataType || '').trim();
+  const roles = Array.isArray(expandedRoles) ? expandedRoles : [];
+  if (roles.length === 0) return false;
+  if (t === 'support_request') {
+    return roles.every((r) => ['cs', 'support', 'admin', 'manager', 'owner'].includes(r));
+  }
+  if (t === 'expedite') {
+    return roles.every((r) => [
+      'cs', 'support', 'admin', 'manager', 'owner',
+      'dispatch_manager', 'shipping', 'gov_shipping',
+    ].includes(r));
+  }
+  if (t === 'new_transfer') {
+    return true;
+  }
+  return false;
+}

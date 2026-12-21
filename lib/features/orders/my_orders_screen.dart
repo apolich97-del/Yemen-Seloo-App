@@ -199,11 +199,11 @@ class MyOrdersScreen extends GetView<OrdersController> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: ElevatedButton.icon(
-                          onPressed: o.expediteRequestedAt != null
+                          onPressed: o.isExpediteCooldownActive
                               ? null
                               : () => controller.requestExpedite(o),
                           icon: const Icon(Icons.bolt, size: 16),
-                          label: Text(o.expediteRequestedAt != null ? 'طُلب التسريع' : 'تسريع الشحن',
+                          label: Text(o.isExpediteCooldownActive ? 'طُلب التسريع' : 'تسريع الشحن',
                               style: const TextStyle(fontSize: 12)),
                           style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
                         ),

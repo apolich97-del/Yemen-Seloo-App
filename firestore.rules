@@ -273,6 +273,7 @@ service cloud.firestore {
         && request.resource.data.totalSar == resource.data.totalSar
         && request.resource.data.exchangeRate == resource.data.exchangeRate
         && request.resource.data.totalLocal == resource.data.totalLocal
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['courierPhone'])
         && (request.resource.data.status != 'verifying'
             || proofOk(request.resource.data.payment, dueOf(resource.data)));
       // تسجيل إرسال استمارة واتساب وصورة الملخص
@@ -312,6 +313,15 @@ service cloud.firestore {
              .hasOnly(['refunds', 'updatedAt'])
         && request.resource.data.refundedTotalSar == resource.data.refundedTotalSar
         && request.resource.data.status == resource.data.status;
+      // طلب تسريع الشحن من العميل (مقيّد كل 24 ساعة)
+      allow update: if isSignedIn() && request.auth.uid == resource.data.userId
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['expediteRequestedAt', 'updatedAt'])
+        && resource.data.status in ['verifying', 'processing', 'shipped', 'outForDelivery']
+        && (resource.data.get('expediteRequestedAt', null) == null
+            || request.time - resource.data.get('expediteRequestedAt', null) >= duration.value(24, 'h'))
+        && request.resource.data.expediteRequestedAt == request.time
+        && request.resource.data.updatedAt == request.time;
 
       // صلاحيات الطاقم المقسمة بدقة حسب الدور:
       allow update: if isManager();
@@ -328,11 +338,16 @@ service cloud.firestore {
                        'courierName', 'courierPhone', 'proofImageUrl',
                        'customerSignatureUrl', 'signedAt', 'signedByUid', 'signedByName', 'deliverySigned',
                        'deliveryPinVerified', 'timeline', 'updatedAt']);
-      allow update: if hasRole('support')
+      allow update: if hasAnyRole(['support', 'cs'])
+        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+        && request.resource.data.get('totalLocal', 0) == resource.data.get('totalLocal', 0)
+        && request.resource.data.get('remainingLocal', 0) == resource.data.get('remainingLocal', 0)
+        && request.resource.data.get('paidTotalLocal', 0) == resource.data.get('paidTotalLocal', 0)
+        && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['priceSyncStatus', 'priceSyncNote', 'proposedItems', 'proposedSubtotalSar',
                        'proposedTotalSar', 'proposedTotalLocal', 'replacementStatus', 'replacementAlert', 'replacementProposal',
-                       'items', 'refunds', 'supportNotes', 'timeline', 'updatedAt']);
+                       'items', 'refunds', 'supportNotes', 'courierPhone', 'timeline', 'updatedAt']);
 
       allow update: if isDispatchManager()
         && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
@@ -356,7 +371,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['bagCode', 'status', 'assignedDriverId', 'collectorId', 'publicTrackingToken',
                        'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
-                       'trackingNo', 'trackingUrl', 'trackingImageUrl', 'urgentItemIndexes',
+                       'trackingNo', 'trackingUrl', 'trackingImageUrl', 'courierPhone', 'urgentItemIndexes',
                        'timeline', 'updatedAt']);
 
       // V3.1 المندوب (driver / courier): تسليم الطلب وإثبات الكاميرا فقط بلا تعديل مالي
@@ -689,7 +704,7 @@ service cloud.firestore {
     match /public_tracking/{trackingToken} {
       allow get: if true;
       allow list: if false;
-      allow create, update: if isActiveUser() && (isAdmin() || isDispatchManager() || isCollector() || isSplitter() || isDriver());
+      allow create, update: if isActiveUser() && (isAdmin() || isDispatchManager() || isCollector() || isSplitter() || isDriver() || hasAnyRole(['cs', 'support']));
       allow delete: if isAdmin();
     }
 

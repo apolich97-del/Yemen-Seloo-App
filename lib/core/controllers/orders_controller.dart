@@ -59,8 +59,15 @@ class OrdersController extends GetxController {
 
   Future<void> requestExpedite(Order o) async {
     try {
-      await _orders.requestExpedite(o.id);
-      Get.snackbar('تم الإرسال', 'أُرسل تنبيه تسريع الشحن لفريق التجهيز');
+      await _orders.requestExpedite(
+        o.id,
+        orderNo: o.orderNo,
+        customerName: o.address.receiverName,
+      );
+      Get.snackbar(
+        'تم استلام طلب التسريع',
+        '✅ تم استلام طلب التسريع. سيتواصل معك فريق خدمة العملاء قريباً إن لزم',
+      );
     } catch (e) {
       Get.snackbar('تعذر الإرسال', '$e');
     }

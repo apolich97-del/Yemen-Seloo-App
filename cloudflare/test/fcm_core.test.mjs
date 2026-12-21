@@ -8,6 +8,7 @@ import {
   expandTargetRoles,
   isAuthorizedCustomerNotifier,
   isAuthorizedStaff,
+  isCustomerAllowedStaffNotification,
   normalizeYemenPhoneDigits,
   stringifyDataMap,
   userHasAnyRole,
@@ -104,4 +105,12 @@ test('stringifyDataMap converts non-strings and drops nulls', () => {
     stringifyDataMap({ type: 'support_request', count: 3, ok: true, empty: null, undef: undefined }),
     { type: 'support_request', count: '3', ok: 'true' }
   );
+});
+
+test('isCustomerAllowedStaffNotification permits support_request and expedite only for allowed roles', () => {
+  assert.equal(isCustomerAllowedStaffNotification('support_request', ['cs', 'support', 'admin']), true);
+  assert.equal(isCustomerAllowedStaffNotification('support_request', ['driver']), false);
+  assert.equal(isCustomerAllowedStaffNotification('expedite', ['admin', 'cs', 'support', 'dispatch_manager', 'shipping']), true);
+  assert.equal(isCustomerAllowedStaffNotification('expedite', ['accountant']), false);
+  assert.equal(isCustomerAllowedStaffNotification('delay_alert', ['admin']), false);
 });

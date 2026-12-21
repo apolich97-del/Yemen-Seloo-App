@@ -11,6 +11,8 @@ class SupportRequest {
   final String phone;
   final String message;
   final String status; // pending | in_progress | resolved
+  final String orderId;
+  final String orderNo;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -21,6 +23,8 @@ class SupportRequest {
     required this.phone,
     required this.message,
     this.status = 'pending',
+    this.orderId = '',
+    this.orderNo = '',
     required this.createdAt,
     required this.updatedAt,
   });
@@ -57,6 +61,8 @@ class SupportRequest {
       phone: '${map['phone'] ?? ''}'.trim(),
       message: '${map['message'] ?? ''}'.trim(),
       status: '${map['status'] ?? 'pending'}'.trim(),
+      orderId: '${map['orderId'] ?? ''}'.trim(),
+      orderNo: '${map['orderNo'] ?? ''}'.trim(),
       createdAt: _parseDate(map['createdAt']),
       updatedAt: _parseDate(map['updatedAt']),
     );
@@ -68,6 +74,8 @@ class SupportRequest {
         'phone': phone,
         'message': message,
         'status': 'pending',
+        if (orderId.trim().isNotEmpty) 'orderId': orderId.trim(),
+        if (orderNo.trim().isNotEmpty) 'orderNo': orderNo.trim(),
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       };
@@ -144,6 +152,8 @@ class SupportRequestsService {
     required String name,
     required String phone,
     required String message,
+    String orderId = '',
+    String orderNo = '',
   }) async {
     final user = _firebaseAuth.currentUser;
     if (user == null) {
@@ -165,6 +175,8 @@ class SupportRequestsService {
       phone: cleanPhone,
       message: cleanMsg,
       status: 'pending',
+      orderId: orderId.trim(),
+      orderNo: orderNo.trim(),
       createdAt: now,
       updatedAt: now,
     );

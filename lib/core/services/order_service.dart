@@ -55,7 +55,7 @@ class OrderService extends GetxService {
     final now = DateTime.now();
     final idx = n > 0 ? n - 1 : 0;
     final week = ((now.day - 1) ~/ 7) + 1;
-    final letter = String.fromCharCode(65 + (idx % 26));
+    final letter = String.fromCharCode(65 + ((idx ~/ 26) % 26));
     final seq = (idx % 1000) + 1;
 
     return 'YS${(now.year % 100).toString().padLeft(2, '0')}'
@@ -164,7 +164,7 @@ class OrderService extends GetxService {
     final bool fullyPaidByWallet =
         requestedWalletSar > 0 && netTotalLocal <= 0.01;
     final st = fullyPaidByWallet
-        ? 'paid'
+        ? 'processing'
         : (payment != null ? 'verifying' : 'unpaid');
     final pieces = lines.fold<int>(0, (s, l) => s + l.qty);
     final perPiece = (commission?['perPieceSar'] as num?)?.toDouble() ?? 0;
@@ -251,6 +251,7 @@ class OrderService extends GetxService {
       'driverName': shipping['driverName'] ?? '',
       'driverPhone': shipping['driverPhone'] ?? '',
       'driverMeetPoint': shipping['meetPoint'] ?? '',
+      'courierPhone': shipping['courierPhone'] ?? '',
       'transportFeeLocal': 0,
       'transportFeeCollect': 'office',
       'deliveryMinDays': 15,
@@ -518,15 +519,40 @@ class OrderService extends GetxService {
 
     final settingsSvc = Get.isRegistered<SettingsService>() ? Get.find<SettingsService>() : null;
     final settings = settingsSvc?.settings.value ?? const AppSettings();
-    final rate = settings.rateFor(currency.key);
-    final subtotalSar = items.fold<double>(0, (s, i) => s + i.lineTotalSar);
-    final pieces = items.fold<int>(0, (s, i) => s + i.qty);
-    final shippingFeeSar = subtotalSar >= settings.freeShippingThresholdSar
-        ? 0.0
-        : pieces * settings.shippingPerPieceSar;
-    final serviceFeeSar = settings.serviceFeeSar;
-    final totalSar = max(0.0, subtotalSar + shippingFeeSar + serviceFeeSar - discountSar);
-    final totalLocal = roundMoney(totalSar * rate, currency);
+    final cartLines = items
+        .map((it) => CartLine(
+              goodsId: it.goodsId,
+              variantKey: it.variantKey,
+              sku: it.sku,
+              titleAr: it.title,
+              imageUrl: it.imageUrl,
+              color: it.color,
+              size: it.size,
+              qty: it.qty,
+              unitPriceSar: it.unitPriceSar,
+              nonRefundable: it.isNonRefundable,
+              nonRefundableReason: it.effectiveNonRefundableReason,
+              isFlashOrExcluded: it.isFlashOrExcluded,
+              isPreorder: it.isPreorder,
+              sellerType: it.sellerType,
+              webPrice: it.webPrice,
+            ))
+        .toList();
+    final estimate = PricingService().estimate(
+      lines: cartLines,
+      currency: currency,
+      settings: settings,
+    );
+    final rate = estimate.rate;
+    final subtotalSar = estimate.subtotalSar;
+    final shippingFeeSar = estimate.shippingFeeSar;
+    final serviceFeeSar = estimate.serviceFeeSar;
+    final deliveryFeeSar = estimate.deliveryFeeSar;
+    final deliveryLocal = estimate.deliveryLocal;
+    final safeDiscountSar = max(0.0, discountSar);
+    final baseTotalSar = max(0.0, subtotalSar + shippingFeeSar + serviceFeeSar - safeDiscountSar);
+    final totalSar = roundMoney(baseTotalSar + deliveryFeeSar, AppCurrency.sar);
+    final totalLocal = roundMoney(baseTotalSar * rate + deliveryLocal, currency);
 
     final ref = _db.collection('orders').doc();
     final orderNo = await _nextOrderNo(staffUid);
@@ -585,6 +611,7 @@ class OrderService extends GetxService {
       'shippingOfficeChoice': 'seloo',
       'receiverName': customerName.trim(),
       'receiverPhone': customerPhone.trim(),
+      'courierPhone': '',
       'transportFeeLocal': 0,
       'transportFeeCollect': 'office',
       'deliveryMinDays': 15,
@@ -592,8 +619,8 @@ class OrderService extends GetxService {
       'subtotalSar': subtotalSar,
       'shippingFeeSar': shippingFeeSar,
       'serviceFeeSar': serviceFeeSar,
-      'deliveryFeeSar': 0.0,
-      'discountSar': discountSar,
+      'deliveryFeeSar': deliveryFeeSar,
+      'discountSar': roundMoney(safeDiscountSar, AppCurrency.sar),
       'totalSar': totalSar,
       'totalLocal': totalLocal,
       'paymentPlan': 'full',
@@ -799,11 +826,22 @@ class OrderService extends GetxService {
     } catch (_) {}
   }
 
-  Future<void> requestExpedite(String orderId) async {
+  Future<void> requestExpedite(
+    String orderId, {
+    String orderNo = '',
+    String customerName = '',
+  }) async {
     await _db.collection('orders').doc(orderId).update({
       'expediteRequestedAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
+    try {
+      await FcmWorkerClient().notifyExpediteRequest(
+        orderId: orderId,
+        orderNo: orderNo.trim().isNotEmpty ? orderNo.trim() : orderId,
+        customerName: customerName.trim(),
+      );
+    } catch (_) {}
   }
 
   Future<void> advanceStatus({

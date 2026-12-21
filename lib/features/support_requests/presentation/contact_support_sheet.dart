@@ -10,22 +10,35 @@ import '../data/support_requests_service.dart';
 /// نافذة وواجهة «طلب التواصل مع الدعم» (بديل الدردشة الحية).
 class ContactSupportSheet extends StatefulWidget {
   final String? initialMessage;
+  final String orderId;
+  final String orderNo;
   final bool embedded;
 
   const ContactSupportSheet({
     super.key,
     this.initialMessage,
+    this.orderId = '',
+    this.orderNo = '',
     this.embedded = false,
   });
 
-  static Future<void> show(BuildContext context, {String? initialMessage}) {
+  static Future<void> show(
+    BuildContext context, {
+    String? initialMessage,
+    String orderId = '',
+    String orderNo = '',
+  }) {
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-        child: ContactSupportSheet(initialMessage: initialMessage),
+        child: ContactSupportSheet(
+          initialMessage: initialMessage,
+          orderId: orderId,
+          orderNo: orderNo,
+        ),
       ),
     );
   }
@@ -108,7 +121,13 @@ class _ContactSupportSheetState extends State<ContactSupportSheet> {
 
     setState(() => _sending = true);
     try {
-      await _service.createRequest(name: name, phone: phone, message: message);
+      await _service.createRequest(
+        name: name,
+        phone: phone,
+        message: message,
+        orderId: widget.orderId,
+        orderNo: widget.orderNo,
+      );
       if (!mounted) return;
       setState(() {
         _submitted = true;

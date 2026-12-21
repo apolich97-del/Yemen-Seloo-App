@@ -25,7 +25,9 @@ import '../../core/widgets/interactive_route_map.dart';
 import '../../core/widgets/order_stage_bar.dart';
 import '../../core/widgets/signature_pad_widget.dart';
 import '../receipts/presentation/my_receipts_screen.dart';
-import '../support/presentation/support_screen.dart';
+import '../../core/services/settings_service.dart';
+import '../support_requests/data/support_requests_service.dart';
+import 'smart_support_sheet.dart';
 import '../../core/services/order_documents.dart';
 import '../../core/services/order_service.dart';
 import '../../core/services/auth_service.dart';
@@ -40,6 +42,7 @@ class OrderDetailScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final id = Get.arguments as String? ?? '';
     final svc = Get.find<OrderService>();
+    final timelineKey = GlobalKey();
     return Scaffold(
       appBar: AppBar(
         title: const Text('تفاصيل الطلب'),
@@ -72,12 +75,26 @@ class OrderDetailScreen extends StatelessWidget {
                 _priceSyncCard(o, svc),
               ],
               const SizedBox(height: 12),
-              _timeline(o),
+              KeyedSubtree(key: timelineKey, child: _timeline(o)),
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  onPressed: () => Get.to(() => SupportScreen(order: o)),
+                  onPressed: () => SmartSupportSheet.show(
+                    context,
+                    order: o,
+                    orderService: svc,
+                    onOpenTimeline: () {
+                      final ctx = timelineKey.currentContext;
+                      if (ctx != null) {
+                        Scrollable.ensureVisible(
+                          ctx,
+                          duration: const Duration(milliseconds: 350),
+                          curve: Curves.easeOutCubic,
+                        );
+                      }
+                    },
+                  ),
                   icon: const Icon(Icons.support_agent, size: 18),
                   label: const Text('اسأل الدعم عن الطلب'),
                 ),
@@ -207,24 +224,13 @@ class OrderDetailScreen extends StatelessWidget {
                   ),
                 ],
               ),
-              if (!o.status.isTerminal) ...[
+              if (!o.status.isTerminal &&
+                  (o.status == OrderStatus.verifying ||
+                      o.status == OrderStatus.processing ||
+                      o.status == OrderStatus.shipped ||
+                      o.status == OrderStatus.outForDelivery)) ...[
                 const SizedBox(height: 16),
-                ElevatedButton.icon(
-                  onPressed: o.expediteRequestedAt != null
-                      ? null
-                      : () async {
-                          try {
-                            await svc.requestExpedite(id);
-                            Get.snackbar('تم', 'أُرسل تنبيه تسريع الشحن للموظف');
-                          } catch (e) {
-                            Get.snackbar('تعذر الإرسال', '$e');
-                          }
-                        },
-                  icon: const Icon(Icons.bolt),
-                  label: Text(o.expediteRequestedAt != null
-                      ? 'طلب التسريع مُرسل'
-                      : 'طلب تسريع الشحن'),
-                ),
+                _OrderExpediteSection(order: o, svc: svc),
               ],
               ShippingDetailsCard(order: o),
               const SizedBox(height: 12),
@@ -1476,6 +1482,81 @@ class _UploadReceiptSheetState extends State<_UploadReceiptSheet> {
     }
   }
 
+
+  List<Widget> _buildDeliveryContactSections(Order o) {
+    final driverPhone = o.driverPhone.trim();
+    final courierPhone = o.courierPhone.trim();
+    final hasDriver = driverPhone.isNotEmpty;
+    final hasCourier = courierPhone.isNotEmpty;
+    if (!hasDriver && !hasCourier) return const <Widget>[];
+
+    final entries = <Map<String, String>>[];
+    if (o.shippingMode == 'driver') {
+      if (hasDriver) {
+        entries.add({'label': 'السائق', 'name': o.driverName.trim(), 'phone': driverPhone});
+      }
+      if (hasCourier) {
+        entries.add({'label': 'شركة الشحن', 'name': o.courierName.trim(), 'phone': courierPhone});
+      }
+    } else {
+      if (hasCourier) {
+        entries.add({'label': 'شركة الشحن', 'name': o.courierName.trim(), 'phone': courierPhone});
+      }
+      if (hasDriver) {
+        entries.add({'label': 'السائق', 'name': o.driverName.trim(), 'phone': driverPhone});
+      }
+    }
+
+    final both = entries.length > 1;
+    final widgets = <Widget>[];
+    for (final e in entries) {
+      final roleLabel = e['label']!;
+      final name = e['name']!;
+      final phone = e['phone']!;
+      final waDigits = SupportRequestsService.normalizeYemenPhoneDigits(phone);
+      widgets.add(const SizedBox(height: 8));
+      widgets.add(
+        Text(
+          name.isNotEmpty ? '$roleLabel: $name — $phone' : '$roleLabel: $phone',
+          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: T.text),
+        ),
+      );
+      widgets.add(const SizedBox(height: 6));
+      widgets.add(
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () => launchUrl(Uri.parse('tel:$phone')),
+              icon: const Icon(Icons.call, size: 15),
+              label: Text(
+                both ? 'اتصال ($roleLabel)' : 'اتصال',
+                style: const TextStyle(fontSize: 11),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: waDigits.isEmpty
+                  ? null
+                  : () => launchUrl(
+                        Uri.parse('https://wa.me/$waDigits'),
+                        mode: LaunchMode.externalApplication,
+                      ),
+              style: OutlinedButton.styleFrom(foregroundColor: T.whatsapp),
+              icon: const Icon(Icons.chat, size: 15),
+              label: Text(
+                both ? 'واتساب ($roleLabel)' : 'واتساب',
+                style: const TextStyle(fontSize: 11),
+              ),
+            ),
+          ),
+        ]),
+      );
+    }
+    return widgets;
+  }
+
   @override
   Widget build(BuildContext context) {
     final o = widget.order;
@@ -1926,28 +2007,8 @@ class _ShippingDetailsCardState extends State<ShippingDetailsCard> {
                 style: TextStyle(fontSize: 11, color: T.text)),
             Text('نقطة الالتقاء: ${o.driverMeetPoint}',
                 style: TextStyle(fontSize: 11, color: T.muted)),
-            const SizedBox(height: 6),
-            Row(children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => launchUrl(Uri.parse('tel:${o.driverPhone}')),
-                  icon: const Icon(Icons.call, size: 15),
-                  label: const Text('اتصال', style: TextStyle(fontSize: 11)),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => launchUrl(Uri.parse(
-                      'https://wa.me/${o.driverPhone.replaceAll(RegExp(r'[^0-9]'), '')}')),
-                  style: OutlinedButton.styleFrom(
-                      foregroundColor: T.whatsapp),
-                  icon: const Icon(Icons.chat, size: 15),
-                  label: const Text('واتساب', style: TextStyle(fontSize: 11)),
-                ),
-              ),
-            ]),
           ],
+          ..._buildDeliveryContactSections(o),
           if (isStaff && o.shippingMode == 'governorate') ...[
             const SizedBox(height: 10),
             Divider(color: T.border, height: 1),
@@ -1996,6 +2057,116 @@ class _ShippingDetailsCardState extends State<ShippingDetailsCard> {
           ],
         ],
       ),
+    );
+  }
+}
+
+class _OrderExpediteSection extends StatefulWidget {
+  const _OrderExpediteSection({required this.order, required this.svc});
+  final Order order;
+  final OrderService svc;
+
+  @override
+  State<_OrderExpediteSection> createState() => _OrderExpediteSectionState();
+}
+
+class _OrderExpediteSectionState extends State<_OrderExpediteSection> {
+  bool _sending = false;
+  bool _justSent = false;
+
+  String get _supportWa {
+    if (Get.isRegistered<SettingsService>()) {
+      final raw = Get.find<SettingsService>().settings.value.supportWhatsApp.trim();
+      if (raw.isNotEmpty) return raw;
+    }
+    return SupportRequestsService.defaultSupportWhatsApp;
+  }
+
+  Future<void> _openWhatsApp() async {
+    final msg = 'مرحباً خدمة عملاء يمن سيلو، أتابع طلب تسريع الشحن للطلب رقم ${widget.order.orderNo}';
+    final url = SupportRequestsService.buildWhatsappUrl(_supportWa, message: msg);
+    final uri = Uri.tryParse(url);
+    if (uri != null) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  Future<void> _send() async {
+    setState(() => _sending = true);
+    try {
+      await widget.svc.requestExpedite(
+        widget.order.id,
+        orderNo: widget.order.orderNo,
+        customerName: widget.order.address.receiverName,
+      );
+      if (!mounted) return;
+      setState(() => _justSent = true);
+    } catch (e) {
+      if (!mounted) return;
+      Get.snackbar('تعذر الإرسال', '$e');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cooldown = _justSent || widget.order.isExpediteCooldownActive;
+    if (_justSent) {
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0xFF10B981).withOpacity(0.1),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFF10B981).withOpacity(0.35)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '✅ تم استلام طلب التسريع. سيتواصل معك فريق خدمة العملاء قريباً إن لزم',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: T.text,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _openWhatsApp,
+              style: OutlinedButton.styleFrom(foregroundColor: T.whatsapp),
+              icon: const Icon(Icons.chat, size: 17),
+              label: const Text('تحدث عبر واتساب'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ElevatedButton.icon(
+          onPressed: (cooldown || _sending) ? null : _send,
+          icon: _sending
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                )
+              : const Icon(Icons.bolt),
+          label: Text(cooldown ? 'طلب التسريع مُرسل' : 'طلب تسريع الشحن'),
+        ),
+        if (cooldown) ...[
+          const SizedBox(height: 6),
+          Text(
+            'لقد طلبت تسريع هذا الطلب خلال الـ 24 ساعة الماضية. سنعود إليك قريباً',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11.5, color: T.muted, height: 1.4),
+          ),
+        ],
+      ],
     );
   }
 }

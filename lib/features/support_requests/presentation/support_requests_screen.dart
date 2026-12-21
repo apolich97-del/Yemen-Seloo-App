@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/routes/app_routes.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../admin/role_guard.dart';
@@ -121,6 +122,41 @@ class _SupportRequestsScreenState extends State<SupportRequestsScreen> {
               req.phone,
               style: TextStyle(fontSize: 12.5, color: T.muted, fontWeight: FontWeight.w600),
             ),
+            const SizedBox(height: 8),
+            if (req.orderNo.isNotEmpty || req.orderId.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: T.primary.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'طلب: ${req.orderNo.isNotEmpty ? req.orderNo : req.orderId}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: T.primary,
+                      ),
+                    ),
+                  ),
+                  if (req.orderId.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: () => Get.toNamed(
+                        AppRoutes.orderDetail,
+                        arguments: req.orderId,
+                      ),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                      label: const Text('فتح تفاصيل الطلب', style: TextStyle(fontSize: 11.5)),
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 8),
             Container(
               width: double.infinity,

@@ -538,6 +538,7 @@ class Order {
 
   final String trackingNo;
   final String courierName;
+  final String courierPhone;
   final String proofImageUrl;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -637,6 +638,7 @@ class Order {
     this.transportFeeCollect = 'office',
     this.trackingNo = '',
     this.courierName = '',
+    this.courierPhone = '',
     this.proofImageUrl = '',
     this.expediteRequestedAt,
     this.refunds = const <RefundRecord>[],
@@ -693,6 +695,19 @@ class Order {
   bool get is24hElapsed => DateTime.now().difference(createdAt).inHours >= 24;
   ShippingMilestone get milestone =>
       ShippingMilestoneX.fromKey(shippingStage, fallbackStatus: status);
+  String get shippingStageAr => milestone.labelAr;
+  bool get isExpediteCooldownActive {
+    final last = expediteRequestedAt;
+    if (last == null) return false;
+    return DateTime.now().difference(last) < const Duration(hours: 24);
+  }
+  bool get canRequestExpedite =>
+      !status.isTerminal &&
+      (status == OrderStatus.verifying ||
+          status == OrderStatus.processing ||
+          status == OrderStatus.shipped ||
+          status == OrderStatus.outForDelivery) &&
+      !isExpediteCooldownActive;
 
   String get stageHintAr {
     if (status == OrderStatus.cancelled) return 'تم إلغاء الطلب';
@@ -831,6 +846,7 @@ class Order {
       transportFeeCollect: (m['transportFeeCollect'] ?? 'office') as String,
       trackingNo: (m['trackingNo'] ?? '') as String,
       courierName: (m['courierName'] ?? '') as String,
+      courierPhone: (m['courierPhone'] ?? '').toString(),
       proofImageUrl: (m['proofImageUrl'] ?? '') as String,
       createdAt: _ts(m['createdAt']) ?? DateTime.now(),
       updatedAt: _ts(m['updatedAt']) ?? DateTime.now(),

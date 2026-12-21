@@ -185,6 +185,28 @@ class FcmWorkerClient {
     );
   }
 
+  Future<bool> notifyExpediteRequest({
+    required String orderId,
+    required String orderNo,
+    required String customerName,
+  }) {
+    final displayNo = orderNo.trim().isNotEmpty ? orderNo.trim() : orderId;
+    final cleanName = customerName.trim();
+    return notifyStaffRole(
+      roles: const <String>['admin', 'cs', 'support', 'dispatch_manager'],
+      title: 'طلب تسريع شحن #$displayNo',
+      body: cleanName.isEmpty
+          ? 'طلب العميل تسريع شحن الطلب $displayNo.'
+          : 'طلب العميل $cleanName تسريع شحن الطلب $displayNo.',
+      data: <String, String>{
+        'type': 'expedite',
+        'orderId': orderId,
+        'orderNo': displayNo,
+        'customerName': cleanName,
+      },
+    );
+  }
+
   Future<bool> notifyAdminDelayAlert({
     required String title,
     required String body,

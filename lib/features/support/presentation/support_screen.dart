@@ -28,6 +28,8 @@ class SupportScreen extends StatelessWidget {
             ContactSupportSheet(
               embedded: true,
               initialMessage: initialMsg,
+              orderId: order?.id ?? '',
+              orderNo: order?.orderNo ?? '',
             ),
           ],
         ),

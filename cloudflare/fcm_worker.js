@@ -4,6 +4,7 @@ import {
   expandTargetRoles,
   isAuthorizedCustomerNotifier,
   isAuthorizedStaff,
+  isCustomerAllowedStaffNotification,
   MAIN_MANAGER_EMAIL,
   stringifyDataMap,
   userHasAnyRole,
@@ -296,11 +297,9 @@ export default {
         'https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore'
       );
 
-      const isSupportRequest = String(data.type || '').trim() === 'support_request';
-      const onlySupportAdmin = expanded.every((r) => ['cs', 'support', 'admin', 'manager', 'owner'].includes(r));
-      if (!(isSupportRequest && onlySupportAdmin)) {
+      if (!isCustomerAllowedStaffNotification(data.type, expanded)) {
         const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
-        if (!isAuthorizedStaff(callerDoc, caller.email) && String(data.type || '') !== 'new_transfer') {
+        if (!isAuthorizedStaff(callerDoc, caller.email)) {
           return jsonResponse({ error: 'Forbidden' }, 403, origin);
         }
       }
