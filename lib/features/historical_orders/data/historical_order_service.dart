@@ -243,7 +243,7 @@ class HistoricalOrderService {
       throw 'الحالة غير مسموحة للطلب التاريخي (مسموح: verifying, processing, shipped, outForDelivery فقط).';
     }
     final cleanName = customerName.trim();
-    final normPhone = normalizeYemenPhone(customerPhone);
+    final normPhone = OrderService.normalizeYemenPhone(customerPhone);
     if (cleanName.isEmpty) throw 'أدخل اسم العميل';
     if (normPhone.length < 9) throw 'أدخل رقم جوال صحيح للعميل (9 أرقام على الأقل)';
     if (city.trim().isEmpty || addressLine.trim().isEmpty) {
