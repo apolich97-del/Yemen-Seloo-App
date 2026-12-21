@@ -1483,80 +1483,6 @@ class _UploadReceiptSheetState extends State<_UploadReceiptSheet> {
   }
 
 
-  List<Widget> _buildDeliveryContactSections(Order o) {
-    final driverPhone = o.driverPhone.trim();
-    final courierPhone = o.courierPhone.trim();
-    final hasDriver = driverPhone.isNotEmpty;
-    final hasCourier = courierPhone.isNotEmpty;
-    if (!hasDriver && !hasCourier) return const <Widget>[];
-
-    final entries = <Map<String, String>>[];
-    if (o.shippingMode == 'driver') {
-      if (hasDriver) {
-        entries.add({'label': 'السائق', 'name': o.driverName.trim(), 'phone': driverPhone});
-      }
-      if (hasCourier) {
-        entries.add({'label': 'شركة الشحن', 'name': o.courierName.trim(), 'phone': courierPhone});
-      }
-    } else {
-      if (hasCourier) {
-        entries.add({'label': 'شركة الشحن', 'name': o.courierName.trim(), 'phone': courierPhone});
-      }
-      if (hasDriver) {
-        entries.add({'label': 'السائق', 'name': o.driverName.trim(), 'phone': driverPhone});
-      }
-    }
-
-    final both = entries.length > 1;
-    final widgets = <Widget>[];
-    for (final e in entries) {
-      final roleLabel = e['label']!;
-      final name = e['name']!;
-      final phone = e['phone']!;
-      final waDigits = SupportRequestsService.normalizeYemenPhoneDigits(phone);
-      widgets.add(const SizedBox(height: 8));
-      widgets.add(
-        Text(
-          name.isNotEmpty ? '$roleLabel: $name — $phone' : '$roleLabel: $phone',
-          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: T.text),
-        ),
-      );
-      widgets.add(const SizedBox(height: 6));
-      widgets.add(
-        Row(children: [
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: () => launchUrl(Uri.parse('tel:$phone')),
-              icon: const Icon(Icons.call, size: 15),
-              label: Text(
-                both ? 'اتصال ($roleLabel)' : 'اتصال',
-                style: const TextStyle(fontSize: 11),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: waDigits.isEmpty
-                  ? null
-                  : () => launchUrl(
-                        Uri.parse('https://wa.me/$waDigits'),
-                        mode: LaunchMode.externalApplication,
-                      ),
-              style: OutlinedButton.styleFrom(foregroundColor: T.whatsapp),
-              icon: const Icon(Icons.chat, size: 15),
-              label: Text(
-                both ? 'واتساب ($roleLabel)' : 'واتساب',
-                style: const TextStyle(fontSize: 11),
-              ),
-            ),
-          ),
-        ]),
-      );
-    }
-    return widgets;
-  }
-
   @override
   Widget build(BuildContext context) {
     final o = widget.order;
@@ -1952,6 +1878,81 @@ class _ShippingDetailsCardState extends State<ShippingDetailsCard> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+
+  List<Widget> _buildDeliveryContactSections(Order o) {
+    final driverPhone = o.driverPhone.trim();
+    final courierPhone = o.courierPhone.trim();
+    final hasDriver = driverPhone.isNotEmpty;
+    final hasCourier = courierPhone.isNotEmpty;
+    if (!hasDriver && !hasCourier) return const <Widget>[];
+
+    final entries = <Map<String, String>>[];
+    if (o.shippingMode == 'driver') {
+      if (hasDriver) {
+        entries.add({'label': 'السائق', 'name': o.driverName.trim(), 'phone': driverPhone});
+      }
+      if (hasCourier) {
+        entries.add({'label': 'شركة الشحن', 'name': o.courierName.trim(), 'phone': courierPhone});
+      }
+    } else {
+      if (hasCourier) {
+        entries.add({'label': 'شركة الشحن', 'name': o.courierName.trim(), 'phone': courierPhone});
+      }
+      if (hasDriver) {
+        entries.add({'label': 'السائق', 'name': o.driverName.trim(), 'phone': driverPhone});
+      }
+    }
+
+    final both = entries.length > 1;
+    final widgets = <Widget>[];
+    for (final e in entries) {
+      final roleLabel = e['label']!;
+      final name = e['name']!;
+      final phone = e['phone']!;
+      final waDigits = SupportRequestsService.normalizeYemenPhoneDigits(phone);
+      widgets.add(const SizedBox(height: 8));
+      widgets.add(
+        Text(
+          name.isNotEmpty ? '$roleLabel: $name — $phone' : '$roleLabel: $phone',
+          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: T.text),
+        ),
+      );
+      widgets.add(const SizedBox(height: 6));
+      widgets.add(
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () => launchUrl(Uri.parse('tel:$phone')),
+              icon: const Icon(Icons.call, size: 15),
+              label: Text(
+                both ? 'اتصال ($roleLabel)' : 'اتصال',
+                style: const TextStyle(fontSize: 11),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: waDigits.isEmpty
+                  ? null
+                  : () => launchUrl(
+                        Uri.parse('https://wa.me/$waDigits'),
+                        mode: LaunchMode.externalApplication,
+                      ),
+              style: OutlinedButton.styleFrom(foregroundColor: T.whatsapp),
+              icon: const Icon(Icons.chat, size: 15),
+              label: Text(
+                both ? 'واتساب ($roleLabel)' : 'واتساب',
+                style: const TextStyle(fontSize: 11),
+              ),
+            ),
+          ),
+        ]),
+      );
+    }
+    return widgets;
   }
 
   @override
