@@ -539,6 +539,71 @@ jobs:
           test -s build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
           ls -lh build/app/outputs/flutter-apk/app-*.apk
 
+      - name: Setup Node 20 for Web Portal (PWA)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Fetch Web SDK Config for PWA Release (optional)
+        env:
+          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$SA_JSON" ]; then
+            echo "FIREBASE_SERVICE_ACCOUNT not set; building PWA with default project env"
+            exit 0
+          fi
+          npm install -g firebase-tools@13 >/dev/null 2>&1 || true
+          printf '%s' "$SA_JSON" > "$RUNNER_TEMP/sa.json"
+          GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json" node -e '
+            const fs = require("fs");
+            const { execSync } = require("child_process");
+            try {
+              const appsOut = execSync("firebase apps:list WEB --project yemen-seloo-app --json", { encoding: "utf8" });
+              const appsData = JSON.parse(appsOut);
+              const webApp = Array.isArray(appsData.result) ? appsData.result[0] : null;
+              if (webApp && webApp.appId) {
+                const sdkOut = execSync(`firebase apps:sdkconfig WEB ${webApp.appId} --project yemen-seloo-app --json`, { encoding: "utf8" });
+                const sdkJson = JSON.parse(sdkOut);
+                const sdkCfg = sdkJson.result && sdkJson.result.sdkConfig ? sdkJson.result.sdkConfig : {};
+                if (sdkCfg.apiKey && sdkCfg.appId) {
+                  fs.appendFileSync(process.env.GITHUB_ENV, [
+                    `VITE_FIREBASE_API_KEY=${sdkCfg.apiKey}`,
+                    `VITE_FIREBASE_APP_ID=${sdkCfg.appId}`,
+                    `VITE_FIREBASE_MESSAGING_SENDER_ID=${sdkCfg.messagingSenderId || ""}`,
+                    `VITE_FIREBASE_PROJECT_ID=yemen-seloo-app`,
+                    `VITE_FIREBASE_AUTH_DOMAIN=yemen-seloo-app.web.app`,
+                  ].join("\n") + "\n");
+                  console.log("Injected Web SDK config for", webApp.appId);
+                }
+              }
+            } catch (e) {
+              console.log("Web SDK config fetch skipped:", e.message);
+            }
+          ' || true
+          rm -f "$RUNNER_TEMP/sa.json"
+
+      - name: Build & Package Web Portal (PWA ZIP)
+        env:
+          VITE_FIREBASE_PROJECT_ID: yemen-seloo-app
+          VITE_FIREBASE_AUTH_DOMAIN: yemen-seloo-app.web.app
+        run: |
+          npm --prefix web_portal install --no-audit --no-fund --legacy-peer-deps
+          npm --prefix web_portal run build
+          python3 - <<'PYEOF'
+          import os, zipfile
+          src = "web_portal/dist"
+          out = "build/web-portal-dist.zip"
+          os.makedirs("build", exist_ok=True)
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+              for root, _, files in os.walk(src):
+                  for f in files:
+                      full = os.path.join(root, f)
+                      zf.write(full, os.path.relpath(full, src))
+          print("Packaged:", out, os.path.getsize(out), "bytes")
+          PYEOF
+          test -s build/web-portal-dist.zip
+          ls -lh build/web-portal-dist.zip
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         if: github.ref == 'refs/heads/main'
@@ -546,15 +611,20 @@ jobs:
           tag_name: v1.0.${{ github.run_number }}
           name: "يمن سيلو - إصدار ${{ github.run_number }}"
           body: |
-            إصدار جديد من تطبيق يمن سيلو
-            - النسخة الشاملة لجميع الهواتف (32-bit + 64-bit): app-release.apk
-            - للهواتف الحديثة (64-bit): app-arm64-v8a-release.apk
-            - للهواتف الأقدم (32-bit): app-armeabi-v7a-release.apk
+            إصدار جديد من تطبيق يمن سيلو (Android / Dart + نسخة الويب PWA)
+            - **نسخة الويب المباشرة (PWA):** https://yemen-seloo-app.web.app
+            - **بوابة الأدوار (PWA):** https://yemen-seloo-app.web.app/#/portal
+            - **حزمة تحميل نسخة الويب الجاهزة (ZIP):** `web-portal-dist.zip`
+            - **النسخة الشاملة لجميع الهواتف (32-bit + 64-bit):** `app-release.apk`
+            - **للهواتف الحديثة (64-bit):** `app-arm64-v8a-release.apk`
+            - **للهواتف الأقدم (32-bit):** `app-armeabi-v7a-release.apk`
+            - **رابط تحميل كود المصدر (Dart + Web):** مرفق تلقائياً أسفل الإصدار (`Source code (zip)`)
             - Build #${{ github.run_number }}
             - Commit: ${{ github.sha }}
           files: |
             build/app/outputs/flutter-apk/app-release.apk
             build/app/outputs/flutter-apk/app-*-release.apk
+            build/web-portal-dist.zip
           draft: false
           prerelease: false
         env:
