@@ -1,0 +1,191 @@
+import React from 'react';
+import {
+  BarChart3,
+  Users,
+  DollarSign,
+  Sliders,
+  Bell,
+  PhoneCall,
+  Receipt,
+  Wallet,
+  CreditCard,
+  Headphones,
+  MessageSquare,
+  History,
+  Package,
+  ScanBarcode,
+  ShoppingBag,
+  Layers,
+  LogOut,
+  ArrowRight,
+} from 'lucide-react';
+import type {
+  PortalKey,
+  RolePortalScreenKey,
+  VerifiedStaffProfile,
+} from './rolePortalUtils';
+
+interface SidebarItem {
+  key: RolePortalScreenKey;
+  label: string;
+  icon: React.ReactNode;
+}
+
+interface SidebarSection {
+  portal: PortalKey;
+  title: string;
+  badgeColor: string;
+  items: SidebarItem[];
+}
+
+const SECTIONS: SidebarSection[] = [
+  {
+    portal: 'admin',
+    title: 'بوابة المدير',
+    badgeColor: 'bg-violet-100 text-violet-800 dark:bg-violet-900/40 dark:text-violet-200',
+    items: [
+      { key: 'adminStats', label: 'إحصائيات اليوم والأمن', icon: <BarChart3 className="h-4 w-4" /> },
+      { key: 'users', label: 'إدارة المستخدمين', icon: <Users className="h-4 w-4" /> },
+      { key: 'currencyRates', label: 'أسعار الصرف', icon: <DollarSign className="h-4 w-4" /> },
+      { key: 'systemLimits', label: 'حدود النظام', icon: <Sliders className="h-4 w-4" /> },
+      { key: 'notificationSettings', label: 'إعدادات الإشعارات', icon: <Bell className="h-4 w-4" /> },
+      { key: 'phoneVerification', label: 'توثيق الهواتف', icon: <PhoneCall className="h-4 w-4" /> },
+    ],
+  },
+  {
+    portal: 'accountant',
+    title: 'بوابة المحاسب',
+    badgeColor: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200',
+    items: [
+      { key: 'receiptsApproval', label: 'اعتماد الإيصالات', icon: <Receipt className="h-4 w-4" /> },
+      { key: 'cashSettlements', label: 'التسويات النقدية', icon: <Wallet className="h-4 w-4" /> },
+      { key: 'customerDebts', label: 'ذمم العملاء', icon: <CreditCard className="h-4 w-4" /> },
+    ],
+  },
+  {
+    portal: 'cs',
+    title: 'خدمة العملاء',
+    badgeColor: 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200',
+    items: [
+      { key: 'csWorkspace', label: 'مساحة خدمة العملاء', icon: <Headphones className="h-4 w-4" /> },
+      { key: 'supportRequests', label: 'طلبات التواصل', icon: <MessageSquare className="h-4 w-4" /> },
+      { key: 'historicalOrders', label: 'الطلبات السابقة', icon: <History className="h-4 w-4" /> },
+      { key: 'phoneVerification', label: 'توثيق الهواتف', icon: <PhoneCall className="h-4 w-4" /> },
+    ],
+  },
+  {
+    portal: 'ops',
+    title: 'العمليات والمستودع',
+    badgeColor: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200',
+    items: [
+      { key: 'masterShipments', label: 'الشحنات الموحدة', icon: <Package className="h-4 w-4" /> },
+      { key: 'sortingAssignment', label: 'إسناد الفرز', icon: <ScanBarcode className="h-4 w-4" /> },
+      { key: 'collectorPortal', label: 'بوابة المجمّع', icon: <ShoppingBag className="h-4 w-4" /> },
+      { key: 'v3ops', label: 'مركز V3.1', icon: <Layers className="h-4 w-4" /> },
+    ],
+  },
+];
+
+interface RoleSidebarProps {
+  profile: VerifiedStaffProfile;
+  activeScreen: RolePortalScreenKey;
+  onSelect: (screen: RolePortalScreenKey) => void;
+  onExit: () => void;
+  onSignOut: () => void;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
+}
+
+export const RoleSidebar: React.FC<RoleSidebarProps> = ({
+  profile,
+  activeScreen,
+  onSelect,
+  onExit,
+  onSignOut,
+  mobileOpen = false,
+  onCloseMobile,
+}) => {
+  const visibleSections = SECTIONS.filter((sec) =>
+    profile.allowedPortals.includes(sec.portal),
+  );
+
+  const navContent = (
+    <div className="flex h-full flex-col bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800">
+      <div className="p-4 border-b border-slate-200 dark:border-slate-800">
+        <div className="text-sm font-black text-slate-900 dark:text-white">
+          بوابة يمن سيلو
+        </div>
+        <div className="mt-1 text-xs text-slate-500 truncate">
+          {profile.displayName || profile.email}
+        </div>
+        <div className="mt-1.5 inline-flex items-center rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+          الدور: {profile.role}
+        </div>
+      </div>
+
+      <nav className="flex-1 overflow-y-auto p-3 space-y-4">
+        {visibleSections.map((sec) => (
+          <div key={sec.portal} className="space-y-1">
+            <div className={`px-2.5 py-1 rounded-lg text-[11px] font-black ${sec.badgeColor}`}>
+              {sec.title}
+            </div>
+            {sec.items.map((item) => {
+              const active = activeScreen === item.key;
+              return (
+                <button
+                  key={`${sec.portal}-${item.key}`}
+                  type="button"
+                  onClick={() => {
+                    onSelect(item.key);
+                    onCloseMobile?.();
+                  }}
+                  className={`w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                    active
+                      ? 'bg-violet-700 text-white shadow-sm'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+
+      <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+        <button
+          type="button"
+          onClick={onExit}
+          className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 py-2 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800"
+        >
+          <ArrowRight className="h-3.5 w-3.5" />
+          العودة للتطبيق
+        </button>
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-200 py-2 text-xs font-bold hover:bg-rose-100 dark:hover:bg-rose-900/40"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          تسجيل الخروج
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+        {navContent}
+      </aside>
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="w-72 max-w-[85vw] h-full shadow-2xl">{navContent}</div>
+          <div className="flex-1 bg-black/40" onClick={onCloseMobile} />
+        </div>
+      )}
+    </>
+  );
+};

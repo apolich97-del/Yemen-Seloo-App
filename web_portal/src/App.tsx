@@ -49,6 +49,7 @@ import { PWAInstallButton } from './features/v3/PWAInstallButton';
 import { V3OperationsHub } from './features/v3/V3OperationsHub';
 import { HistoricalOrderForm } from './features/historical_orders/HistoricalOrderForm';
 import { CustomerDebtsScreen } from './features/debts/CustomerDebtsScreen';
+import { RolePortalShell } from './features/role_portal/RolePortalShell';
 import type { CustomerNotificationType, MainTabKey } from './types/seloo';
 
 const TAB_TITLES_AR: Record<MainTabKey, string> = {
@@ -114,6 +115,13 @@ const AppShell: React.FC = () => {
   const [directPoliciesRoute, setDirectPoliciesRoute] = useState<boolean>(() => {
     try {
       return window.location.pathname === '/policies' || window.location.hash === '#/policies';
+    } catch {
+      return false;
+    }
+  });
+  const [directPortalRoute, setDirectPortalRoute] = useState<boolean>(() => {
+    try {
+      return window.location.pathname === '/portal' || window.location.hash.startsWith('#/portal');
     } catch {
       return false;
     }
@@ -242,6 +250,25 @@ const AppShell: React.FC = () => {
         />
       );
     }
+    if (directPortalRoute || subView === 'rolePortal') {
+      return (
+        <RolePortalShell
+          onExit={() => {
+            setDirectPortalRoute(false);
+            if (subView === 'rolePortal') openSubView(null);
+            try {
+              if (window.location.pathname === '/portal' || window.location.hash.startsWith('#/portal')) {
+                window.history.replaceState({}, '', '/');
+              }
+            } catch {
+              // ignore
+            }
+          }}
+          onOpenOrder={(orderId) => openOrderDetail(orderId)}
+          onOpenTrackingToken={(tok) => setPublicTrackToken(tok)}
+        />
+      );
+    }
     if (subView === 'v3ops') {
       return (
         <V3OperationsHub
@@ -268,6 +295,14 @@ const AppShell: React.FC = () => {
               <PWAInstallButton variant="header" />
               {isStaff && (
                 <>
+                  <button
+                    type="button"
+                    onClick={() => openSubView('rolePortal')}
+                    title={isEn ? 'Role Portal' : 'بوابة الأدوار'}
+                    className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold hover:bg-white/25 whitespace-nowrap"
+                  >
+                    <span>{isEn ? 'Portal' : 'البوابة'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => openSubView('v3ops')}

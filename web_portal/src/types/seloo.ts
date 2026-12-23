@@ -654,7 +654,8 @@ export type SubViewKey =
   | 'supportRequests'
   | 'notificationSettings'
   | 'historicalOrders'
-  | 'customerDebts';
+  | 'customerDebts'
+  | 'rolePortal';
 
 export type SupportChatMode = 'ai' | 'waiting_agent' | 'live' | 'resolved';
 export type SupportSender = 'customer' | 'ai' | 'agent' | 'system';

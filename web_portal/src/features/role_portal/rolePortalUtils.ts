@@ -1,0 +1,259 @@
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  serverTimestamp,
+  type Firestore,
+} from 'firebase/firestore';
+
+export type PortalKey = 'admin' | 'accountant' | 'cs' | 'ops';
+
+export type RolePortalScreenKey =
+  | 'adminStats'
+  | 'users'
+  | 'currencyRates'
+  | 'systemLimits'
+  | 'notificationSettings'
+  | 'phoneVerification'
+  | 'receiptsApproval'
+  | 'cashSettlements'
+  | 'customerDebts'
+  | 'csWorkspace'
+  | 'supportRequests'
+  | 'historicalOrders'
+  | 'masterShipments'
+  | 'sortingAssignment'
+  | 'collectorPortal'
+  | 'v3ops';
+
+export interface VerifiedStaffProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: string;
+  roles: string[];
+  isActive: boolean;
+  allowedPortals: PortalKey[];
+  isAdmin: boolean;
+  isAccountant: boolean;
+  isCs: boolean;
+  isOps: boolean;
+}
+
+export const DEFAULT_AUTH_WORKER_URL = 'https://yemen-seloo-auth.yemen-seloo.workers.dev';
+
+const ADMIN_ROLES = new Set(['admin', 'manager', 'owner']);
+const ACCOUNTANT_ROLES = new Set(['accountant', 'accounting']);
+const CS_ROLES = new Set(['cs', 'support']);
+const OPS_ROLES = new Set(['dispatch_manager', 'shipping', 'collector', 'splitter']);
+
+export function resolveStaffProfile(
+  uid: string,
+  fallbackEmail: string,
+  data: Record<string, unknown> | undefined | null,
+): VerifiedStaffProfile {
+  const role = String(data?.role ?? 'customer').trim().toLowerCase();
+  const rolesRaw = Array.isArray(data?.roles) ? data.roles : [];
+  const roles = Array.from(
+    new Set(
+      [role, ...rolesRaw.map((r) => String(r).trim().toLowerCase())].filter(Boolean),
+    ),
+  );
+  const isActive = data?.isActive !== false;
+  const isAdmin = isActive && roles.some((r) => ADMIN_ROLES.has(r));
+  const isAccountant = isActive && (isAdmin || roles.some((r) => ACCOUNTANT_ROLES.has(r)));
+  const isCs = isActive && (isAdmin || roles.some((r) => CS_ROLES.has(r)));
+  const isOps = isActive && (isAdmin || roles.some((r) => OPS_ROLES.has(r)));
+
+  const allowedPortals: PortalKey[] = [];
+  if (isAdmin) {
+    allowedPortals.push('admin', 'accountant', 'cs', 'ops');
+  } else {
+    if (isAccountant) allowedPortals.push('accountant');
+    if (isCs) allowedPortals.push('cs');
+    if (isOps) allowedPortals.push('ops');
+  }
+
+  return {
+    uid,
+    email: String(data?.email ?? fallbackEmail ?? '').trim(),
+    displayName: String(data?.displayName ?? data?.name ?? fallbackEmail ?? 'موظف').trim(),
+    role,
+    roles,
+    isActive,
+    allowedPortals,
+    isAdmin,
+    isAccountant,
+    isCs,
+    isOps,
+  };
+}
+
+export function defaultScreenForPortal(portal: PortalKey): RolePortalScreenKey {
+  switch (portal) {
+    case 'admin':
+      return 'adminStats';
+    case 'accountant':
+      return 'receiptsApproval';
+    case 'cs':
+      return 'csWorkspace';
+    case 'ops':
+      return 'masterShipments';
+  }
+}
+
+export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
+  switch (screen) {
+    case 'adminStats':
+    case 'users':
+    case 'currencyRates':
+    case 'systemLimits':
+    case 'notificationSettings':
+    case 'phoneVerification':
+      return 'admin';
+    case 'receiptsApproval':
+    case 'cashSettlements':
+    case 'customerDebts':
+      return 'accountant';
+    case 'csWorkspace':
+    case 'supportRequests':
+    case 'historicalOrders':
+      return 'cs';
+    case 'masterShipments':
+    case 'sortingAssignment':
+    case 'collectorPortal':
+    case 'v3ops':
+      return 'ops';
+  }
+}
+
+export function canAccessScreen(
+  profile: VerifiedStaffProfile | null,
+  screen: RolePortalScreenKey,
+): boolean {
+  if (!profile || !profile.isActive) return false;
+  if (profile.isAdmin) return true;
+  if (screen === 'phoneVerification' || screen === 'historicalOrders') {
+    return profile.isCs;
+  }
+  const p = portalForScreen(screen);
+  return profile.allowedPortals.includes(p);
+}
+
+export async function resolveAuthWorkerUrl(db: Firestore): Promise<string> {
+  try {
+    const snap = await getDoc(doc(db, 'app_config', 'auth_bridge'));
+    const url = String(snap.data()?.authWorkerUrl ?? '').trim();
+    if (url) return url.replace(/\/+$/, '');
+  } catch {
+    // Fallback to default deployed worker URL
+  }
+  return DEFAULT_AUTH_WORKER_URL;
+}
+
+export async function writeSecurityLog(
+  db: Firestore,
+  event: {
+    type: string;
+    actorUid: string;
+    uid?: string;
+    status?: string;
+    details?: Record<string, unknown>;
+  },
+): Promise<void> {
+  try {
+    await addDoc(collection(db, 'security_logs'), {
+      type: event.type,
+      actorUid: event.actorUid,
+      ...(event.uid ? { uid: event.uid } : {}),
+      status: event.status ?? 'success',
+      ...(event.details ?? {}),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Do not block business operations if log write is rejected by older rules
+  }
+}
+
+export function isSafeProofImageUrl(raw: string): boolean {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)) return true;
+  if (/^https?:\/\/.+/i.test(s)) return true;
+  return false;
+}
+
+export function formatDateKeyUtc(d = new Date()): string {
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function formatTimestampAr(val: unknown): string {
+  if (!val) return '—';
+  let date: Date | null = null;
+  if (val instanceof Date) {
+    date = val;
+  } else if (typeof val === 'object' && val !== null && 'toDate' in val) {
+    try {
+      date = (val as { toDate: () => Date }).toDate();
+    } catch {
+      date = null;
+    }
+  } else if (typeof val === 'string' || typeof val === 'number') {
+    const parsed = new Date(val);
+    if (!Number.isNaN(parsed.getTime())) date = parsed;
+  }
+  if (!date) return '—';
+  try {
+    return date.toLocaleString('ar-YE', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return date.toISOString();
+  }
+}
+
+export function phoneSearchCandidates(raw: string): string[] {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return [];
+  const set = new Set<string>([digits]);
+  let core = digits;
+  if (core.startsWith('00967')) core = core.slice(5);
+  else if (core.startsWith('967') && core.length >= 12) core = core.slice(3);
+  else if (core.startsWith('0') && core.length >= 10) core = core.slice(1);
+  if (core.length >= 9) {
+    set.add(core);
+    set.add(`967${core}`);
+    set.add(`0${core}`);
+  }
+  return Array.from(set);
+}
+
+export function formatNumber(n: number, decimals = 2): string {
+  if (!Number.isFinite(n)) return '0';
+  return n.toLocaleString('en-US', {
+    minimumFractionDigits: decimals === 0 ? 0 : 0,
+    maximumFractionDigits: decimals,
+  });
+}
+
+export const SECURITY_EVENT_LABELS: Record<string, string> = {
+  admin_create_temp_pin: 'إصدار PIN مؤقت',
+  update_currency_rates: 'تعديل أسعار الصرف',
+  wallet_checkout: 'دفع من المحفظة',
+  admin_toggle_user_active: 'تغيير حالة حساب',
+  admin_toggle_vip_delegate: 'تحديث مندوب VIP',
+  admin_manual_phone_verify: 'توثيق هاتف يدوياً',
+  receipt_approved: 'اعتماد إيصال سداد',
+  receipt_rejected: 'رفض إيصال سداد',
+  cash_settlement_settled: 'تأكيد تسوية نقدية',
+  login_failed: 'محاولة دخول فاشلة',
+  pin_reset: 'إعادة تعيين PIN',
+};

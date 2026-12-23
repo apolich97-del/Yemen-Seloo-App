@@ -1,0 +1,216 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { CheckCircle2, RefreshCw, CreditCard } from 'lucide-react';
+import { getSparkFirebase } from '../v3/firebaseSparkClient';
+import {
+  formatNumber,
+  formatTimestampAr,
+  isSafeProofImageUrl,
+  writeSecurityLog,
+  type VerifiedStaffProfile,
+} from './rolePortalUtils';
+
+interface SettlementRow {
+  id: string;
+  driverId: string;
+  orderIds: string[];
+  totalCollectedYer: number;
+  receiptImageUrl: string;
+  status: string;
+  createdAt?: unknown;
+}
+
+interface CashSettlementsScreenProps {
+  profile: VerifiedStaffProfile;
+  onOpenDebts?: () => void;
+}
+
+export const CashSettlementsScreen: React.FC<CashSettlementsScreenProps> = ({
+  profile,
+  onOpenDebts,
+}) => {
+  const [rows, setRows] = useState<SettlementRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  const load = useCallback(async () => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setLoading(true);
+    setErr('');
+    try {
+      let snap;
+      try {
+        snap = await getDocs(
+          query(
+            collection(fb.db, 'cash_settlements'),
+            where('status', '==', 'pending'),
+            orderBy('createdAt', 'desc'),
+            limit(50),
+          ),
+        );
+      } catch {
+        snap = await getDocs(
+          query(
+            collection(fb.db, 'cash_settlements'),
+            where('status', '==', 'pending'),
+            limit(50),
+          ),
+        );
+      }
+      setRows(
+        snap.docs.map((d) => {
+          const m = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            driverId: String(m.driverId ?? ''),
+            orderIds: Array.isArray(m.orderIds) ? m.orderIds.map(String) : [],
+            totalCollectedYer: Number(m.totalCollectedYer ?? 0),
+            receiptImageUrl: String(m.receiptImageUrl ?? ''),
+            status: String(m.status ?? 'pending'),
+            createdAt: m.createdAt,
+          };
+        }),
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'تعذر تحميل التسويات النقدية');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const confirmSettled = async (row: SettlementRow) => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setBusyId(row.id);
+    setErr('');
+    setMsg('');
+    try {
+      await updateDoc(doc(fb.db, 'cash_settlements', row.id), {
+        status: 'settled',
+        verifiedByUid: profile.uid,
+        settledByUid: profile.uid,
+        settledAt: serverTimestamp(),
+        verifiedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await writeSecurityLog(fb.db, {
+        type: 'cash_settlement_settled',
+        actorUid: profile.uid,
+        uid: row.driverId || undefined,
+        details: {
+          settlementId: row.id,
+          totalCollectedYer: row.totalCollectedYer,
+          orderCount: row.orderIds.length,
+        },
+      });
+      setRows((prev) => prev.filter((r) => r.id !== row.id));
+      setMsg(`تم تأكيد تحصيل التسوية ${row.id} وإغلاق ذمة المندوب.`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'تعذر تأكيد التحصيل');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-black">التسويات النقدية للمناديب</h1>
+          <p className="text-xs text-slate-500">
+            قائمة <code className="font-mono">cash_settlements</code> بحالة <code className="font-mono">pending</code>.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {onOpenDebts && (
+            <button
+              type="button"
+              onClick={onOpenDebts}
+              className="inline-flex items-center gap-1 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200 px-3 py-2 text-xs font-bold"
+            >
+              <CreditCard className="h-3.5 w-3.5" />
+              ذمم العملاء
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={load}
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-bold"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            تحديث
+          </button>
+        </div>
+      </div>
+
+      {err && <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700">{err}</div>}
+      {msg && <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs text-emerald-700">{msg}</div>}
+
+      {loading ? (
+        <div className="p-8 text-center text-xs text-slate-500">جارٍ التحميل...</div>
+      ) : rows.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center text-xs text-slate-500">
+          لا توجد تسويات نقدية معلقة.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {rows.map((row) => (
+            <div
+              key={row.id}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-black text-sm">تسوية {row.id.slice(0, 10)}</div>
+                  <div className="text-slate-500">
+                    المندوب: <code className="font-mono">{row.driverId || '—'}</code>
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    الطلبات ({row.orderIds.length}): {row.orderIds.join(', ') || '—'}
+                  </div>
+                  <div className="text-[11px] text-slate-500">{formatTimestampAr(row.createdAt)}</div>
+                </div>
+                <div className="text-base font-black text-emerald-700 dark:text-emerald-400">
+                  {formatNumber(row.totalCollectedYer, 0)} YER
+                </div>
+              </div>
+              {isSafeProofImageUrl(row.receiptImageUrl) && (
+                <img
+                  src={row.receiptImageUrl}
+                  alt="سند التسوية"
+                  className="w-full h-36 object-contain rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+              )}
+              <button
+                type="button"
+                disabled={busyId === row.id}
+                onClick={() => confirmSettled(row)}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white py-2 text-xs font-black disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                تأكيد التحصيل
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

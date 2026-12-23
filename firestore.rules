@@ -186,6 +186,10 @@ service cloud.firestore {
           'accounting','accountant'
         ]
       );
+      // V14.9.4B-1: السماح للمحاسب بزيادة totalPurchasedSar فقط عند اكتمال سداد الطلب
+      allow update: if isAccountant()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['totalPurchasedSar', 'updatedAt'])
+        && request.resource.data.get('totalPurchasedSar', 0) >= resource.data.get('totalPurchasedSar', 0);
       // يُسمح للمالك بتحديث fcmToken و deviceTokens الخاصة به فقط (بحد أقصى 5 توكنات) مع حظر كافة الحقول الحساسة.
       allow update: if isSignedIn() && request.auth.uid == userId && (
         (!request.resource.data.diff(resource.data).affectedKeys().hasAny([
@@ -433,7 +437,11 @@ service cloud.firestore {
           && request.resource.data.amountLocal is number
           && request.resource.data.amountLocal > 0
           && get(/databases/$(database)/documents/orders/$(o)).data.userId == me();
-        allow update: if isManager() || hasRole('accounting');
+        allow create: if (isAdmin() || isAccountant() || hasAnyRole(['cs', 'support']))
+          && request.resource.data.source == 'admin'
+          && request.resource.data.amountLocal is number
+          && request.resource.data.amountLocal > 0;
+        allow update: if isAdmin() || isAccountant();
         allow delete: if isManager();
       }
       match /messages/{m} {
@@ -685,7 +693,7 @@ service cloud.firestore {
       allow read: if isAccountant() || isAdmin() || (isDriver() && resource.data.get('driverId', '') == me());
       allow create: if isAccountant() || isAdmin() || (isDriver() && request.resource.data.get('driverId', '') == me());
       allow update: if (isAccountant() || isAdmin())
-        && resource.data.get('status', '') != 'verified';
+        && !(resource.data.get('status', '') in ['verified', 'settled']);
       allow delete: if false;
     }
 
@@ -793,7 +801,10 @@ service cloud.firestore {
     }
     match /security_logs/{id} {
       allow read: if isAdmin();
-      allow create, update, delete: if false;
+      allow create: if (isAdmin() || isAccountant())
+        && request.resource.data.actorUid == me()
+        && request.resource.data.type is string;
+      allow update, delete: if false;
     }
 
     // V14.9.3: طلبات التواصل مع الدعم (بديل الدردشة الحية — لا تُكشف توكنات الموظفين للعميل)
