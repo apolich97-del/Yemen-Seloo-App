@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/models/currency.dart';
 import '../../../core/models/order.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/auth_service.dart';
 import '../../../core/services/receipt_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../admin/role_guard.dart';
@@ -162,16 +163,18 @@ class _CustomerDebtsScreenState extends State<CustomerDebtsScreen> {
       return;
     }
     try {
-      final receiptNo = await Get.find<ReceiptService>().create(
+      final reviewerUid =
+          Get.isRegistered<AuthService>() ? (Get.find<AuthService>().uid ?? '') : '';
+      final receiptNo = await Get.find<ReceiptService>().createApprovedAndApply(
         order: o,
         amountLocal: amount,
         refNo: refCtrl.text.trim(),
         senderName: _customerNames[o.id] ?? o.address.receiverName,
-        note: noteCtrl.text.trim(),
+        note: noteCtrl.text.trim().isEmpty ? 'دفعة من شاشة ذمم العملاء' : noteCtrl.text.trim(),
         proofUrl: '',
-        source: 'admin',
+        reviewer: reviewerUid,
       );
-      Get.snackbar('تم إصدار الإيصال', 'الإيصال $receiptNo مسجّل بنجاح');
+      Get.snackbar('تم تسجيل الدفعة', 'الإيصال $receiptNo مسجّل وخُصم من المتبقي بنجاح');
       await _fetchPage(reset: true);
     } catch (e) {
       Get.snackbar('تعذر التسجيل', '$e');

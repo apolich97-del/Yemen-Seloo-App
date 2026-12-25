@@ -423,3 +423,93 @@ export function evaluateEnsureVerifyCode(userDoc) {
   }
   return { action: 'generate', phone: norm };
 }
+
+/**
+ * Evaluates and computes an authoritative server-side OOS wallet refund strictly from the stored order document.
+ * Ignores any client-supplied amount/targetUid.
+ */
+export function evaluateOosWalletRefund({
+  orderId,
+  orderData,
+  callerUid,
+  callerRole,
+  callerRoles = [],
+  existingTx = null,
+  nowIso = new Date().toISOString(),
+}) {
+  const cleanOrderId = String(orderId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanOrderId || !orderData || typeof orderData !== 'object') {
+    return { ok: false, status: 404, error: 'الطلب غير موجود.' };
+  }
+  const targetUid = String(orderData.userId ?? '').trim();
+  if (!targetUid || targetUid.startsWith('external_')) {
+    return { ok: false, status: 400, error: 'لا يمكن الاسترداد لمحفظة عميل خارجي.' };
+  }
+  const isStaffFinance = isFinanceOrAdminRole(callerRole, callerRoles);
+  const isOwner = Boolean(callerUid) && targetUid === String(callerUid).trim();
+  if (!isOwner && !isStaffFinance) {
+    return { ok: false, status: 403, error: 'غير مصرح لك بتنفيذ هذا الاسترداد.' };
+  }
+
+  const txId = `${cleanOrderId}_oos_refund`;
+  if (existingTx || String(orderData.replacementStatus ?? '') === 'refunded_to_wallet') {
+    return {
+      ok: true,
+      idempotent: true,
+      creditedNow: false,
+      txId,
+      targetUid,
+      refundSar: round2(Number(existingTx?.amountSar ?? orderData.replacementProposal?.refundedSar) || 0),
+    };
+  }
+
+  if (String(orderData.replacementStatus ?? '') !== 'pending_customer') {
+    return { ok: false, status: 409, error: 'لا يوجد عرض استرداد قطعة نافدة معلّق لهذا الطلب.' };
+  }
+
+  const prop = orderData.replacementProposal && typeof orderData.replacementProposal === 'object'
+    ? orderData.replacementProposal
+    : {};
+  const refundSar = round2(Number(prop.oldTotalSar) || 0);
+  if (refundSar <= 0) {
+    return { ok: false, status: 400, error: 'قيمة القطعة المستحقة للاسترداد غير صالحة.' };
+  }
+
+  const rate = Number(orderData.exchangeRate) > 0 ? Number(orderData.exchangeRate) : 1;
+  const refundLocal = round2(refundSar * rate);
+  const targetIndex = Number.isInteger(Number(prop.targetIndex)) ? Number(prop.targetIndex) : -1;
+  const rawItems = Array.isArray(orderData.items) ? orderData.items : [];
+  const updatedItems = rawItems.map((it, i) => {
+    if (i !== targetIndex || !it || typeof it !== 'object') return it;
+    return {
+      ...it,
+      stockStatus: 'refunded',
+      replacementNote: `تم استرداد قيمتها للمحفظة (${refundSar} ر.س)`,
+    };
+  });
+
+  const nextRemainingLocal = round2(Math.max(0, (Number(orderData.remainingLocal) || 0) - refundLocal));
+  const nextRefundedTotalSar = round2((Number(orderData.refundedTotalSar) || 0) + refundSar);
+  const updatedProposal = {
+    ...prop,
+    resolution: 'refund_wallet',
+    refundedSar: refundSar,
+    resolvedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    idempotent: false,
+    creditedNow: true,
+    txId,
+    targetUid,
+    refundSar,
+    refundLocal,
+    oldTitle: String(prop.oldTitle ?? 'قطعة غير متوفرة'),
+    orderNo: String(orderData.orderNo ?? cleanOrderId),
+    updatedItems,
+    updatedProposal,
+    nextRemainingLocal,
+    nextRefundedTotalSar,
+  };
+}

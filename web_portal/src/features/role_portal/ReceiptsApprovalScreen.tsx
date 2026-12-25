@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   collectionGroup,
   doc,
+  getDoc,
   getDocs,
   increment,
   limit,
@@ -83,7 +84,7 @@ export const ReceiptsApprovalScreen: React.FC<ReceiptsApprovalScreenProps> = ({
         );
       }
 
-      const mapped: PendingReceiptRow[] = snap.docs.map((d) => {
+      const rawRows: PendingReceiptRow[] = snap.docs.map((d) => {
         const m = d.data() as Record<string, unknown>;
         const parentOrderId = d.ref.parent.parent?.id ?? String(m.orderId ?? '');
         return {
@@ -95,13 +96,34 @@ export const ReceiptsApprovalScreen: React.FC<ReceiptsApprovalScreenProps> = ({
           senderName: String(m.senderName ?? 'غير محدد'),
           customerId: String(m.customerId ?? ''),
           amountLocal: Number(m.amountLocal ?? 0),
-          currency: String(m.currency ?? 'SAR').toUpperCase(),
+          currency: String(m.currency ?? '').trim().toUpperCase(),
           refNo: String(m.refNo ?? ''),
           proofUrl: String(m.proofUrl ?? ''),
           note: String(m.note ?? ''),
           createdAt: m.createdAt,
         };
       });
+      const missingCurrencyIds = Array.from(
+        new Set(rawRows.filter((r) => !r.currency && r.orderId).map((r) => r.orderId)),
+      );
+      const orderCurrencyMap = new Map<string, string>();
+      await Promise.all(
+        missingCurrencyIds.map(async (oid) => {
+          try {
+            const oSnap = await getDoc(doc(fb.db, 'orders', oid));
+            if (oSnap.exists()) {
+              const cur = String(oSnap.data()?.currency ?? '').trim().toUpperCase();
+              if (cur) orderCurrencyMap.set(oid, cur);
+            }
+          } catch {
+            // ignore unreadable parent order
+          }
+        }),
+      );
+      const mapped = rawRows.map((r) => ({
+        ...r,
+        currency: r.currency || orderCurrencyMap.get(r.orderId) || 'غير محددة',
+      }));
       setRows(mapped);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'تعذر تحميل إيصالات السداد المعلقة');
@@ -147,18 +169,34 @@ export const ReceiptsApprovalScreen: React.FC<ReceiptsApprovalScreenProps> = ({
         const upfrontDueLocal = Number(data.upfrontDueLocal ?? 0);
         const totalSar = Number(data.totalSar ?? 0);
         const currentStatus = String(data.status ?? '');
-        const orderUserId = String(data.userId ?? '');
+        const orderUserId = String(data.userId ?? '').trim();
+        const isExternalCustomer = !orderUserId || orderUserId.startsWith('external_');
+        const userRef = !isExternalCustomer ? doc(fb.db, 'users', orderUserId) : null;
+        const userSnap = userRef ? await tx.get(userRef) : null;
 
         const paidAfter = Math.round((paidBefore + r.amountLocal) * 100) / 100;
-        const remainingAfter = Math.max(0, Math.round((totalLocal - paidAfter) * 100) / 100);
+        const remainingRaw = totalLocal - paidAfter;
+        const remainingAfter = Math.max(0, Math.round(remainingRaw * 100) / 100);
+        const payment = { ...(typeof data.payment === 'object' && data.payment ? data.payment : {}) } as Record<string, unknown>;
+        if (remainingRaw < 0) {
+          payment.creditLocal = Math.round(((Number(payment.creditLocal ?? 0)) - remainingRaw) * 100) / 100;
+        }
         const meetsUpfrontOrFull =
           remainingAfter <= 0.5 ||
           upfrontDueLocal <= 0 ||
           paidAfter >= upfrontDueLocal - 0.5;
+        const shouldCreditUserStats =
+          !isExternalCustomer &&
+          userRef !== null &&
+          Boolean(userSnap?.exists()) &&
+          remainingAfter <= 0.5 &&
+          totalSar > 0 &&
+          data.totalPurchasedCounted !== true;
 
         const orderUpdate: Record<string, unknown> = {
           paidTotalLocal: paidAfter,
           remainingLocal: remainingAfter,
+          payment,
           updatedAt: serverTimestamp(),
         };
         if (
@@ -167,6 +205,9 @@ export const ReceiptsApprovalScreen: React.FC<ReceiptsApprovalScreenProps> = ({
         ) {
           orderUpdate.status = 'processing';
           nextOrderStatus = 'processing';
+        }
+        if (shouldCreditUserStats) {
+          orderUpdate.totalPurchasedCounted = true;
         }
         tx.update(orderRef, orderUpdate);
 
@@ -177,15 +218,11 @@ export const ReceiptsApprovalScreen: React.FC<ReceiptsApprovalScreenProps> = ({
           reviewedBy: profile.email || profile.uid,
         });
 
-        if (
-          remainingAfter <= 0.5 &&
-          totalSar > 0 &&
-          orderUserId &&
-          !orderUserId.startsWith('external_')
-        ) {
+        if (shouldCreditUserStats && userRef) {
           completedUserUid = orderUserId;
           completedSar = totalSar;
-          tx.update(doc(fb.db, 'users', orderUserId), {
+          tx.update(userRef, {
+            hasPaidOrder: true,
             totalPurchasedSar: increment(totalSar),
             updatedAt: serverTimestamp(),
           });

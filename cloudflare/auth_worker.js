@@ -30,6 +30,7 @@ import {
   generateHexSecret,
   generateRandomDigits,
   hashPinPbkdf2,
+  evaluateOosWalletRefund,
   isFinanceOrAdminRole,
   isStaffRole,
   isValidPhone,
@@ -1450,51 +1451,196 @@ export default {
         }, 200, origin);
       }
 
-      // Optional helper for CS/Admin OOS refund through Worker
+      // Atomic OOS wallet refund (customer owner OR finance/admin/CS role).
+      // Security: strictly ignores any client-supplied amountSar/targetUid and derives values from orders/{orderId}.
       if (pathname === '/wallet-oos-refund') {
         const caller = await verifyCallerIdToken(request, projectId);
         if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
-        const staffDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
-        if (!isFinanceOrAdminRole(staffDoc?.role, staffDoc?.roles)) {
-          return jsonResponse({ error: 'صلاحية الإدارة أو المحاسبة أو خدمة العملاء مطلوبة.' }, 403, origin);
+
+        const orderId = String(body?.orderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!orderId) {
+          return jsonResponse({ error: 'معرّف الطلب مطلوب.' }, 400, origin);
         }
-        const targetUid = String(body?.targetUid || '').trim();
-        const orderId = String(body?.orderId || '').trim();
-        const amountSar = round2(Number(body?.amountSar) || 0);
-        if (!targetUid || !orderId || amountSar <= 0) {
-          return jsonResponse({ error: 'بيانات الاسترداد غير مكتملة.' }, 400, origin);
+
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const base = fsBase(projectId);
+        const beginRes = await fetch(`${base}:beginTransaction`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ options: { readWrite: {} } }),
+        });
+        if (!beginRes.ok) throw new Error('Failed to start Firestore transaction');
+        const { transaction } = await beginRes.json();
+        const rollbackTx = async () => {
+          try {
+            await fetch(`${base}:rollback`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ transaction }),
+            });
+          } catch {}
+        };
+
+        const txId = `${orderId}_oos_refund`;
+        const orderReadRes = await fetch(`${base}/orders/${orderId}?transaction=${encodeURIComponent(transaction)}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (orderReadRes.status === 404) {
+          await rollbackTx();
+          return jsonResponse({ error: 'الطلب غير موجود.' }, 404, origin);
         }
-        const walletDoc = await getFsDoc(projectId, accessToken, `wallets/${targetUid}`);
-        const currentBal = round2(Number(walletDoc?.balanceSar) || 0);
-        const nextBal = round2(currentBal + amountSar);
-        const txId = `woos_${orderId}_${Date.now()}`;
-        await patchFsDoc(projectId, accessToken, `wallets/${targetUid}`, {
-          userId: targetUid,
-          uid: targetUid,
+        if (!orderReadRes.ok) {
+          await rollbackTx();
+          throw new Error(`Failed to read order (${orderReadRes.status})`);
+        }
+        const orderData = fromFsDoc(await orderReadRes.json());
+
+        const txReadRes = await fetch(`${base}/wallet_transactions/${txId}?transaction=${encodeURIComponent(transaction)}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const existingTx = txReadRes.ok ? fromFsDoc(await txReadRes.json()) : null;
+
+        const decision = evaluateOosWalletRefund({
+          orderId,
+          orderData,
+          callerUid: caller.uid,
+          callerRole: callerDoc?.role,
+          callerRoles: callerDoc?.roles,
+          existingTx,
+          nowIso,
+        });
+        if (!decision.ok) {
+          await rollbackTx();
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const targetUid = decision.targetUid;
+        const walletReadRes = await fetch(`${base}/wallets/${targetUid}?transaction=${encodeURIComponent(transaction)}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const walletData = walletReadRes.ok ? (fromFsDoc(await walletReadRes.json()) || {}) : {};
+        const currentBal = round2(Number(walletData.balanceSar) || 0);
+
+        if (decision.idempotent) {
+          await rollbackTx();
+          return jsonResponse({
+            refunded: true,
+            idempotent: true,
+            creditedNow: false,
+            txId,
+            amountSar: decision.refundSar,
+            balanceSar: currentBal,
+          }, 200, origin);
+        }
+
+        const nextBal = round2(currentBal + decision.refundSar);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/orders/${orderId}`,
+              fields: toFsFields({
+                items: decision.updatedItems,
+                replacementStatus: 'refunded_to_wallet',
+                replacementProposal: decision.updatedProposal,
+                refundedTotalSar: decision.nextRefundedTotalSar,
+                remainingLocal: decision.nextRemainingLocal,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: {
+              fieldPaths: [
+                'items',
+                'replacementStatus',
+                'replacementProposal',
+                'refundedTotalSar',
+                'remainingLocal',
+                'updatedAt',
+              ],
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/wallets/${targetUid}`,
+              fields: toFsFields({
+                userId: targetUid,
+                uid: targetUid,
+                balanceSar: nextBal,
+                lastRefundOrderId: orderId,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: {
+              fieldPaths: ['userId', 'uid', 'balanceSar', 'lastRefundOrderId', 'updatedAt'],
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/wallet_transactions/${txId}`,
+              fields: toFsFields({
+                uid: targetUid,
+                userId: targetUid,
+                type: 'refund',
+                amountSar: decision.refundSar,
+                amountLocal: decision.refundLocal,
+                balanceBeforeSar: currentBal,
+                balanceAfterSar: nextBal,
+                orderId,
+                orderNo: decision.orderNo,
+                note: `استرداد قطعة نافدة (${decision.oldTitle}) — طلب ${decision.orderNo}`,
+                reasonAr: 'استرداد قيمة قطعة غير متوفرة (OOS)',
+                byName: caller.uid === targetUid ? 'العميل' : 'الإدارة',
+                actorUid: caller.uid,
+                createdAt: nowIso,
+              }),
+            },
+            currentDocument: { exists: false },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_oos_${orderId}`,
+              fields: toFsFields({
+                type: 'wallet_oos_refund',
+                uid: targetUid,
+                actorUid: caller.uid,
+                orderId,
+                amountSar: decision.refundSar,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          if (commitRes.status === 400 || commitRes.status === 409 || errText.includes('ALREADY_EXISTS') || errText.includes('ABORTED')) {
+            const wNow = await getFsDoc(projectId, accessToken, `wallets/${targetUid}`);
+            return jsonResponse({
+              refunded: true,
+              idempotent: true,
+              creditedNow: false,
+              txId,
+              amountSar: decision.refundSar,
+              balanceSar: round2(Number(wNow?.balanceSar) || currentBal),
+            }, 200, origin);
+          }
+          throw new Error(`OOS refund commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        return jsonResponse({
+          refunded: true,
+          idempotent: false,
+          creditedNow: true,
+          txId,
+          amountSar: decision.refundSar,
           balanceSar: nextBal,
-          updatedAt: nowIso,
-        }, ['userId', 'uid', 'balanceSar', 'updatedAt']);
-        await patchFsDoc(projectId, accessToken, `wallet_transactions/${txId}`, {
-          uid: targetUid,
-          userId: targetUid,
-          type: 'refund',
-          amountSar,
-          balanceBeforeSar: currentBal,
-          balanceAfterSar: nextBal,
-          orderId,
-          reasonAr: 'استرداد قيمة قطعة غير متوفرة (OOS)',
-          actorUid: caller.uid,
-          createdAt: nowIso,
-        });
-        await logSecurityEvent(projectId, accessToken, {
-          type: 'wallet_oos_refund',
-          uid: targetUid,
-          actorUid: caller.uid,
-          orderId,
-          amountSar,
-          status: 'success',
-        });
-        return jsonResponse({ refunded: true, balanceSar: nextBal }, 200, origin);
+        }, 200, origin);
       }
 
       return jsonResponse({ error: 'Not Found' }, 404, origin);

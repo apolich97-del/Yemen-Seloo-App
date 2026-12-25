@@ -3,11 +3,12 @@ import {
   collection,
   doc,
   getDocs,
+  increment,
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 import { CheckCircle2, RefreshCw, CreditCard } from 'lucide-react';
@@ -102,13 +103,60 @@ export const CashSettlementsScreen: React.FC<CashSettlementsScreenProps> = ({
     setErr('');
     setMsg('');
     try {
-      await updateDoc(doc(fb.db, 'cash_settlements', row.id), {
-        status: 'settled',
-        verifiedByUid: profile.uid,
-        settledByUid: profile.uid,
-        settledAt: serverTimestamp(),
-        verifiedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const settlementRef = doc(fb.db, 'cash_settlements', row.id);
+      const nowUtc = new Date();
+      const dateKey = `${nowUtc.getUTCFullYear()}-${String(nowUtc.getUTCMonth() + 1).padStart(2, '0')}-${String(nowUtc.getUTCDate()).padStart(2, '0')}`;
+      const statsRef = doc(fb.db, 'daily_stats', dateKey);
+      const STATS_CUTOFF_MS = Date.parse('2026-12-25T22:45:00.000Z');
+
+      await runTransaction(fb.db, async (tx) => {
+        const snap = await tx.get(settlementRef);
+        if (!snap.exists()) throw new Error('التسوية غير موجودة');
+        const d = snap.data() as Record<string, unknown>;
+        const curStatus = String(d.status ?? '');
+        if (curStatus === 'settled' || curStatus === 'verified') {
+          throw new Error('تم اعتماد هذه التسوية مسبقاً');
+        }
+        const isHistorical = d.isHistorical === true;
+        const alreadyCounted = d.statsCounted === true;
+        const rawCreated = d.createdAt as { toMillis?: () => number; toDate?: () => Date } | string | undefined;
+        const createdMs =
+          rawCreated && typeof rawCreated === 'object' && typeof rawCreated.toMillis === 'function'
+            ? rawCreated.toMillis()
+            : rawCreated && typeof rawCreated === 'object' && typeof rawCreated.toDate === 'function'
+              ? rawCreated.toDate().getTime()
+              : typeof rawCreated === 'string'
+                ? Date.parse(rawCreated)
+                : NaN;
+        const hasExplicitFlag = Object.prototype.hasOwnProperty.call(d, 'statsCounted');
+        const isLegacyPreFix = !hasExplicitFlag && (!Number.isFinite(createdMs) || createdMs < STATS_CUTOFF_MS);
+        const shouldIncrementStats = !isHistorical && !alreadyCounted && !isLegacyPreFix;
+
+        tx.update(settlementRef, {
+          status: 'settled',
+          statsCounted: true,
+          verifiedByUid: profile.uid,
+          settledByUid: profile.uid,
+          settledAt: serverTimestamp(),
+          verifiedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (shouldIncrementStats) {
+          tx.set(
+            statsRef,
+            {
+              date: dateKey,
+              settlementsCount: increment(1),
+              totalCollectedYer: increment(Number(d.totalCollectedYer ?? row.totalCollectedYer ?? 0)),
+              ordersSettledCount: increment(
+                Array.isArray(d.orderIds) ? d.orderIds.length : row.orderIds.length,
+              ),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
+        }
       });
       await writeSecurityLog(fb.db, {
         type: 'cash_settlement_settled',

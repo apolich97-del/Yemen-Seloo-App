@@ -3,6 +3,7 @@ import {
   collection,
   doc,
   getDocs,
+  increment,
   limit,
   orderBy,
   query,
@@ -151,36 +152,78 @@ export const CustomerDebtsScreen: React.FC<CustomerDebtsScreenProps> = ({ onBack
     try {
       await runTransaction(fb.db, async (tx) => {
         const cSnap = await tx.get(counterRef);
+        const oSnap = await tx.get(orderRef);
+        if (!oSnap.exists()) throw new Error('الطلب غير موجود');
+        const data = oSnap.data() || {};
+        const orderUserId = String(data.userId ?? row.userId ?? '').trim();
+        const isExternal = !orderUserId || orderUserId.startsWith('external_');
+        const userRef = !isExternal ? doc(fb.db, 'users', orderUserId) : null;
+        const userSnap = userRef ? await tx.get(userRef) : null;
+
         const nextNo = Number(cSnap.data()?.value ?? 0) + 1;
         const receiptNo = `RCP-${String(nextNo).padStart(4, '0')}`;
-        const oSnap = await tx.get(orderRef);
-        const data = oSnap.data() || {};
-        const paidNow = Number(data.paidTotalLocal || 0) + amount;
+        const paidNow = Math.round((Number(data.paidTotalLocal || 0) + amount) * 100) / 100;
         const total = Number(data.totalLocal || row.totalLocal);
-        const remaining = Math.max(0, total - paidNow);
+        const totalSar = Number(data.totalSar || 0);
+        const upfrontDueLocal = Number(data.upfrontDueLocal || 0);
+        const exchangeRate = Number(data.exchangeRate || row.exchangeRate || 1);
+        const safeRate = exchangeRate > 0 ? exchangeRate : 1;
+        const remainingRaw = total - paidNow;
+        const remaining = Math.max(0, Math.round(remainingRaw * 100) / 100);
+        const payment = { ...(typeof data.payment === 'object' && data.payment ? data.payment : {}) } as Record<string, unknown>;
+        if (remainingRaw < 0) {
+          payment.creditLocal = Math.round(((Number(payment.creditLocal || 0)) - remainingRaw) * 100) / 100;
+        }
+        const currentStatus = String(data.status || '');
+        const meetsUpfrontOrFull = remaining <= 0.5 || upfrontDueLocal <= 0 || paidNow >= upfrontDueLocal - 0.5;
+        const shouldCreditUserStats =
+          !isExternal &&
+          userRef !== null &&
+          Boolean(userSnap?.exists()) &&
+          remaining <= 0.5 &&
+          totalSar > 0 &&
+          data.totalPurchasedCounted !== true;
 
         tx.set(counterRef, { value: nextNo }, { merge: true });
         tx.set(receiptRef, {
           receiptNo,
           orderId: row.id,
           orderNo: row.orderNo,
-          customerId: row.userId,
+          customerId: orderUserId,
           status: 'approved',
           source: 'admin',
+          currency: String(data.currency || row.currency || 'north'),
           amountLocal: amount,
-          amountSar: row.exchangeRate > 0 ? amount / row.exchangeRate : amount,
+          amountSar: amount / safeRate,
           refNo: receiptNo,
           senderName: row.customerName,
           note: 'دفعة من شاشة ذمم العملاء',
           proofUrl: '',
           remainingAfterLocal: remaining,
+          reviewedAt: serverTimestamp(),
+          reviewedBy: fb.auth.currentUser?.email || fb.auth.currentUser?.uid || 'admin',
           createdAt: serverTimestamp(),
         });
-        tx.update(orderRef, {
+        const orderUpdate: Record<string, unknown> = {
           paidTotalLocal: paidNow,
           remainingLocal: remaining,
+          payment,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (meetsUpfrontOrFull && (currentStatus === 'unpaid' || currentStatus === 'verifying')) {
+          orderUpdate.status = 'processing';
+        }
+        if (shouldCreditUserStats) {
+          orderUpdate.totalPurchasedCounted = true;
+        }
+        tx.update(orderRef, orderUpdate);
+        if (shouldCreditUserStats && userRef) {
+          tx.update(userRef, {
+            hasPaidOrder: true,
+            totalPurchasedSar: increment(totalSar),
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
       await fetchPage(true);
     } catch (err) {

@@ -112,7 +112,7 @@ class WalletService extends GetxService {
     return out;
   }
 
-  /// إضافة رصيد (استرداد أو تعويض) داخل WriteBatch ذري + سجل wallet_transactions.
+  /// إضافة رصيد (استرداد أو تعويض) ذرياً داخل Transaction + سجل wallet_transactions.
   Future<void> credit({
     required String uid,
     required double amountSar,
@@ -123,35 +123,37 @@ class WalletService extends GetxService {
     String orderNo = '',
     String type = 'credit',
   }) async {
+    final String targetUid = uid.trim();
     final double cleanSar = double.parse(amountSar.toStringAsFixed(2));
-    if (cleanSar <= 0) return;
-    final ref = _doc(uid);
-    final snap = await ref.get();
-    final data = snap.data() ?? <String, dynamic>{};
-    final cur = ((data['balanceSar'] as num?) ?? 0).toDouble();
-    final nextBalance = double.parse((cur + cleanSar).toStringAsFixed(2));
+    if (targetUid.isEmpty || cleanSar <= 0) return;
+    final ref = _doc(targetUid);
     final txRef = _db.collection('wallet_transactions').doc();
 
-    final batch = _db.batch();
-    batch.set(ref, {
-      'userId': uid,
-      'balanceSar': nextBalance,
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
-    batch.set(txRef, {
-      'userId': uid,
-      'type': type,
-      'amountSar': cleanSar,
-      'amountLocal': amountLocal,
-      'balanceBeforeSar': cur,
-      'balanceAfterSar': nextBalance,
-      'orderId': orderId,
-      'orderNo': orderNo,
-      'note': note,
-      'byName': byName,
-      'createdAt': FieldValue.serverTimestamp(),
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      final data = snap.data() ?? <String, dynamic>{};
+      final cur = ((data['balanceSar'] as num?) ?? 0).toDouble();
+      final nextBalance = double.parse((cur + cleanSar).toStringAsFixed(2));
+      tx.set(ref, {
+        'userId': targetUid,
+        'balanceSar': nextBalance,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      tx.set(txRef, {
+        'userId': targetUid,
+        'type': type,
+        'amountSar': cleanSar,
+        'amountLocal': amountLocal,
+        'balanceBeforeSar': cur,
+        'balanceAfterSar': nextBalance,
+        'orderId': orderId,
+        'orderNo': orderNo,
+        'note': note,
+        'byName': byName,
+        'actorUid': _uid,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
     });
-    await batch.commit();
   }
 
   /// خصم من الرصيد ذرياً عبر Transaction (يمنع الرصيد السالب + يسجل wallet_transactions).
@@ -228,21 +230,71 @@ class WalletService extends GetxService {
     return q.snapshots();
   }
 
-  /// إتمام السحب: خصم الرصيد وتسجيل رقم الحوالة.
+  /// إتمام السحب: قراءة الطلب، التحقق من pending، خصم محفظة العميل d['userId'] ومنع الرصيد السالب، وتسجيل الحركة ذرياً.
   Future<void> completeRequest(String id, {String transferRefNo = ''}) async {
-    final ref = _db.collection('wallet_requests').doc(id);
-    final snap = await ref.get();
-    final d = snap.data();
-    if (d == null || d['status'] != 'pending') return;
-    await debit(
-      amountSar: ((d['amountSar'] as num?) ?? 0).toDouble(),
-      amountLocal: ((d['amountLocal'] as num?) ?? 0).toDouble(),
-      note: 'سحب نقدي — ${d['accountName']}',
-    );
-    await ref.update({
-      'status': 'done',
-      'transferRefNo': transferRefNo,
-      'doneAt': FieldValue.serverTimestamp(),
+    final reqRef = _db.collection('wallet_requests').doc(id);
+    final txRef = _db.collection('wallet_transactions').doc();
+    final actorUid = _uid;
+
+    await _db.runTransaction((tx) async {
+      final reqSnap = await tx.get(reqRef);
+      final d = reqSnap.data();
+      if (d == null) {
+        throw 'طلب السحب غير موجود';
+      }
+      if ((d['status'] ?? '').toString() != 'pending') {
+        throw 'تمت معالجة طلب السحب هذا مسبقاً';
+      }
+      final targetUid = (d['userId'] ?? '').toString().trim();
+      if (targetUid.isEmpty) {
+        throw 'معرّف العميل مفقود في طلب السحب';
+      }
+      final reqSar = double.parse(
+        (((d['amountSar'] as num?) ?? 0).toDouble()).toStringAsFixed(2),
+      );
+      final reqLocal = ((d['amountLocal'] as num?) ?? 0).toDouble();
+      if (reqSar <= 0) {
+        throw 'مبلغ طلب السحب غير صالح';
+      }
+
+      final walletRef = _doc(targetUid);
+      final walletSnap = await tx.get(walletRef);
+      final walletData = walletSnap.data() ?? <String, dynamic>{};
+      final cur = ((walletData['balanceSar'] as num?) ?? 0).toDouble();
+      final after = double.parse((cur - reqSar).toStringAsFixed(2));
+      if (after < -0.001) {
+        throw 'رصيد محفظة العميل غير كافٍ لإتمام السحب';
+      }
+      final cleanAfter = after < 0 ? 0.0 : after;
+
+      tx.set(walletRef, {
+        'userId': targetUid,
+        'balanceSar': cleanAfter,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      tx.set(txRef, {
+        'userId': targetUid,
+        'type': 'debit',
+        'amountSar': reqSar,
+        'amountLocal': reqLocal,
+        'balanceBeforeSar': cur,
+        'balanceAfterSar': cleanAfter,
+        'orderId': '',
+        'orderNo': '',
+        'requestId': id,
+        'note': 'سحب نقدي — ${(d['accountName'] ?? '').toString()}',
+        'byName': 'المحاسبة',
+        'actorUid': actorUid,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
+      tx.update(reqRef, {
+        'status': 'done',
+        'transferRefNo': transferRefNo.trim(),
+        'processedByUid': actorUid,
+        'doneAt': FieldValue.serverTimestamp(),
+      });
     });
   }
 

@@ -32,6 +32,25 @@ class _ReceiptsTabState extends State<ReceiptsTab> {
   final _note = TextEditingController();
   Order? _picked;
   String _proofDataUrl = '';
+  final Map<String, AppCurrency> _orderCurrencies = <String, AppCurrency>{};
+  final Set<String> _fetchingCurrencyOrderIds = <String>{};
+
+  AppCurrency _currencyForReceipt(Receipt r) {
+    final raw = r.currency.trim().toLowerCase();
+    if (raw == 'sar' || raw == 'north' || raw == 'south' || raw == 'usd') {
+      return AppCurrencyX.fromKey(raw);
+    }
+    final cached = _orderCurrencies[r.orderId];
+    if (cached != null) return cached;
+    if (r.orderId.isNotEmpty && _fetchingCurrencyOrderIds.add(r.orderId)) {
+      _orders.fetchOrder(r.orderId).then((ord) {
+        if (ord != null && mounted) {
+          setState(() => _orderCurrencies[r.orderId] = ord.currency);
+        }
+      }).catchError((_) {});
+    }
+    return AppCurrency.sar;
+  }
 
   @override
   void dispose() {
@@ -110,7 +129,7 @@ class _ReceiptsTabState extends State<ReceiptsTab> {
                     style: const TextStyle(
                         fontSize: 12.5, fontWeight: FontWeight.w800)),
                 const Spacer(),
-                Text(formatMoney(r.amountLocal, AppCurrency.north),
+                Text(formatMoney(r.amountLocal, _currencyForReceipt(r)),
                     style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w900,
@@ -269,7 +288,7 @@ class _ReceiptsTabState extends State<ReceiptsTab> {
                     style: const TextStyle(
                         fontSize: 12.5, fontWeight: FontWeight.w700)),
                 subtitle: Text(
-                    '${formatMoney(r.amountLocal, AppCurrency.north)} · متبقٍ ${formatMoney(r.remainingAfterLocal, AppCurrency.north)}',
+                    '${formatMoney(r.amountLocal, _currencyForReceipt(r))} · متبقٍ ${formatMoney(r.remainingAfterLocal, _currencyForReceipt(r))}',
                     style:
                         TextStyle(fontSize: 11, color: T.muted)),
                 trailing: Row(
@@ -378,20 +397,15 @@ class _ReceiptsTabState extends State<ReceiptsTab> {
       return;
     }
     try {
-      final no = await _svc.create(
+      final no = await _svc.createApprovedAndApply(
         order: o,
         amountLocal: amount,
         refNo: _ref.text.trim(),
         senderName: _sender.text.trim(),
         note: _note.text.trim().isEmpty ? 'إيصال من المحاسبة' : _note.text.trim(),
         proofUrl: _proofDataUrl,
-        source: 'admin',
+        reviewer: Get.find<AuthService>().uid ?? '',
       );
-      final fresh = await _orders.fetchOrder(o.id);
-      if (fresh != null) {
-        final created = await _svc.byReceiptNo(o.id, no);
-        if (created != null) await _svc.approve(order: fresh, receipt: created);
-      }
       _amount.clear();
       _ref.clear();
       _sender.clear();

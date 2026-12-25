@@ -15,7 +15,7 @@ class DashboardTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final col = FirebaseFirestore.instance.collection('orders');
+    final col = FirebaseFirestore.instance.collection('orders').orderBy('createdAt', descending: true).limit(300);
     return RoleGuard(
       allow: ['manager', 'marketer'],
       child: StreamBuilder<QuerySnapshot>(
@@ -27,7 +27,9 @@ class DashboardTab extends StatelessWidget {
           var cancelledCount = 0;
           for (final d in docs) {
             final o = Order.fromDoc(d.id, d.data() as Map<String, dynamic>);
-            revenue += o.totalSar;
+            if (o.status != OrderStatus.cancelled && !o.isHistorical && !o.skippedInDailyStats) {
+              revenue += o.totalSar;
+            }
             switch (o.status) {
               case OrderStatus.unpaid:
                 unpaid++;

@@ -62,35 +62,62 @@ class RefundService extends GetxService {
     required String settlementMethod,
     required String byName,
   }) async {
-    final list = await _load(order.id);
-    final record = RefundRecord(
-      id: 'rf-${DateTime.now().millisecondsSinceEpoch}',
-      refundRefNo: await _nextRefNo(),
-      reason: reason,
-      reasonNote: reasonNote,
-      items: items,
-      amountSar: amountSar,
-      amountLocal: amountSar * order.exchangeRate,
-      currency: order.currency.name.toUpperCase(),
-      exchangeRate: order.exchangeRate,
-      settlementMethod: settlementMethod,
-      status: settlementMethod == 'deduct_remaining'
-          ? 'ready_to_transfer'
-          : 'pending_account',
-      createdBy: byName,
-      deductedFromRemainingLocal:
-          settlementMethod == 'deduct_remaining' ? amountSar * order.exchangeRate : 0,
-      createdAt: DateTime.now(),
-    );
-    list.add(record);
+    if (amountSar <= 0) throw 'مبلغ الاسترداد غير صالح';
+    final refNo = await _nextRefNo();
+    final orderRef = _db.collection('orders').doc(order.id);
+    final now = DateTime.now();
 
-    final extra = <String, dynamic>{};
-    if (settlementMethod == 'deduct_remaining') {
-      extra['remainingLocal'] =
-          (order.remainingLocal - record.amountLocal).clamp(0, 1e12);
-      extra['paidTotalLocal'] = order.paidTotalLocal + record.amountLocal;
-    }
-    await _save(order.id, list, extra: extra);
+    final record = await _db.runTransaction<RefundRecord>((tx) async {
+      final snap = await tx.get(orderRef);
+      if (!snap.exists) throw 'الطلب غير موجود';
+      final data = snap.data() ?? <String, dynamic>{};
+      final list = (((data['refunds'] as List?) ?? const []))
+          .map((e) => RefundRecord.fromMap(Map<String, dynamic>.from(e as Map)))
+          .toList();
+
+      final freshRate = (data['exchangeRate'] as num?)?.toDouble() ?? order.exchangeRate;
+      final safeRate = freshRate > 0 ? freshRate : 1.0;
+      final freshCurrency = (data['currency'] ?? order.currency.name).toString().toUpperCase();
+      final freshRemaining = (data['remainingLocal'] as num?)?.toDouble() ?? 0.0;
+      final freshPaid = (data['paidTotalLocal'] as num?)?.toDouble() ?? 0.0;
+      final amountLocal = double.parse((amountSar * safeRate).toStringAsFixed(2));
+      final isDeduct = settlementMethod == 'deduct_remaining';
+
+      final rec = RefundRecord(
+        id: 'rf-${now.millisecondsSinceEpoch}',
+        refundRefNo: refNo,
+        reason: reason,
+        reasonNote: reasonNote,
+        items: items,
+        amountSar: amountSar,
+        amountLocal: amountLocal,
+        currency: freshCurrency,
+        exchangeRate: safeRate,
+        settlementMethod: settlementMethod,
+        status: isDeduct ? 'completed' : 'pending_account',
+        createdBy: byName,
+        completedBy: isDeduct ? byName : '',
+        completedAt: isDeduct ? now : null,
+        deductedFromRemainingLocal: isDeduct ? amountLocal : 0,
+        createdAt: now,
+      );
+      list.add(rec);
+
+      final update = <String, dynamic>{
+        'refunds': list.map((e) => e.toMap()).toList(),
+        'refundedTotalSar': list
+            .where((e) => e.status != 'cancelled')
+            .fold<double>(0, (a, b) => a + b.amountSar),
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (isDeduct) {
+        update['remainingLocal'] =
+            (freshRemaining - amountLocal).clamp(0.0, 1e12);
+        update['paidTotalLocal'] = freshPaid + amountLocal;
+      }
+      tx.update(orderRef, update);
+      return rec;
+    });
 
     await _db.collection('staff_alerts').add({
       'type': 'refund_created',
@@ -155,30 +182,47 @@ class RefundService extends GetxService {
     await _save(orderId, list);
   }
 
-  /// إلغاء أو حذف سجل (المدير الرئيسي فقط).
+  /// إلغاء أو حذف سجل داخل Transaction ذري لمنع العكس المزدوج (المدير الرئيسي فقط).
   Future<void> cancelOrDelete({
     required String orderId,
     required String refundId,
     required bool delete,
   }) async {
-    final list = await _load(orderId);
-    final i = list.indexWhere((e) => e.id == refundId);
-    if (i < 0) return;
-    final rec = list[i];
-    final extra = <String, dynamic>{};
-    if (rec.settlementMethod == 'deduct_remaining' && rec.status != 'cancelled') {
-      final doc = await _db.collection('orders').doc(orderId).get();
-      final remaining = ((doc.data()?['remainingLocal'] as num?) ?? 0).toDouble();
-      final paid = ((doc.data()?['paidTotalLocal'] as num?) ?? 0).toDouble();
-      extra['remainingLocal'] = remaining + rec.amountLocal;
-      extra['paidTotalLocal'] = (paid - rec.amountLocal).clamp(0, 1e12);
-    }
-    if (delete) {
-      list.removeAt(i);
-    } else {
-      list[i] = rec.copyWith(status: 'cancelled');
-    }
-    await _save(orderId, list, extra: extra.isEmpty ? null : extra);
+    final orderRef = _db.collection('orders').doc(orderId);
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(orderRef);
+      if (!snap.exists) return;
+      final data = snap.data() ?? <String, dynamic>{};
+      final list = (((data['refunds'] as List?) ?? const []))
+          .map((e) => RefundRecord.fromMap(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      final i = list.indexWhere((e) => e.id == refundId);
+      if (i < 0) return;
+      final rec = list[i];
+
+      final update = <String, dynamic>{
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (rec.settlementMethod == 'deduct_remaining' && rec.status != 'cancelled') {
+        final remaining = ((data['remainingLocal'] as num?) ?? 0).toDouble();
+        final paid = ((data['paidTotalLocal'] as num?) ?? 0).toDouble();
+        update['remainingLocal'] = remaining + rec.amountLocal;
+        update['paidTotalLocal'] = (paid - rec.amountLocal).clamp(0.0, 1e12);
+      } else if (!delete && rec.status == 'cancelled') {
+        return; // already cancelled — prevent double reversal
+      }
+
+      if (delete) {
+        list.removeAt(i);
+      } else {
+        list[i] = rec.copyWith(status: 'cancelled');
+      }
+      update['refunds'] = list.map((e) => e.toMap()).toList();
+      update['refundedTotalSar'] = list
+          .where((e) => e.status != 'cancelled')
+          .fold<double>(0, (a, b) => a + b.amountSar);
+      tx.update(orderRef, update);
+    });
   }
 
   // ═════════════ سند الاسترداد PDF ═════════════

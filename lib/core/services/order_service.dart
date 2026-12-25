@@ -1119,102 +1119,48 @@ class OrderService extends GetxService {
     } catch (_) {}
   }
 
-  /// اختيار العميل (أو الموظف عند انتهاء مهلة 48 ساعة) استرداد قيمة القطعة المنتهية تلقائياً للمحفظة.
+  /// اختيار العميل (أو الموظف عند انتهاء مهلة 48 ساعة) استرداد قيمة القطعة المنتهية للمحفظة عبر auth_worker.
+  /// الخادم يقرأ المبلغ والمستفيد حصرياً من وثيقة الطلب ويمنع التكرار بمفتاح {orderId}_oos_refund.
   Future<void> acceptOosWalletRefund({required Order order}) async {
     final prop = order.replacementProposal;
-    final int idx = (prop['targetIndex'] as num?)?.toInt() ?? -1;
     final String oldTitle = (prop['oldTitle'] ?? 'قطعة غير متوفرة').toString();
-    final double refundSar = double.parse(
-      (((prop['oldTotalSar'] as num?)?.toDouble()) ?? 0.0).toStringAsFixed(2),
-    );
-    if (refundSar <= 0) throw 'قيمة القطعة للاسترداد غير صالحة';
 
-    final rate = order.exchangeRate > 0 ? order.exchangeRate : 1.0;
-    final double refundLocal = roundMoney(refundSar * rate, order.currency);
-    final updatedItems = <OrderItem>[
-      for (int i = 0; i < order.items.length; i++)
-        i == idx
-            ? order.items[i].copyWith(
-                stockStatus: 'refunded',
-                replacementNote: 'تم استرداد قيمتها للمحفظة ($refundSar ر.س)',
-              )
-            : order.items[i],
-    ];
+    final AuthWorkerResponse res =
+        await AuthWorkerService().walletOosRefund(orderId: order.id);
+    if (!res.ok) {
+      throw res.error.isNotEmpty
+          ? res.error
+          : 'تعذر إتمام استرداد قيمة القطعة إلى المحفظة.';
+    }
+    final double creditedSar =
+        ((res.data['amountSar'] as num?) ?? (prop['oldTotalSar'] as num?) ?? 0.0)
+            .toDouble();
+    final bool idempotent = res.data['idempotent'] == true;
+    if (idempotent) return;
 
     final r = _db.collection('orders').doc(order.id);
-    final wRef = _db.collection('wallets').doc(order.userId);
-    final txRef = _db.collection('wallet_transactions').doc();
-
-    await _db.runTransaction((tx) async {
-      final oSnap = await tx.get(r);
-      final currentRepStatus = '${oSnap.data()?['replacementStatus'] ?? ''}';
-      if (currentRepStatus == 'refunded_to_wallet') {
-        throw 'تم استرداد قيمة هذه القطعة للمحفظة مسبقاً';
-      }
-
-      final wSnap = await tx.get(wRef);
-      final curBal = ((wSnap.data()?['balanceSar'] as num?) ?? 0).toDouble();
-      final nextBal = double.parse((curBal + refundSar).toStringAsFixed(2));
-
-      final double nextRemaining = (order.remainingLocal - refundLocal) < 0
-          ? 0.0
-          : roundMoney(order.remainingLocal - refundLocal, order.currency);
-      final double prevRefunded =
-          ((oSnap.data()?['refundedTotalSar'] as num?) ?? order.refundedTotalSar)
-              .toDouble();
-
-      tx.update(r, {
-        'items': updatedItems.map((e) => e.toMap()).toList(),
-        'replacementStatus': 'refunded_to_wallet',
-        'replacementProposal': {
-          ...prop,
-          'resolution': 'refund_wallet',
-          'refundedSar': refundSar,
-          'resolvedAt': Timestamp.now(),
-        },
-        'refundedTotalSar': double.parse((prevRefunded + refundSar).toStringAsFixed(2)),
-        'remainingLocal': nextRemaining,
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-
-      tx.set(wRef, {
-        'userId': order.userId,
-        'balanceSar': nextBal,
-        'lastRefundOrderId': order.id,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-
-      tx.set(txRef, {
-        'userId': order.userId,
-        'type': 'refund',
-        'amountSar': refundSar,
-        'amountLocal': refundLocal,
-        'balanceBeforeSar': curBal,
-        'balanceAfterSar': nextBal,
-        'orderId': order.id,
-        'orderNo': order.orderNo,
-        'note': 'استرداد قطعة نافدة ($oldTitle) — طلب ${order.orderNo}',
+    try {
+      await r.collection('events').add({
+        'status': order.status.key,
+        'at': Timestamp.now(),
         'byName': _email.isNotEmpty ? _email : 'العميل',
-        'createdAt': FieldValue.serverTimestamp(),
+        'note':
+            'استرداد قيمة القطعة النافدة ($oldTitle) بقيمة ${creditedSar.toStringAsFixed(2)} ر.س إلى المحفظة',
       });
-    });
+    } catch (_) {}
 
-    await r.collection('events').add({
-      'status': order.status.key,
-      'at': Timestamp.now(),
-      'byName': _email.isNotEmpty ? _email : 'العميل',
-      'note': 'استرداد قيمة القطعة النافدة ($oldTitle) بقيمة $refundSar ر.س إلى المحفظة',
-    });
-
-    if (Get.isRegistered<NotificationService>()) {
-      await Get.find<NotificationService>().pushUserNotification(
-        targetUid: order.userId,
-        title: 'تم إضافة الاسترداد للمحفظة — ${order.orderNo}',
-        body: 'تمت إضافة $refundSar ر.س إلى محفظتك مقابل القطعة النافدة "$oldTitle".',
-        type: 'wallet',
-        orderId: order.id,
-      );
-    }
+    try {
+      if (Get.isRegistered<NotificationService>()) {
+        await Get.find<NotificationService>().pushUserNotification(
+          targetUid: order.userId,
+          title: 'تم إضافة الاسترداد للمحفظة — ${order.orderNo}',
+          body:
+              'تمت إضافة ${creditedSar.toStringAsFixed(2)} ر.س إلى محفظتك مقابل القطعة النافدة "$oldTitle".',
+          type: 'wallet',
+          orderId: order.id,
+        );
+      }
+    } catch (_) {}
   }
 
   /// إرسال العميل لرابط/بيانات القطعة البديلة مع حساب الفارق تلقائياً.
@@ -1474,27 +1420,62 @@ class OrderService extends GetxService {
     return sigUrl;
   }
 
-  /// حذف وأرشفة الطلب للمدير فقط مع حفظ نسخة في سجل التدقيق والمحذوفات.
+  /// حذف وأرشفة الطلب للمدير فقط مع منع حذف المدفوع، الحفاظ على الأرقام التاريخية، تعطيل التتبع العام، وحذف دفعي آمن.
   Future<void> managerArchiveAndDeleteOrder(Order order, {String reason = ''}) async {
     final docRef = _db.collection('orders').doc(order.id);
     final snap = await docRef.get();
-    final data = snap.data() ?? <String, dynamic>{'orderNo': order.orderNo, 'totalSar': order.totalSar};
+    final data = Map<String, dynamic>.from(
+      snap.data() ?? <String, dynamic>{'orderNo': order.orderNo, 'totalSar': order.totalSar},
+    );
+
+    final double paidTotalLocal =
+        ((data['paidTotalLocal'] as num?)?.toDouble()) ?? order.paidTotalLocal;
+    final double walletUsedSar =
+        ((data['walletUsedSar'] as num?)?.toDouble()) ?? order.walletUsedSar;
+    if (paidTotalLocal > 0.009 || walletUsedSar > 0.009) {
+      throw 'لا يمكن حذف طلب مدفوع — يُرجى إلغاؤه واسترداد مبلغه أولاً';
+    }
+
+    // Ensure orderNo and previousOrderRef are always preserved in deleted_records archive.
+    // previous_order_refs and order_numbers are intentionally NOT deleted so numbers stay reserved.
+    data['orderNo'] = (data['orderNo'] ?? order.orderNo).toString();
+    if ((data['previousOrderRef'] ?? '').toString().isEmpty &&
+        order.previousOrderRef.isNotEmpty) {
+      data['previousOrderRef'] = order.previousOrderRef;
+    }
+
     if (Get.isRegistered<AuditService>()) {
       await Get.find<AuditService>().archiveAndDelete(
         collectionName: 'orders',
         docId: order.id,
         snapshotData: data,
         reason: reason,
-        summary: 'حذف الطلب ${order.orderNo} (بقيمة ${order.totalSar.toStringAsFixed(2)} ر.س)',
+        summary: 'حذف الطلب ${data['orderNo']} (بقيمة ${order.totalSar.toStringAsFixed(2)} ر.س)',
       );
     }
-    for (final sub in ['receipts', 'events', 'messages']) {
+
+    final refsToDelete = <DocumentReference<Map<String, dynamic>>>[];
+    for (final sub in const <String>['receipts', 'events', 'messages']) {
       final subDocs = await docRef.collection(sub).get();
       for (final d in subDocs.docs) {
-        await d.reference.delete();
+        refsToDelete.add(d.reference);
       }
     }
-    await docRef.delete();
+    final String trackingToken = (data['publicTrackingToken'] ?? '').toString().trim();
+    if (trackingToken.isNotEmpty) {
+      refsToDelete.add(_db.collection('public_tracking').doc(trackingToken));
+    }
+    refsToDelete.add(docRef);
+
+    const int chunkSize = 400;
+    for (int i = 0; i < refsToDelete.length; i += chunkSize) {
+      final batch = _db.batch();
+      final end = (i + chunkSize < refsToDelete.length) ? i + chunkSize : refsToDelete.length;
+      for (int j = i; j < end; j++) {
+        batch.delete(refsToDelete[j]);
+      }
+      await batch.commit();
+    }
   }
 
   Future<Coupon?> lookupCoupon(String code) async {

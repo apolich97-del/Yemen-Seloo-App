@@ -125,10 +125,7 @@ class ReceiptService extends GetxService {
               ..sort((a, b) => (b.createdAt ?? DateTime(2000))
                   .compareTo(a.createdAt ?? DateTime(2000)));
             if (!controller.isClosed) controller.add(list);
-            if (list.isEmpty && !startedFallback) {
-              startedFallback = true;
-              startFallback();
-            }
+            // Spark Plan: do NOT trigger fallback on legitimately empty results; only on onError.
           },
           onError: (_) {
             if (!startedFallback) {
@@ -168,6 +165,7 @@ class ReceiptService extends GetxService {
       'source': source,
       'amountLocal': amountLocal,
       'amountSar': amountLocal / (order.exchangeRate == 0 ? 1 : order.exchangeRate),
+      'currency': order.currency.name,
       'refNo': refNo,
       'senderName': senderName,
       'note': note,
@@ -202,7 +200,7 @@ class ReceiptService extends GetxService {
     return Receipt.fromDoc(d.id, d.data());
   }
 
-  /// اعتماد إيصال: خصم المبلغ من المتبقي وتحديث الأرصدة والإيصال.
+  /// اعتماد إيصال: يتحقق صارماً من pending ويخصم ذرياً ويحدّث العميل مرة واحدة (مع تخطّي external_).
   Future<void> approve({
     required Order order,
     required Receipt receipt,
@@ -214,35 +212,192 @@ class ReceiptService extends GetxService {
 
     await _db.runTransaction((tx) async {
       final orderSnap = await tx.get(orderRef);
+      final receiptSnap = await tx.get(receiptRef);
+      if (!orderSnap.exists) throw 'الطلب غير موجود';
+      if (!receiptSnap.exists) throw 'الإيصال غير موجود';
+      final recData = receiptSnap.data() ?? <String, dynamic>{};
+      if ((recData['status'] ?? '').toString() != 'pending') {
+        throw 'تمت مراجعة هذا الإيصال مسبقاً';
+      }
+
       final data = orderSnap.data() ?? <String, dynamic>{};
+      final orderUserId = (data['userId'] ?? order.userId).toString().trim();
+      final bool isExternalCustomer =
+          orderUserId.isEmpty || orderUserId.startsWith('external_');
+      DocumentReference<Map<String, dynamic>>? userRef;
+      DocumentSnapshot<Map<String, dynamic>>? userSnap;
+      if (!isExternalCustomer) {
+        userRef = _db.collection('users').doc(orderUserId);
+        userSnap = await tx.get(userRef);
+      }
+
       final total = (data['totalLocal'] as num?)?.toDouble() ?? order.totalLocal;
+      final totalSar = (data['totalSar'] as num?)?.toDouble() ?? order.totalSar;
       final paid = (data['paidTotalLocal'] as num?)?.toDouble() ?? 0;
-      final paidNow = paid + (markPaidNow ? order.upfrontDueLocal : 0) + receipt.amountLocal;
-      final remaining = total - paidNow;
+      final upfrontDue =
+          (data['upfrontDueLocal'] as num?)?.toDouble() ?? order.upfrontDueLocal;
+      final amountLocal =
+          (recData['amountLocal'] as num?)?.toDouble() ?? receipt.amountLocal;
+      final paidNow = paid + (markPaidNow ? upfrontDue : 0) + amountLocal;
+      final remainingRaw = total - paidNow;
+      final remainingAfter = remainingRaw < 0 ? 0.0 : remainingRaw;
       final payment = Map<String, dynamic>.from(
           (data['payment'] as Map<String, dynamic>?) ?? <String, dynamic>{});
-      if (remaining < 0) {
+      if (remainingRaw < 0) {
         payment['creditLocal'] =
-            (((payment['creditLocal'] as num?)?.toDouble() ?? 0) - remaining);
+            (((payment['creditLocal'] as num?)?.toDouble() ?? 0) - remainingRaw);
       }
+
+      final currentStatus = (data['status'] ?? '').toString();
+      final meetsUpfrontOrFull =
+          remainingAfter <= 0.5 || upfrontDue <= 0 || paidNow >= upfrontDue - 0.5;
+      final bool alreadyCounted = data['totalPurchasedCounted'] == true;
+      final bool shouldCreditUserStats =
+          !isExternalCustomer &&
+          userRef != null &&
+          userSnap != null &&
+          userSnap.exists &&
+          remainingAfter <= 0.5 &&
+          totalSar > 0 &&
+          !alreadyCounted;
 
       tx.update(orderRef, {
         'paidTotalLocal': paidNow,
-        'remainingLocal': remaining < 0 ? 0.0 : remaining,
+        'remainingLocal': remainingAfter,
         'payment': payment,
-        if ((data['status'] as String?) == 'unpaid' ||
-            (data['status'] as String?) == 'verifying')
+        if (meetsUpfrontOrFull &&
+            (currentStatus == 'unpaid' || currentStatus == 'verifying'))
           'status': 'processing',
+        if (shouldCreditUserStats) 'totalPurchasedCounted': true,
         'updatedAt': FieldValue.serverTimestamp(),
       });
 
       tx.update(receiptRef, {
         'status': 'approved',
-        'remainingAfterLocal': remaining < 0 ? 0.0 : remaining,
+        'remainingAfterLocal': remainingAfter,
         'reviewedAt': FieldValue.serverTimestamp(),
         'reviewedBy': reviewer,
       });
+
+      if (shouldCreditUserStats) {
+        tx.update(userRef!, {
+          'hasPaidOrder': true,
+          'totalPurchasedSar': FieldValue.increment(totalSar),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
     });
+  }
+
+  /// إصدار إيصال مباشر من الإدارة/المحاسبة + خصمه من الطلب + تحديث العميل ذرياً في معاملة واحدة.
+  Future<String> createApprovedAndApply({
+    required Order order,
+    required double amountLocal,
+    required String refNo,
+    required String senderName,
+    required String note,
+    String proofUrl = '',
+    String reviewer = '',
+  }) async {
+    if (amountLocal <= 0) throw 'أدخل مبلغاً أكبر من صفر';
+    final orderRef = _db.collection('orders').doc(order.id);
+    final receiptRef = orderRef.collection('receipts').doc();
+    final counterRef = _db.collection('counters').doc('receipts');
+    late String receiptNo;
+
+    await _db.runTransaction((tx) async {
+      final counterSnap = await tx.get(counterRef);
+      final orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists) throw 'الطلب غير موجود';
+
+      final data = orderSnap.data() ?? <String, dynamic>{};
+      final orderUserId = (data['userId'] ?? order.userId).toString().trim();
+      final bool isExternalCustomer =
+          orderUserId.isEmpty || orderUserId.startsWith('external_');
+      DocumentReference<Map<String, dynamic>>? userRef;
+      DocumentSnapshot<Map<String, dynamic>>? userSnap;
+      if (!isExternalCustomer) {
+        userRef = _db.collection('users').doc(orderUserId);
+        userSnap = await tx.get(userRef);
+      }
+
+      final nextNo = ((counterSnap.data()?['value'] as num?)?.toInt() ?? 0) + 1;
+      receiptNo = 'RCP-${nextNo.toString().padLeft(4, '0')}';
+
+      final rate = ((data['exchangeRate'] as num?)?.toDouble() ?? order.exchangeRate);
+      final safeRate = rate == 0 ? 1.0 : rate;
+      final total = (data['totalLocal'] as num?)?.toDouble() ?? order.totalLocal;
+      final totalSar = (data['totalSar'] as num?)?.toDouble() ?? order.totalSar;
+      final paid = (data['paidTotalLocal'] as num?)?.toDouble() ?? 0;
+      final upfrontDue =
+          (data['upfrontDueLocal'] as num?)?.toDouble() ?? order.upfrontDueLocal;
+      final paidNow = paid + amountLocal;
+      final remainingRaw = total - paidNow;
+      final remainingAfter = remainingRaw < 0 ? 0.0 : remainingRaw;
+
+      final payment = Map<String, dynamic>.from(
+          (data['payment'] as Map<String, dynamic>?) ?? <String, dynamic>{});
+      if (remainingRaw < 0) {
+        payment['creditLocal'] =
+            (((payment['creditLocal'] as num?)?.toDouble() ?? 0) - remainingRaw);
+      }
+
+      final currentStatus = (data['status'] ?? '').toString();
+      final meetsUpfrontOrFull =
+          remainingAfter <= 0.5 || upfrontDue <= 0 || paidNow >= upfrontDue - 0.5;
+      final bool alreadyCounted = data['totalPurchasedCounted'] == true;
+      final bool shouldCreditUserStats =
+          !isExternalCustomer &&
+          userRef != null &&
+          userSnap != null &&
+          userSnap.exists &&
+          remainingAfter <= 0.5 &&
+          totalSar > 0 &&
+          !alreadyCounted;
+
+      final currencyKey = (data['currency'] ?? order.currency.name).toString();
+
+      tx.set(counterRef, {'value': nextNo}, SetOptions(merge: true));
+      tx.set(receiptRef, <String, dynamic>{
+        'receiptNo': receiptNo,
+        'orderId': order.id,
+        'orderNo': (data['orderNo'] ?? order.orderNo).toString(),
+        'customerId': orderUserId,
+        'status': 'approved',
+        'source': 'admin',
+        'currency': currencyKey,
+        'amountLocal': amountLocal,
+        'amountSar': amountLocal / safeRate,
+        'refNo': refNo.trim().isEmpty ? receiptNo : refNo.trim(),
+        'senderName': senderName.trim(),
+        'note': note.trim(),
+        'proofUrl': proofUrl,
+        'remainingAfterLocal': remainingAfter,
+        'reviewedBy': reviewer,
+        'reviewedAt': FieldValue.serverTimestamp(),
+        'verification': <String, dynamic>{},
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      tx.update(orderRef, {
+        'paidTotalLocal': paidNow,
+        'remainingLocal': remainingAfter,
+        'payment': payment,
+        if (meetsUpfrontOrFull &&
+            (currentStatus == 'unpaid' || currentStatus == 'verifying'))
+          'status': 'processing',
+        if (shouldCreditUserStats) 'totalPurchasedCounted': true,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      if (shouldCreditUserStats) {
+        tx.update(userRef!, {
+          'hasPaidOrder': true,
+          'totalPurchasedSar': FieldValue.increment(totalSar),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    });
+
+    return receiptNo;
   }
 
   /// رفض إيصال دون تعديل الأرصدة.

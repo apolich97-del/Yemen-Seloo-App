@@ -340,7 +340,7 @@ class _FinancialReportsTabState extends State<FinancialReportsTab> {
   @override
   Widget build(BuildContext context) {
     return RoleGuard(
-      allow: const ['manager', 'accounting'],
+      allow: const ['manager', 'admin', 'owner', 'accounting', 'accountant'],
       child: StreamBuilder<List<Order>>(
         stream: allOrdersStream(limit: 400),
         builder: (context, snap) {

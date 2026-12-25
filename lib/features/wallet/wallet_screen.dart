@@ -226,7 +226,7 @@ class WalletScreen extends StatelessWidget {
                   }
                   return Column(
                     children: moves.map((m) {
-                  final credit = m.type == 'credit';
+                  final credit = m.type == 'credit' || m.type == 'refund';
                   return Container(
                     margin: const EdgeInsets.only(bottom: 8),
                     padding: const EdgeInsets.all(12),

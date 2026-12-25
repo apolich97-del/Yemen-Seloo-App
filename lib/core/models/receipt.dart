@@ -15,6 +15,7 @@ class Receipt {
 
   final double amountLocal;
   final double amountSar;
+  final String currency;
   final String refNo;
   final String senderName;
   final String note;
@@ -35,6 +36,7 @@ class Receipt {
     this.source = 'customer',
     this.amountLocal = 0,
     this.amountSar = 0,
+    this.currency = '',
     this.refNo = '',
     this.senderName = '',
     this.note = '',
@@ -66,6 +68,7 @@ class Receipt {
         source: (m['source'] ?? 'customer') as String,
         amountLocal: (m['amountLocal'] as num?)?.toDouble() ?? 0,
         amountSar: (m['amountSar'] as num?)?.toDouble() ?? 0,
+        currency: (m['currency'] ?? '').toString(),
         refNo: (m['refNo'] ?? '') as String,
         senderName: (m['senderName'] ?? '') as String,
         note: (m['note'] ?? '') as String,

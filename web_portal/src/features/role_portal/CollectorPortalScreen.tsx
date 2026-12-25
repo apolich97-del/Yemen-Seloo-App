@@ -133,7 +133,7 @@ export const CollectorPortalScreen: React.FC<{ profile: VerifiedStaffProfile }> 
     setErr('');
     setMsg('');
     try {
-      const nextStatus = driverId ? 'out_for_delivery' : 'collected_bag';
+      const nextStatus = driverId ? 'outForDelivery' : 'processing';
       await updateDoc(doc(fb.db, 'orders', r.orderId), {
         bagCode,
         collectorId: profile.uid,
@@ -162,7 +162,7 @@ export const CollectorPortalScreen: React.FC<{ profile: VerifiedStaffProfile }> 
         <div>
           <h1 className="text-lg font-black">بوابة المجمّع (Collector Portal)</h1>
           <p className="text-xs text-slate-500">
-            متوافق 100% مع <code className="font-mono">CollectorOrderScreen</code> (<code className="font-mono">bagCode</code> / <code className="font-mono">collectorId</code> / <code className="font-mono">collected_bag</code> / <code className="font-mono">out_for_delivery</code>).
+            متوافق 100% مع <code className="font-mono">CollectorOrderScreen</code> (<code className="font-mono">bagCode</code> / <code className="font-mono">collectorId</code> / <code className="font-mono">processing</code> / <code className="font-mono">outForDelivery</code>).
           </p>
         </div>
         <button type="button" onClick={load} className="inline-flex items-center gap-1 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold">

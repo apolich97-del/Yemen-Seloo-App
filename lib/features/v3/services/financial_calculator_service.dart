@@ -110,32 +110,66 @@ class FinancialCalculatorService {
       'receiptImageUrl': receiptImageUrl,
       'verifiedByUid': verifiedByUid,
       'status': status,
+      'isHistorical': isHistorical,
+      'statsCounted': false,
       'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
-
-    if (!isHistorical) {
-      final now = DateTime.now().toUtc();
-      final dateKey =
-          '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-      await _db.collection('daily_stats').doc(dateKey).set(<String, dynamic>{
-      'date': dateKey,
-      'settlementsCount': FieldValue.increment(1),
-      'totalCollectedYer': FieldValue.increment(totalCollectedYer),
-      'ordersSettledCount': FieldValue.increment(orderIds.length),
-      'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-    }
-
+    // daily_stats is now incremented atomically ONLY when settled (status == 'settled').
     return ref.id;
   }
 
+  /// Settlement cutoff protecting legacy pending docs created before IMP-HOTFIX-FINANCE
+  /// (those already incremented daily_stats at submit time).
+  static final DateTime kStatsCountedCutoffUtc = DateTime.utc(2026, 12, 25, 22, 45, 0);
+
   Future<void> verifyCashSettlement(String settlementId, String verifierUid) async {
-    await _db.collection('cash_settlements').doc(settlementId).update(<String, dynamic>{
-      'status': 'verified',
-      'verifiedByUid': verifierUid,
-      'verifiedAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
+    final ref = _db.collection('cash_settlements').doc(settlementId);
+    final now = DateTime.now().toUtc();
+    final dateKey =
+        '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final statsRef = _db.collection('daily_stats').doc(dateKey);
+
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      if (!snap.exists) throw 'التسوية غير موجودة';
+      final d = snap.data() ?? <String, dynamic>{};
+      final currentStatus = (d['status'] ?? '').toString();
+      if (currentStatus == 'settled' || currentStatus == 'verified') {
+        return; // already finalized
+      }
+      final bool isHistorical = d['isHistorical'] == true;
+      final bool alreadyCounted = d['statsCounted'] == true;
+      final dynamic createdRaw = d['createdAt'];
+      final DateTime? createdAtUtc = createdRaw is Timestamp ? createdRaw.toDate().toUtc() : null;
+      final bool hasExplicitFlag = d.containsKey('statsCounted');
+      final bool isLegacyPreFix = !hasExplicitFlag &&
+          (createdAtUtc == null || createdAtUtc.isBefore(kStatsCountedCutoffUtc));
+      final bool shouldIncrementStats =
+          !isHistorical && !alreadyCounted && !isLegacyPreFix;
+
+      final double totalCollectedYer = (d['totalCollectedYer'] as num?)?.toDouble() ?? 0.0;
+      final List<dynamic> orderIds = (d['orderIds'] as List?) ?? const <dynamic>[];
+
+      tx.update(ref, <String, dynamic>{
+        'status': 'settled',
+        'statsCounted': true,
+        'verifiedByUid': verifierUid,
+        'settledByUid': verifierUid,
+        'verifiedAt': FieldValue.serverTimestamp(),
+        'settledAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      if (shouldIncrementStats) {
+        tx.set(statsRef, <String, dynamic>{
+          'date': dateKey,
+          'settlementsCount': FieldValue.increment(1),
+          'totalCollectedYer': FieldValue.increment(totalCollectedYer),
+          'ordersSettledCount': FieldValue.increment(orderIds.length),
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
     });
   }
 

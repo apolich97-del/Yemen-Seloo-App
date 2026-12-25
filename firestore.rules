@@ -155,8 +155,8 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin() || hasAnyRole(['cs', 'support']));
-      allow list: if isAdmin() || hasAnyRole(['cs', 'support']);
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin() || isAccountant() || hasAnyRole(['cs', 'support']));
+      allow list: if isAdmin() || isAccountant() || hasAnyRole(['cs', 'support']);
       allow create: if isSignedIn() && request.auth.uid == userId && (
         (request.resource.data.get('role', 'customer') == 'customer'
           && request.resource.data.get('isActive', true) == true
@@ -186,10 +186,6 @@ service cloud.firestore {
           'accounting','accountant'
         ]
       );
-      // V14.9.4B-1: السماح للمحاسب بزيادة totalPurchasedSar فقط عند اكتمال سداد الطلب
-      allow update: if isAccountant()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['totalPurchasedSar', 'updatedAt'])
-        && request.resource.data.get('totalPurchasedSar', 0) >= resource.data.get('totalPurchasedSar', 0);
       // يُسمح للمالك بتحديث fcmToken و deviceTokens الخاصة به فقط (بحد أقصى 5 توكنات) مع حظر كافة الحقول الحساسة.
       allow update: if isSignedIn() && request.auth.uid == userId && (
         (!request.resource.data.diff(resource.data).affectedKeys().hasAny([
@@ -282,9 +278,10 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['userId', 'customerEmail', 'claimedAt', 'updatedAt'])
         && request.resource.data.userId == me();
+      // رفع إثبات الدفع (unpaid / verifying فقط — دون إلغاء)
       allow update: if auth() && resource.data.userId == me()
         && resource.data.status in ['unpaid','verifying']
-        && request.resource.data.status in ['unpaid','verifying','cancelled']
+        && request.resource.data.status in ['unpaid','verifying']
         && request.resource.data.userId == resource.data.userId
         && request.resource.data.totalSar == resource.data.totalSar
         && request.resource.data.exchangeRate == resource.data.exchangeRate
@@ -292,10 +289,17 @@ service cloud.firestore {
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
              'courierPhone', 'isHistorical', 'historicalDate', 'previousOrderRef',
              'previousOrderRefNormalized', 'historicalNotes', 'paymentMethodInitial',
-             'sourceChannel', 'skippedInDailyStats', 'manualTotalLocalOverride', 'skuLast4List'
+             'sourceChannel', 'skippedInDailyStats', 'manualTotalLocalOverride', 'skuLast4List',
+             'totalPurchasedCounted'
            ])
         && (request.resource.data.status != 'verifying'
             || proofOk(request.resource.data.payment, dueOf(resource.data)));
+      // إلغاء العميل لطلب unpaid/verifying فقط (مطابق تماماً لحقول _CancelCard) — إلغاء processing يتم عبر Worker في 4B-1.2
+      allow update: if auth() && resource.data.userId == me()
+        && resource.data.status in ['unpaid','verifying']
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'cancelReason', 'cancelledAt', 'cancelledBy', 'updatedAt']);
       // تسجيل إرسال استمارة واتساب وصورة الملخص
       allow update: if auth() && resource.data.userId == me()
         && request.resource.data.diff(resource.data).affectedKeys()
@@ -345,7 +349,7 @@ service cloud.firestore {
 
       // صلاحيات الطاقم المقسمة بدقة حسب الدور:
       allow update: if isManager();
-      allow update: if hasRole('accounting')
+      allow update: if isAccountant()
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['status', 'payment', 'paidTotalLocal', 'remainingLocal', 'upfrontDueLocal',
                        'refunds', 'refundedTotalSar', 'editingLocked', 'approvedAt', 'approvedByName',
@@ -353,7 +357,7 @@ service cloud.firestore {
                        'isHistorical', 'historicalDate', 'previousOrderRef', 'previousOrderRefNormalized',
                        'historicalNotes', 'paymentMethodInitial', 'sourceChannel',
                        'skippedInDailyStats', 'manualTotalLocalOverride', 'skuLast4List',
-                       'timeline', 'updatedAt']);
+                       'totalPurchasedCounted', 'timeline', 'updatedAt']);
       allow update: if roleOf() in ['shipping', 'courier']
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['status', 'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
@@ -606,7 +610,7 @@ service cloud.firestore {
         && request.resource.data.status == 'pending'
         && request.resource.data.amountSar is number
         && request.resource.data.amountSar > 0;
-      allow update: if isManager() || hasRole('accounting');
+      allow update: if isAdmin() || isAccountant();
       allow delete: if isManager();
     }
     match /reviews/{r} {
@@ -663,19 +667,19 @@ service cloud.firestore {
     }
     match /ksa_shipping_carriers/{id} {
       allow read: if staff();
-      allow create, update: if hasAnyRole(['manager', 'shipping', 'gov_shipping', 'accounting']);
+      allow create, update: if isAdmin() || isAccountant() || hasAnyRole(['shipping', 'gov_shipping']);
       allow delete: if isManager();
     }
 
     match /ksa_shipping_trips/{id} {
       allow read: if staff();
-      allow create, update: if hasAnyRole(['manager', 'shipping', 'gov_shipping', 'accounting']);
+      allow create, update: if isAdmin() || isAccountant() || hasAnyRole(['shipping', 'gov_shipping']);
       allow delete: if isManager();
     }
 
     match /accounting_expenses/{id} {
       allow read: if staff();
-      allow create, update: if hasAnyRole(['manager', 'accounting', 'shipping', 'gov_shipping']);
+      allow create, update: if isAdmin() || isAccountant() || hasAnyRole(['shipping', 'gov_shipping']);
       allow delete: if isManager();
     }
 
@@ -801,9 +805,26 @@ service cloud.firestore {
     }
     match /security_logs/{id} {
       allow read: if isAdmin();
-      allow create: if (isAdmin() || isAccountant())
-        && request.resource.data.actorUid == me()
-        && request.resource.data.type is string;
+      allow create: if (
+          (isAdmin() || isAccountant())
+          && request.resource.data.actorUid == me()
+          && request.resource.data.type is string
+        ) || (
+          isActiveUser()
+          && hasAnyRole(['cs', 'support', 'cs_manager'])
+          && request.resource.data.actorUid == me()
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.type in [
+            'admin_manual_phone_verify',
+            'admin_toggle_user_active',
+            'admin_toggle_vip_delegate',
+            'support_request_updated',
+            'support_request_resolved',
+            'pricing_request_claimed',
+            'pricing_request_priced',
+            'cs_note_added'
+          ]
+        );
       allow update, delete: if false;
     }
 

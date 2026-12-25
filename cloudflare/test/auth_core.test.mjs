@@ -6,6 +6,7 @@ import {
   LOCKOUT_MS,
   computeArabicSimilarity,
   evaluateEnsureVerifyCode,
+  evaluateOosWalletRefund,
   evaluateSmartResetPolicy,
   evaluateThrottle,
   generateHexSecret,
@@ -139,4 +140,92 @@ test('evaluateEnsureVerifyCode rejects missing phone, reuses valid 4-digit code,
   const gen = evaluateEnsureVerifyCode({ phone: '771234567', verifyCode: '' });
   assert.equal(gen.action, 'generate');
   assert.equal(gen.phone, '967771234567');
+});
+
+test('evaluateOosWalletRefund authorizes owner/staff, ignores spoofed amounts, and enforces idempotency', () => {
+  const baseOrder = {
+    orderNo: 'YS-2005',
+    userId: 'cust_123',
+    exchangeRate: 140,
+    remainingLocal: 7000,
+    refundedTotalSar: 0,
+    replacementStatus: 'pending_customer',
+    replacementProposal: {
+      targetIndex: 0,
+      oldTitle: 'فستان أزرق',
+      oldTotalSar: 45.5,
+    },
+    items: [{ title: 'فستان أزرق', qty: 1, stockStatus: 'oos' }],
+  };
+
+  // Unauthorized caller rejected
+  const denied = evaluateOosWalletRefund({
+    orderId: 'ord_99',
+    orderData: baseOrder,
+    callerUid: 'other_user',
+    callerRole: 'customer',
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.status, 403);
+
+  // External customer rejected
+  const ext = evaluateOosWalletRefund({
+    orderId: 'ord_99',
+    orderData: { ...baseOrder, userId: 'external_967771112223' },
+    callerUid: 'staff_1',
+    callerRole: 'accounting',
+  });
+  assert.equal(ext.ok, false);
+  assert.equal(ext.status, 400);
+
+  // Owner succeeds with authoritative amount (ignores any spoofed client amount)
+  const ok = evaluateOosWalletRefund({
+    orderId: 'ord_99',
+    orderData: baseOrder,
+    callerUid: 'cust_123',
+    callerRole: 'customer',
+    nowIso: '2026-12-25T23:00:00.000Z',
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.creditedNow, true);
+  assert.equal(ok.txId, 'ord_99_oos_refund');
+  assert.equal(ok.refundSar, 45.5);
+  assert.equal(ok.refundLocal, 6370);
+  assert.equal(ok.nextRemainingLocal, 630);
+  assert.equal(ok.nextRefundedTotalSar, 45.5);
+  assert.equal(ok.updatedItems[0].stockStatus, 'refunded');
+
+  // Repeat / parallel call is idempotent
+  const dup = evaluateOosWalletRefund({
+    orderId: 'ord_99',
+    orderData: { ...baseOrder, replacementStatus: 'refunded_to_wallet' },
+    callerUid: 'cust_123',
+    callerRole: 'customer',
+  });
+  assert.equal(dup.ok, true);
+  assert.equal(dup.idempotent, true);
+  assert.equal(dup.creditedNow, false);
+  assert.equal(dup.txId, 'ord_99_oos_refund');
+
+  // Existing deterministic tx doc also prevents double credit even if order status stale
+  const dupTx = evaluateOosWalletRefund({
+    orderId: 'ord_99',
+    orderData: baseOrder,
+    callerUid: 'cust_123',
+    callerRole: 'customer',
+    existingTx: { amountSar: 45.5 },
+  });
+  assert.equal(dupTx.ok, true);
+  assert.equal(dupTx.idempotent, true);
+  assert.equal(dupTx.creditedNow, false);
+
+  // Non-pending status rejected
+  const notPending = evaluateOosWalletRefund({
+    orderId: 'ord_99',
+    orderData: { ...baseOrder, replacementStatus: 'pending_admin' },
+    callerUid: 'cust_123',
+    callerRole: 'customer',
+  });
+  assert.equal(notPending.ok, false);
+  assert.equal(notPending.status, 409);
 });

@@ -522,4 +522,16 @@ class AuthWorkerService {
         },
         requireAuth: true,
       );
+
+  // ── 6) استرداد قيمة قطعة نافدة (OOS) للمحفظة عبر Worker ──────────────────
+  Future<AuthWorkerResponse> walletOosRefund({
+    required String orderId,
+  }) =>
+      _post(
+        '/wallet-oos-refund',
+        <String, dynamic>{
+          'orderId': orderId.trim(),
+        },
+        requireAuth: true,
+      );
 }
