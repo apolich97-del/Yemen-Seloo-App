@@ -280,7 +280,7 @@ class ReceiptService extends GetxService {
       });
 
       if (shouldCreditUserStats) {
-        tx.update(userRef!, {
+        tx.update(userRef, {
           'hasPaidOrder': true,
           'totalPurchasedSar': FieldValue.increment(totalSar),
           'updatedAt': FieldValue.serverTimestamp(),
@@ -389,7 +389,7 @@ class ReceiptService extends GetxService {
         'updatedAt': FieldValue.serverTimestamp(),
       });
       if (shouldCreditUserStats) {
-        tx.update(userRef!, {
+        tx.update(userRef, {
           'hasPaidOrder': true,
           'totalPurchasedSar': FieldValue.increment(totalSar),
           'updatedAt': FieldValue.serverTimestamp(),
