@@ -18,6 +18,8 @@ import { CsManagerDashboard } from './CsManagerDashboard';
 import { CsWorkspaceScreen } from './CsWorkspaceScreen';
 import { MyWarningsDirectivesScreen } from './MyWarningsDirectivesScreen';
 import { OrderJourneyScreen } from './OrderJourneyScreen';
+import { OrderProfitabilityScreen } from './OrderProfitabilityScreen';
+import { AccountingExpensesScreen } from './AccountingExpensesScreen';
 import { StaffGuideWebScreen } from './StaffGuideWebScreen';
 import { MasterShipmentsScreen } from './MasterShipmentsScreen';
 import { ReceiptsApprovalScreen } from './ReceiptsApprovalScreen';
@@ -98,6 +100,10 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
               );
             case 'bankRefunds':
               return <BankRefundsScreen profile={profile} />;
+            case 'accountingExpenses':
+              return <AccountingExpensesScreen profile={profile} />;
+            case 'orderProfitability':
+              return <OrderProfitabilityScreen profile={profile} />;
             case 'customerDebts':
               return (
                 <CustomerDebtsScreen
@@ -147,7 +153,8 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
             case 'v3ops':
               return (
                 <V3OperationsHub
-                  onBack={() => navigate('masterShipments')}
+                  isAdminUser={profile.isAdmin}
+                  onBack={() => navigate('adminStats')}
                   onOpenTrackingToken={onOpenTrackingToken}
                   onOpenSupportRequests={() => navigate('supportRequests')}
                   onOpenNotificationSettings={() => navigate('notificationSettings')}

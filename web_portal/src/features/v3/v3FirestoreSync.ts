@@ -336,15 +336,22 @@ export async function createMasterShipmentV3(input: {
 
 export async function saveOrderFinancialV3(
   summary: V3OrderFinancialSummary,
+  actorUid?: string,
 ): Promise<void> {
   const ctx = getSparkFirebase();
   if (!ctx) return;
+  const uid = actorUid || ctx.auth.currentUser?.uid || '';
+  const payload: Record<string, unknown> = {
+    ...summary,
+    updatedAt: serverTimestamp(),
+  };
+  if (summary.isFinancialLocked && uid) {
+    payload.lockedByUid = uid;
+    payload.lockedAt = serverTimestamp();
+  }
   await setDoc(
     doc(ctx.db, 'order_financials', summary.orderId),
-    {
-      ...summary,
-      updatedAt: serverTimestamp(),
-    },
+    payload,
     { merge: true },
   );
 }

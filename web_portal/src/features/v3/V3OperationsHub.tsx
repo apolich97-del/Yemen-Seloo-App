@@ -72,6 +72,7 @@ interface V3OperationsHubProps {
   onOpenNotificationSettings?: () => void;
   onOpenHistoricalOrders?: () => void;
   onOpenCustomerDebts?: () => void;
+  isAdminUser?: boolean;
 }
 
 type HubSection = 'splitter' | 'sorting' | 'tracking' | 'finance' | 'settings';
@@ -83,6 +84,7 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
   onOpenNotificationSettings,
   onOpenHistoricalOrders,
   onOpenCustomerDebts,
+  isAdminUser = false,
 }) => {
   const [section, setSection] = useState<HubSection>('splitter');
   const [sparkUser, setSparkUser] = useState<User | null>(null);
@@ -312,13 +314,14 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
     }
   };
 
-  const navItems: Array<{ id: HubSection; label: string; icon: React.ElementType }> = [
+  const allNavItems: Array<{ id: HubSection; label: string; icon: React.ElementType }> = [
     { id: 'splitter', label: 'المقسّم الذكي والكوبونات', icon: Layers },
     { id: 'sorting', label: 'الفرز الموزع (Limit 50)', icon: PackageSearch },
     { id: 'tracking', label: 'الرحلات والتتبع العام', icon: Truck },
     { id: 'finance', label: 'الخزينة والمخزون المحلي', icon: Calculator },
     { id: 'settings', label: 'إعدادات Spark و R2', icon: Settings2 },
   ];
+  const navItems = allNavItems.filter((item) => item.id !== 'finance' || isAdminUser);
 
   const sparkConfigured = Boolean(getSparkFirebase());
 
@@ -914,7 +917,12 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
             </div>
           )}
 
-          {section === 'finance' && (
+          {section === 'finance' && !isAdminUser && (
+            <div className="rounded-xl border border-rose-300 bg-rose-50 dark:bg-rose-950/30 p-5 text-xs font-bold text-rose-700 dark:text-rose-200">
+              تبويب الأرباح والخزينة محصور بالمدير الأعلى فقط.
+            </div>
+          )}
+          {section === 'finance' && isAdminUser && (
             <div className="space-y-6">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
                 <h2 className="text-base font-bold">حاسبة الأرباح وفروق الصرف (FX Variance)</h2>
@@ -1003,7 +1011,7 @@ export const V3OperationsHub: React.FC<V3OperationsHubProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        void saveOrderFinancialV3(finSummary).then(() =>
+                        void saveOrderFinancialV3(finSummary, sparkUser?.uid).then(() =>
                           setStatusMessage(`تم حفظ البيانات المالية للطلب ${finSummary.orderId}`),
                         )
                       }

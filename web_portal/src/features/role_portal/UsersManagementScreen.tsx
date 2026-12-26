@@ -46,6 +46,8 @@ interface UserRow {
   phoneNormalized: string;
   email: string;
   role: string;
+  roles: string[];
+  bikeOwnership: 'own' | 'company' | '';
   customerTier: string;
   isScannerUnlocked: boolean;
   totalPurchasedSar: number;
@@ -69,6 +71,11 @@ function mapUserDoc(uid: string, d: Record<string, unknown>): UserRow {
     phoneNormalized: String(d.phoneNormalized ?? ''),
     email: String(d.email ?? ''),
     role: String(d.role ?? 'customer'),
+    roles: Array.isArray(d.roles) ? d.roles.map((r) => String(r).toLowerCase()) : [],
+    bikeOwnership:
+      d.bikeOwnership === 'own' || d.bikeOwnership === 'company'
+        ? d.bikeOwnership
+        : '',
     customerTier: String(d.customerTier ?? 'regular'),
     isScannerUnlocked: d.isScannerUnlocked === true,
     totalPurchasedSar: Number(d.totalPurchasedSar ?? 0),
@@ -92,6 +99,7 @@ export const UsersManagementScreen: React.FC<UsersManagementScreenProps> = ({
   const [error, setError] = useState('');
   const [tempPins, setTempPins] = useState<Record<string, { pin: string; phone: string; expiresInSec: number }>>({});
   const [busyUid, setBusyUid] = useState<string | null>(null);
+  const [bikeFilter, setBikeFilter] = useState<'all' | 'own' | 'company' | 'unset'>('all');
 
   const canSeeVerifyCode = profile.isAdmin || profile.isCs;
 
@@ -282,6 +290,64 @@ export const UsersManagementScreen: React.FC<UsersManagementScreenProps> = ({
     }
   };
 
+  const handleUpdateBikeOwnership = async (
+    row: UserRow,
+    nextVal: 'own' | 'company' | '',
+  ) => {
+    if (!profile.isAdmin) return;
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setBusyUid(row.uid);
+    setError('');
+    setMessage('');
+    try {
+      const firestoreVal = nextVal === 'own' || nextVal === 'company' ? nextVal : null;
+      await updateDoc(doc(fb.db, 'users', row.uid), {
+        bikeOwnership: firestoreVal,
+        bikeOwnershipUpdatedAt: serverTimestamp(),
+        bikeOwnershipUpdatedBy: profile.uid,
+        updatedAt: serverTimestamp(),
+      });
+      await writeSecurityLog(fb.db, {
+        type: 'bike_ownership_updated',
+        actorUid: profile.uid,
+        uid: row.uid,
+        details: {
+          previousValue: row.bikeOwnership || null,
+          bikeOwnership: firestoreVal,
+          role: row.role,
+        },
+      });
+      setRows((prev) =>
+        prev.map((r) => (r.uid === row.uid ? { ...r, bikeOwnership: nextVal } : r)),
+      );
+      setMessage(
+        nextVal === 'own'
+          ? `تم ضبط ملكية دراجة ${row.name}: دراجة خاصة بالمندوب.`
+          : nextVal === 'company'
+            ? `تم ضبط ملكية دراجة ${row.name}: دراجة تابعة للشركة.`
+            : `تم مسح ملكية دراجة ${row.name}.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحديث ملكية الدراجة');
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const isCourierOrDriver = (r: UserRow) =>
+    r.role === 'courier' ||
+    r.role === 'driver' ||
+    r.roles.includes('courier') ||
+    r.roles.includes('driver');
+
+  const visibleRows = rows.filter((r) => {
+    if (bikeFilter === 'all') return true;
+    if (!isCourierOrDriver(r)) return false;
+    if (bikeFilter === 'unset') return !r.bikeOwnership;
+    return r.bikeOwnership === bikeFilter;
+  });
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -349,6 +415,17 @@ export const UsersManagementScreen: React.FC<UsersManagementScreenProps> = ({
           placeholder="أدخل نص البحث أو اتركه فارغاً لآخر 30 مستخدماً"
           className="flex-1 min-w-[200px] rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 text-sm"
         />
+        <select
+          value={bikeFilter}
+          onChange={(e) => setBikeFilter(e.target.value as 'all' | 'own' | 'company' | 'unset')}
+          className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-bold"
+          title="تصفية ملكية الدراجة للمندوبين"
+        >
+          <option value="all">كل المستخدمين</option>
+          <option value="own">مندوب: دراجة خاصة</option>
+          <option value="company">مندوب: دراجة شركة</option>
+          <option value="unset">مندوب: غير محددة</option>
+        </select>
         <button
           type="submit"
           disabled={loading}
@@ -371,8 +448,9 @@ export const UsersManagementScreen: React.FC<UsersManagementScreenProps> = ({
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        {rows.map((row) => {
+        {visibleRows.map((row) => {
           const pinInfo = tempPins[row.uid];
+          const isRider = isCourierOrDriver(row);
           const isVip = row.customerTier === 'vip_delegate' || row.isScannerUnlocked;
           const waPhone = normalizeYemenPhoneDigits(pinInfo?.phone || row.phone);
           return (
@@ -397,6 +475,23 @@ export const UsersManagementScreen: React.FC<UsersManagementScreenProps> = ({
                         VIP
                       </span>
                     )}
+                    {isRider && (
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                          row.bikeOwnership === 'company'
+                            ? 'bg-sky-100 text-sky-900 dark:bg-sky-900/40 dark:text-sky-200'
+                            : row.bikeOwnership === 'own'
+                              ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-200'
+                              : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {row.bikeOwnership === 'company'
+                          ? 'دراجة تابعة للشركة'
+                          : row.bikeOwnership === 'own'
+                            ? 'دراجة خاصة بالمندوب'
+                            : 'ملكية الدراجة غير محددة'}
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5">
                     {row.phone || 'بدون جوال'} · {row.email || 'بدون بريد'}
@@ -416,6 +511,26 @@ export const UsersManagementScreen: React.FC<UsersManagementScreenProps> = ({
                   <div className="col-span-2">
                     رمز التوثيق (<code className="font-mono">verifyCode</code>):{' '}
                     <b className="font-mono">{row.verifyCode || '—'}</b>
+                  </div>
+                )}
+                {isRider && profile.isAdmin && (
+                  <div className="col-span-2 flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200 dark:border-slate-700 mt-1">
+                    <span className="font-bold">ملكية الدراجة:</span>
+                    <select
+                      value={row.bikeOwnership}
+                      disabled={busyUid === row.uid}
+                      onChange={(e) =>
+                        void handleUpdateBikeOwnership(
+                          row,
+                          e.target.value as 'own' | 'company' | '',
+                        )
+                      }
+                      className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-bold"
+                    >
+                      <option value="">غير محددة</option>
+                      <option value="own">دراجة خاصة بالمندوب (own)</option>
+                      <option value="company">دراجة تابعة للشركة (company)</option>
+                    </select>
                   </div>
                 )}
               </div>

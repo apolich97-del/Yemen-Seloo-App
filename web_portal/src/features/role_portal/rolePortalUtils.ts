@@ -20,6 +20,8 @@ export type RolePortalScreenKey =
   | 'cashSettlements'
   | 'customerDebts'
   | 'bankRefunds'
+  | 'accountingExpenses'
+  | 'orderProfitability'
   | 'csManagerDashboard'
   | 'csWorkspace'
   | 'myWarnings'
@@ -123,11 +125,14 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'systemLimits':
     case 'notificationSettings':
     case 'phoneVerification':
+    case 'orderProfitability':
+    case 'v3ops':
       return 'admin';
     case 'receiptsApproval':
     case 'cashSettlements':
     case 'customerDebts':
     case 'bankRefunds':
+    case 'accountingExpenses':
       return 'accountant';
     case 'csManagerDashboard':
       return 'cs_manager';
@@ -142,7 +147,6 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'masterShipments':
     case 'sortingAssignment':
     case 'collectorPortal':
-    case 'v3ops':
       return 'ops';
   }
 }
@@ -153,6 +157,9 @@ export function canAccessScreen(
 ): boolean {
   if (!profile || !profile.isActive) return false;
   if (profile.isAdmin) return true;
+  if (screen === 'orderProfitability' || screen === 'v3ops') {
+    return false;
+  }
   if (screen === 'staffGuides') {
     return profile.allowedPortals.length > 0;
   }
@@ -298,6 +305,11 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   order_correction_assigned: 'إسناد مهمة تصحيح طلب',
   order_correction_unassigned: 'إلغاء إسناد تصحيح طلب',
   order_items_edited: 'تعديل أصناف طلب وإعادة تسعيره',
+  financial_locked: 'قفل السجل المالي لطلب',
+  financial_unlocked: 'فك قفل السجل المالي لطلب',
+  accounting_expense_created: 'إضافة مصروف محاسبي',
+  accounting_expense_updated: 'تعديل مصروف محاسبي',
+  bike_ownership_updated: 'تحديث ملكية دراجة المندوب',
 };
 
 export const CANCELLATION_CHANNEL_LABELS: Record<string, string> = {

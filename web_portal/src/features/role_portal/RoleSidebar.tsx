@@ -52,6 +52,8 @@ const SECTIONS: SidebarSection[] = [
       { key: 'systemLimits', label: 'حدود النظام', icon: <Sliders className="h-4 w-4" /> },
       { key: 'notificationSettings', label: 'إعدادات الإشعارات', icon: <Bell className="h-4 w-4" /> },
       { key: 'phoneVerification', label: 'توثيق الهواتف', icon: <PhoneCall className="h-4 w-4" /> },
+      { key: 'orderProfitability', label: 'ربحية الشحنات والطلبات', icon: <DollarSign className="h-4 w-4" /> },
+      { key: 'v3ops', label: 'مركز V3.1 (إدارة)', icon: <Layers className="h-4 w-4" /> },
     ],
   },
   {
@@ -63,6 +65,7 @@ const SECTIONS: SidebarSection[] = [
       { key: 'cashSettlements', label: 'التسويات النقدية', icon: <Wallet className="h-4 w-4" /> },
       { key: 'customerDebts', label: 'ذمم العملاء', icon: <CreditCard className="h-4 w-4" /> },
       { key: 'bankRefunds', label: 'الاستردادات والملغية', icon: <CreditCard className="h-4 w-4" /> },
+      { key: 'accountingExpenses', label: 'مصاريف المكتب والشحن', icon: <Receipt className="h-4 w-4" /> },
     ],
   },
   {
@@ -94,7 +97,6 @@ const SECTIONS: SidebarSection[] = [
       { key: 'masterShipments', label: 'الشحنات الموحدة', icon: <Package className="h-4 w-4" /> },
       { key: 'sortingAssignment', label: 'إسناد الفرز', icon: <ScanBarcode className="h-4 w-4" /> },
       { key: 'collectorPortal', label: 'بوابة المجمّع', icon: <ShoppingBag className="h-4 w-4" /> },
-      { key: 'v3ops', label: 'مركز V3.1', icon: <Layers className="h-4 w-4" /> },
     ],
   },
 ];

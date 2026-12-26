@@ -50,6 +50,7 @@ import { V3OperationsHub } from './features/v3/V3OperationsHub';
 import { HistoricalOrderForm } from './features/historical_orders/HistoricalOrderForm';
 import { CustomerDebtsScreen } from './features/debts/CustomerDebtsScreen';
 import { RolePortalShell } from './features/role_portal/RolePortalShell';
+import { RoleProtectedRoute } from './features/role_portal/RoleProtectedRoute';
 import type { CustomerNotificationType, MainTabKey } from './types/seloo';
 
 const TAB_TITLES_AR: Record<MainTabKey, string> = {
@@ -271,14 +272,19 @@ const AppShell: React.FC = () => {
     }
     if (subView === 'v3ops') {
       return (
-        <V3OperationsHub
-          onBack={() => openSubView(null)}
-          onOpenTrackingToken={(tok) => setPublicTrackToken(tok)}
-          onOpenSupportRequests={() => openSubView('supportRequests')}
-          onOpenNotificationSettings={() => openSubView('notificationSettings')}
-          onOpenHistoricalOrders={() => openSubView('historicalOrders')}
-          onOpenCustomerDebts={() => openSubView('customerDebts')}
-        />
+        <RoleProtectedRoute allowedPortals={['admin']} onExit={() => openSubView(null)}>
+          {(profile) => (
+            <V3OperationsHub
+              isAdminUser={profile.isAdmin}
+              onBack={() => openSubView(null)}
+              onOpenTrackingToken={(tok) => setPublicTrackToken(tok)}
+              onOpenSupportRequests={() => openSubView('supportRequests')}
+              onOpenNotificationSettings={() => openSubView('notificationSettings')}
+              onOpenHistoricalOrders={() => openSubView('historicalOrders')}
+              onOpenCustomerDebts={() => openSubView('customerDebts')}
+            />
+          )}
+        </RoleProtectedRoute>
       );
     }
 

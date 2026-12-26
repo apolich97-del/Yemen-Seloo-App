@@ -229,6 +229,10 @@ service cloud.firestore {
           'sorter','consolidator','collector','gov_shipping','courier','driver',
           'accounting','accountant'
         ]
+      ) && (
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['bikeOwnership'])
+        || request.resource.data.get('bikeOwnership', null) == null
+        || request.resource.data.get('bikeOwnership', null) in ['own', 'company']
       );
       // يُسمح للمالك بتحديث fcmToken و deviceTokens الخاصة به فقط (بحد أقصى 5 توكنات) مع حظر كافة الحقول الحساسة.
       allow update: if isSignedIn() && request.auth.uid == userId && (
@@ -236,7 +240,8 @@ service cloud.firestore {
           'role', 'roles', 'isActive', 'permissions',
           'customerTier', 'totalPurchasedSar', 'isScannerUnlocked', 'delegateBadgeApprovedBy',
           'trialStartedAt', 'goldenTrialUsesLeft', 'hasPaidOrder',
-          'phoneVerified', 'verifyCode', 'walletBalance', 'pinHash', 'hasPin', 'biometricEnabled'
+          'phoneVerified', 'verifyCode', 'walletBalance', 'pinHash', 'hasPin', 'biometricEnabled',
+          'bikeOwnership', 'bikeOwnershipUpdatedAt', 'bikeOwnershipUpdatedBy'
         ]) && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['deviceTokens'])
           || (request.resource.data.deviceTokens is list && request.resource.data.deviceTokens.size() <= 5)
@@ -770,7 +775,8 @@ service cloud.firestore {
     }
 
     match /accounting_expenses/{id} {
-      allow read: if staff();
+      // IMP-ORDER-V14.9.4B-2a: تقييد قراءة مصاريف الشركة عن الدعم والميدان والمسوّقين.
+      allow read: if isAdmin() || isAccountant() || hasAnyRole(['shipping', 'gov_shipping']);
       allow create, update: if isAdmin() || isAccountant() || hasAnyRole(['shipping', 'gov_shipping']);
       allow delete: if isManager();
     }
@@ -778,10 +784,32 @@ service cloud.firestore {
 
     // ═══ Yemen Seloo V3.1 Strict Collections ═══
     match /order_financials/{orderId} {
-      allow read: if isAccountant() || isAdmin();
-      allow create: if isAccountant() || isAdmin();
-      allow update: if (isAccountant() || isAdmin())
-        && resource.data.get('isFinancialLocked', false) != true;
+      // IMP-ORDER-V14.9.4B-2a: حصر الأرباح بالمدير الأعلى فقط (isAdmin()) مع فك قفل موثق السبب.
+      allow read: if isAdmin();
+      allow create: if isAdmin();
+      allow update: if isAdmin() && (
+        (
+          resource.data.get('isFinancialLocked', false) != true
+          && (
+            request.resource.data.get('isFinancialLocked', false) != true
+            || (
+              request.resource.data.get('lockedByUid', '') == request.auth.uid
+              && request.resource.data.lockedAt == request.time
+              && request.resource.data.updatedAt == request.time
+            )
+          )
+        )
+        || (
+          resource.data.get('isFinancialLocked', false) == true
+          && request.resource.data.isFinancialLocked == false
+          && request.resource.data.unlockedByUid == request.auth.uid
+          && request.resource.data.unlockedAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.unlockReason is string
+          && request.resource.data.unlockReason.size() >= 5
+          && request.resource.data.unlockReason.size() <= 500
+        )
+      );
       allow delete: if false;
     }
 

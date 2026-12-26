@@ -57,6 +57,7 @@ class AppUser {
   final DateTime? goldenTrialExpiry;
   final bool hasPin;
   final bool biometricEnabled;
+  final String? bikeOwnership; // 'own' | 'company' | null (courier/driver)
   final DateTime? lastOrderAt;
   final DateTime? createdAt;
 
@@ -92,9 +93,91 @@ class AppUser {
     this.goldenTrialExpiry,
     this.hasPin = false,
     this.biometricEnabled = false,
+    this.bikeOwnership,
     this.lastOrderAt,
     this.createdAt,
   });
+
+  static String? parseBikeOwnership(dynamic raw) {
+    final s = raw?.toString().trim().toLowerCase();
+    if (s == 'own' || s == 'company') return s;
+    return null;
+  }
+
+  String get bikeOwnershipLabelAr => switch (bikeOwnership) {
+        'own' => 'دراجة خاصة بالمندوب',
+        'company' => 'دراجة تابعة للشركة',
+        _ => 'غير محددة',
+      };
+
+  Map<String, dynamic> toMap() => <String, dynamic>{
+        'uid': uid,
+        if (email != null) 'email': email,
+        if (phone != null) 'phone': phone,
+        'firstName': firstName,
+        'lastName': lastName,
+        'role': role,
+        'roles': roles,
+        'customerCode': customerCode,
+        'city': city,
+        'district': district,
+        'addressLine': addressLine,
+        'preferredCurrency': preferredCurrency,
+        'staffNotes': staffNotes,
+        'customerTier': customerTier,
+        'totalPurchasedSar': totalPurchasedSar,
+        'isScannerUnlocked': isScannerUnlocked,
+        'delegateBadgeApprovedBy': delegateBadgeApprovedBy,
+        'goldenTrialUsesLeft': goldenTrialUsesLeft,
+        'hasPaidOrder': hasPaidOrder,
+        if (deferredCreditLimitSar != null)
+          'deferredCreditLimitSar': deferredCreditLimitSar,
+        'authProvider': authProvider,
+        'emailVerified': emailVerified,
+        'googleLinked': googleLinked,
+        'phoneVerified': phoneVerified,
+        'region': region,
+        'hasPin': hasPin,
+        'biometricEnabled': biometricEnabled,
+        if (bikeOwnership != null) 'bikeOwnership': bikeOwnership,
+      };
+
+  factory AppUser.fromMap(String uid, Map<String, dynamic> d) => AppUser(
+        uid: uid,
+        email: d['email']?.toString(),
+        phone: d['phone']?.toString(),
+        firstName: (d['firstName'] ?? '').toString(),
+        lastName: (d['lastName'] ?? '').toString(),
+        role: (d['role'] ?? 'customer').toString(),
+        roles: ((d['roles'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        customerCode: (d['customerCode'] ?? '').toString(),
+        city: (d['city'] ?? '').toString(),
+        district: (d['district'] ?? '').toString(),
+        addressLine: (d['addressLine'] ?? '').toString(),
+        preferredCurrency: (d['preferredCurrency'] ?? 'south').toString(),
+        staffNotes: (d['staffNotes'] ?? '').toString(),
+        customerTier: (d['customerTier'] ?? 'regular').toString(),
+        totalPurchasedSar: (d['totalPurchasedSar'] as num?)?.toDouble() ?? 0.0,
+        isScannerUnlocked: d['isScannerUnlocked'] == true,
+        delegateBadgeApprovedBy:
+            (d['delegateBadgeApprovedBy'] ?? '').toString(),
+        goldenTrialUsesLeft: (d['goldenTrialUsesLeft'] as num?)?.toInt() ?? 0,
+        hasPaidOrder: d['hasPaidOrder'] == true,
+        deferredCreditLimitSar:
+            (d['deferredCreditLimitSar'] as num?)?.toDouble(),
+        authProvider: (d['authProvider'] ?? 'google').toString(),
+        emailVerified: d['emailVerified'] == true,
+        googleLinked: d['googleLinked'] == true,
+        phoneVerified: d['phoneVerified'] == true,
+        verifyCode: (d['verifyCode'] ?? '').toString(),
+        region:
+            (d['region'] ?? 'north').toString() == 'south' ? 'south' : 'north',
+        hasPin: d['hasPin'] == true,
+        biometricEnabled: d['biometricEnabled'] == true,
+        bikeOwnership: parseBikeOwnership(d['bikeOwnership']),
+      );
 
   String get displayName =>
       [firstName, lastName].where((e) => e.trim().isNotEmpty).join(' ').trim();
@@ -202,6 +285,7 @@ class AppUser {
     DateTime? goldenTrialExpiry,
     bool? hasPin,
     bool? biometricEnabled,
+    String? bikeOwnership,
   }) =>
       AppUser(
         uid: uid,
@@ -236,6 +320,7 @@ class AppUser {
         goldenTrialExpiry: goldenTrialExpiry ?? this.goldenTrialExpiry,
         hasPin: hasPin ?? this.hasPin,
         biometricEnabled: biometricEnabled ?? this.biometricEnabled,
+        bikeOwnership: bikeOwnership ?? this.bikeOwnership,
         lastOrderAt: lastOrderAt,
         createdAt: createdAt,
       );
@@ -618,6 +703,7 @@ class AuthService extends GetxService {
         goldenTrialExpiry: _parseAuthDate(d['goldenTrialExpiry']),
         hasPin: d['hasPin'] == true,
         biometricEnabled: d['biometricEnabled'] == true,
+        bikeOwnership: AppUser.parseBikeOwnership(d['bikeOwnership']),
         lastOrderAt: _parseAuthDate(d['lastOrderAt']),
         createdAt: _parseAuthDate(d['createdAt']),
       );
