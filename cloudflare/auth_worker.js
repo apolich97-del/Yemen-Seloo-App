@@ -39,7 +39,10 @@ import {
   evaluateCancelOrder,
   evaluateCreateCsStaff,
   evaluateIssueWarning,
+  evaluateAssignOrderCorrection,
+  evaluateEditOrderItems,
   evaluateSendDirective,
+  evaluateSoftDeleteOrder,
   evaluateOosWalletRefund,
   evaluateReassignTicket,
   evaluateToggleSuspendStaff,
@@ -343,6 +346,43 @@ async function queryBuyingBatchesByOrderId(projectId, accessToken, orderId) {
   });
   if (!res.ok) {
     throw new Error(`Failed to verify buying_batches (${res.status})`);
+  }
+  const rows = await res.json();
+  const ids = [];
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const name = row?.document?.name || '';
+      const id = name.split('/').pop() || '';
+      if (id) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+async function queryBlockingReceiptIds(projectId, accessToken, orderId) {
+  const url = `${fsBase(projectId)}/orders/${orderId}:runQuery`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'receipts' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'IN',
+            value: { arrayValue: { values: [{ stringValue: 'pending' }, { stringValue: 'approved' }] } },
+          },
+        },
+        limit: 20,
+      },
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to query receipts (${res.status})`);
   }
   const rows = await res.json();
   const ids = [];
@@ -2984,6 +3024,325 @@ export default {
         }
 
         return jsonResponse({ ok: true, directiveId, targetScope: decision.targetScope }, 200, origin);
+      }
+
+      // ── 22) POST /cs-manager/soft-delete-order ─────────────────────────────
+      if (pathname === '/cs-manager/soft-delete-order') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        if (!globalThis.__csMgrRateLimit) globalThis.__csMgrRateLimit = new Map();
+        const rlBucket = (globalThis.__csMgrRateLimit.get(caller.uid) || []).filter((t) => nowMs - t < 60_000);
+        if (rlBucket.length >= 20) {
+          return jsonResponse({ error: 'تم تجاوز حد الطلبات مؤقتاً — حاول بعد دقيقة.' }, 429, origin);
+        }
+        rlBucket.push(nowMs);
+        globalThis.__csMgrRateLimit.set(caller.uid, rlBucket);
+
+        const callerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const orderId = String(body?.orderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!orderId) return jsonResponse({ error: 'معرّف الطلب غير صالح.' }, 400, origin);
+
+        // runQuery MUST execute BEFORE beginTransaction in Firestore REST API
+        const [buyingBatchIdsFound, activeReceiptIds] = await Promise.all([
+          queryBuyingBatchesByOrderId(projectId, accessToken, orderId),
+          queryBlockingReceiptIds(projectId, accessToken, orderId),
+        ]);
+
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+        const orderData = await readFsDocInTx(base, accessToken, `orders/${orderId}`, transaction);
+        const decision = evaluateSoftDeleteOrder({
+          callerUid: caller.uid,
+          callerDoc,
+          orderId,
+          orderData,
+          deletionReason: body?.deletionReason,
+          buyingBatchIdsFound,
+          activeReceiptIds,
+        });
+        if (!decision.ok) {
+          await rollback();
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/orders/${decision.orderId}`,
+              fields: toFsFields({
+                status: 'cancelled',
+                cancellationChannel: 'cs_manager',
+                cancelledBy: caller.uid,
+                cancelledAt: nowIso,
+                cancellationReason: 'cs_manager_soft_delete',
+                cancellationReasonNote: decision.reason,
+                refundMethod: 'none',
+                refundStatus: 'none',
+                cancelledRemainingLocal: decision.cancelledRemainingLocal,
+                remainingLocal: 0,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: {
+              fieldPaths: [
+                'status', 'cancellationChannel', 'cancelledBy', 'cancelledAt',
+                'cancellationReason', 'cancellationReasonNote', 'refundMethod',
+                'refundStatus', 'cancelledRemainingLocal', 'remainingLocal', 'updatedAt',
+              ],
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_sdel_${decision.orderId}_${nowMs}`,
+              fields: toFsFields({
+                type: 'order_soft_deleted',
+                actorUid: caller.uid,
+                orderId: decision.orderId,
+                orderNo: decision.orderNo,
+                previousStatus: decision.previousStatus,
+                reason: decision.reason,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          throw new Error(`Soft delete commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        await sendBestEffortFcmStaffAlert(env, callerToken, {
+          roles: ['admin', 'owner', 'manager'],
+          title: `حذف ناعم لطلب ${decision.orderNo}`,
+          body: decision.reason.slice(0, 180),
+          data: { type: 'order_soft_deleted', orderId: decision.orderId, orderNo: decision.orderNo },
+        });
+        return jsonResponse({ ok: true, orderId: decision.orderId, status: 'cancelled' }, 200, origin);
+      }
+
+      // ── 23) POST /cs-manager/assign-order-correction ───────────────────────
+      if (pathname === '/cs-manager/assign-order-correction') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        if (!globalThis.__csMgrRateLimit) globalThis.__csMgrRateLimit = new Map();
+        const rlBucket = (globalThis.__csMgrRateLimit.get(caller.uid) || []).filter((t) => nowMs - t < 60_000);
+        if (rlBucket.length >= 20) {
+          return jsonResponse({ error: 'تم تجاوز حد الطلبات مؤقتاً — حاول بعد دقيقة.' }, 429, origin);
+        }
+        rlBucket.push(nowMs);
+        globalThis.__csMgrRateLimit.set(caller.uid, rlBucket);
+
+        const callerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const orderId = String(body?.orderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        const reqTargetUid = String(body?.targetUid || '').trim();
+        if (!orderId) return jsonResponse({ error: 'معرّف الطلب غير صالح.' }, 400, origin);
+
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+        const orderData = await readFsDocInTx(base, accessToken, `orders/${orderId}`, transaction);
+        const targetDoc = reqTargetUid
+          ? await readFsDocInTx(base, accessToken, `users/${reqTargetUid}`, transaction)
+          : null;
+
+        const decision = evaluateAssignOrderCorrection({
+          callerUid: caller.uid,
+          callerDoc,
+          orderId,
+          orderData,
+          targetUid: reqTargetUid,
+          targetDoc,
+          note: body?.note,
+        });
+        if (!decision.ok) {
+          await rollback();
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const isAssign = decision.mode === 'assign';
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/orders/${decision.orderId}`,
+              fields: toFsFields({
+                correctionAssignedToUid: isAssign ? decision.targetUid : '',
+                correctionAssignedToName: isAssign ? decision.targetName : '',
+                correctionAssignedAt: isAssign ? nowIso : null,
+                correctionAssignedByUid: caller.uid,
+                correctionStatus: isAssign ? 'assigned' : 'none',
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: {
+              fieldPaths: [
+                'correctionAssignedToUid', 'correctionAssignedToName',
+                'correctionAssignedAt', 'correctionAssignedByUid',
+                'correctionStatus', 'updatedAt',
+              ],
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_corr_${decision.orderId}_${nowMs}`,
+              fields: toFsFields({
+                type: isAssign ? 'order_correction_assigned' : 'order_correction_unassigned',
+                actorUid: caller.uid,
+                orderId: decision.orderId,
+                orderNo: decision.orderNo,
+                targetUid: decision.targetUid,
+                note: decision.note,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          throw new Error(`Assign correction commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        if (isAssign && decision.targetUid) {
+          await sendBestEffortFcmStaffAlert(env, callerToken, {
+            targetUid: decision.targetUid,
+            title: `مهمة تصحيح طلب ${decision.orderNo}`,
+            body: decision.note || 'تم إسناد طلب غير مدفوع لك لمراجعة أصنافه وتقديم مقترح التصحيح.',
+            data: { type: 'order_correction_assigned', orderId: decision.orderId },
+          });
+        }
+        return jsonResponse({ ok: true, mode: decision.mode, orderId: decision.orderId }, 200, origin);
+      }
+
+      // ── 24) POST /cs-manager/edit-order-items ──────────────────────────────
+      if (pathname === '/cs-manager/edit-order-items') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        if (!globalThis.__csMgrRateLimit) globalThis.__csMgrRateLimit = new Map();
+        const rlBucket = (globalThis.__csMgrRateLimit.get(caller.uid) || []).filter((t) => nowMs - t < 60_000);
+        if (rlBucket.length >= 20) {
+          return jsonResponse({ error: 'تم تجاوز حد الطلبات مؤقتاً — حاول بعد دقيقة.' }, 429, origin);
+        }
+        rlBucket.push(nowMs);
+        globalThis.__csMgrRateLimit.set(caller.uid, rlBucket);
+
+        const callerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const orderId = String(body?.orderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!orderId) return jsonResponse({ error: 'معرّف الطلب غير صالح.' }, 400, origin);
+
+        const [activeReceiptIds, settingsDoc] = await Promise.all([
+          queryBlockingReceiptIds(projectId, accessToken, orderId),
+          getFsDoc(projectId, accessToken, 'settings/app').catch(() => null),
+        ]);
+
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+        const orderData = await readFsDocInTx(base, accessToken, `orders/${orderId}`, transaction);
+
+        const decision = evaluateEditOrderItems({
+          callerUid: caller.uid,
+          callerDoc,
+          orderId,
+          orderData,
+          newItems: body?.newItems,
+          expectedEditLockVersion: body?.expectedEditLockVersion,
+          reason: body?.reason,
+          activeReceiptIds,
+          settings: settingsDoc || {},
+        });
+        if (!decision.ok) {
+          await rollback();
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/orders/${decision.orderId}`,
+              fields: toFsFields({
+                items: decision.items,
+                subtotalSar: decision.recalc.subtotalSar,
+                eligibleSubtotalSar: decision.recalc.eligibleSubtotalSar,
+                shippingFeeSar: decision.recalc.shippingFeeSar,
+                serviceFeeSar: decision.recalc.serviceFeeSar,
+                deliveryFeeSar: decision.recalc.deliveryFeeSar,
+                totalSar: decision.recalc.totalSar,
+                totalLocal: decision.recalc.totalLocal,
+                remainingLocal: decision.recalc.remainingLocal,
+                upfrontDueLocal: decision.recalc.upfrontDueLocal,
+                editLockVersion: decision.nextEditLockVersion,
+                correctionStatus: 'completed',
+                proposedItems: null,
+                lastEditedByUid: caller.uid,
+                lastEditedAt: nowIso,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: {
+              fieldPaths: [
+                'items', 'subtotalSar', 'eligibleSubtotalSar', 'shippingFeeSar',
+                'serviceFeeSar', 'deliveryFeeSar', 'totalSar', 'totalLocal',
+                'remainingLocal', 'upfrontDueLocal', 'editLockVersion',
+                'correctionStatus', 'proposedItems', 'lastEditedByUid',
+                'lastEditedAt', 'updatedAt',
+              ],
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_edit_${decision.orderId}_${nowMs}`,
+              fields: toFsFields({
+                type: 'order_items_edited',
+                actorUid: caller.uid,
+                orderId: decision.orderId,
+                orderNo: decision.orderNo,
+                diff: decision.diff,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          throw new Error(`Edit order items commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        if (!decision.callerIsAdmin) {
+          await sendBestEffortFcmStaffAlert(env, callerToken, {
+            roles: ['admin', 'owner', 'manager'],
+            title: `تعديل أصناف الطلب ${decision.orderNo}`,
+            body: `من ${decision.diff.oldTotalSar} إلى ${decision.diff.newTotalSar} SAR — ${decision.reason.slice(0, 120)}`,
+            data: { type: 'order_items_edited', orderId: decision.orderId },
+          });
+        }
+        return jsonResponse({
+          ok: true,
+          orderId: decision.orderId,
+          recalc: decision.recalc,
+          editLockVersion: decision.nextEditLockVersion,
+          diff: decision.diff,
+        }, 200, origin);
       }
 
       return jsonResponse({ error: 'Not Found' }, 404, origin);

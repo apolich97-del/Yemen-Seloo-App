@@ -31,6 +31,7 @@ import {
   formatTimestampAr,
   writeSecurityLog,
   type VerifiedStaffProfile,
+  CANCELLATION_CHANNEL_LABELS,
 } from './rolePortalUtils';
 
 interface BankRefundRow {
@@ -745,7 +746,7 @@ export const BankRefundsScreen: React.FC<BankRefundsScreenProps> = ({ profile })
                   <div className="space-y-1 text-xs">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-black">{o.orderNo}</span>
-                      <span className="text-slate-500">({o.cancellationChannel || '—'})</span>
+                      <span className="text-slate-500">({CANCELLATION_CHANNEL_LABELS[o.cancellationChannel] || o.cancellationChannel || '—'})</span>
                     </div>
                     <div className="text-slate-700 dark:text-slate-200">
                       الإجمالي: <strong>{formatNumber(o.totalLocal, 2)} {currencyLabel(o.currency)}</strong> · المدفوع: <strong>{formatNumber(o.paidTotalLocal, 2)} {currencyLabel(o.currency)}</strong>

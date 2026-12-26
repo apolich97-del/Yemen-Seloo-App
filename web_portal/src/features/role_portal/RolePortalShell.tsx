@@ -17,6 +17,7 @@ import { CollectorPortalScreen } from './CollectorPortalScreen';
 import { CsManagerDashboard } from './CsManagerDashboard';
 import { CsWorkspaceScreen } from './CsWorkspaceScreen';
 import { MyWarningsDirectivesScreen } from './MyWarningsDirectivesScreen';
+import { OrderJourneyScreen } from './OrderJourneyScreen';
 import { StaffGuideWebScreen } from './StaffGuideWebScreen';
 import { MasterShipmentsScreen } from './MasterShipmentsScreen';
 import { ReceiptsApprovalScreen } from './ReceiptsApprovalScreen';
@@ -47,6 +48,7 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
     initialScreen ?? null,
   );
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [journeyOrderId, setJourneyOrderId] = useState('');
 
   return (
     <RoleProtectedRoute onExit={onExit}>
@@ -104,7 +106,23 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
                 />
               );
             case 'csManagerDashboard':
-              return <CsManagerDashboard profile={profile} />;
+              return (
+                <CsManagerDashboard
+                  profile={profile}
+                  onOpenOrderJourney={(oid) => {
+                    setJourneyOrderId(oid);
+                    navigate('orderJourney');
+                  }}
+                />
+              );
+            case 'orderJourney':
+              return (
+                <OrderJourneyScreen
+                  profile={profile}
+                  initialOrderId={journeyOrderId}
+                  onBack={() => navigate(profile.isCsManager ? 'csManagerDashboard' : 'csWorkspace')}
+                />
+              );
             case 'csWorkspace':
               return <CsWorkspaceScreen profile={profile} onNavigate={navigate} />;
             case 'myWarnings':

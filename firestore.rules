@@ -443,7 +443,9 @@ service cloud.firestore {
                        'courierName', 'courierPhone', 'proofImageUrl',
                        'customerSignatureUrl', 'signedAt', 'signedByUid', 'signedByName', 'deliverySigned',
                        'deliveryPinVerified', 'timeline', 'updatedAt']);
-      allow update: if hasAnyRole(['support', 'cs'])
+      // IMP-ORDER-V14.9.4B-1c: إزالة items وrefunds من التحديث المباشر لـ cs/support.
+      // أي تعديل نهائي على الأصناف أو الأسعار أو الحذف الناعم يمر حصراً عبر Cloudflare Workers.
+      allow update: if isActiveUser() && hasAnyRole(['support', 'cs'])
         && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
         && request.resource.data.get('totalLocal', 0) == resource.data.get('totalLocal', 0)
         && request.resource.data.get('remainingLocal', 0) == resource.data.get('remainingLocal', 0)
@@ -452,9 +454,21 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['priceSyncStatus', 'priceSyncNote', 'proposedItems', 'proposedSubtotalSar',
                        'proposedTotalSar', 'proposedTotalLocal', 'replacementStatus', 'replacementAlert', 'replacementProposal',
-                       'items', 'refunds', 'supportNotes', 'courierPhone',
+                       'supportNotes', 'courierPhone',
                        'historicalNotes', 'paymentMethodInitial', 'sourceChannel', 'skuLast4List',
                        'timeline', 'updatedAt']);
+
+      // IMP-ORDER-V14.9.4B-1c: قاعدة مقترح التصحيح للموظف المسنَد إليه فقط (بلا تعديل items/الأسعار).
+      allow update: if isActiveUser() && isCsStaff()
+        && resource.data.correctionAssignedToUid == request.auth.uid
+        && resource.data.status in ['unpaid', 'pending_payment', 'pending_review']
+        && (resource.data.get('paidTotalLocal', 0) == null ? 0 : resource.data.get('paidTotalLocal', 0)) == 0
+        && resource.data.get('isHistorical', false) != true
+        && resource.data.get('manualTotalLocalOverride', null) == null
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['proposedItems', 'correctionNote', 'correctionStatus', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.correctionStatus in ['in_progress', 'submitted', 'customer_declined'];
 
       allow update: if isDispatchManager()
         && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)

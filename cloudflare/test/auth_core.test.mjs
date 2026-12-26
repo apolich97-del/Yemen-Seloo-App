@@ -11,7 +11,10 @@ import {
   evaluateOosWalletRefund,
   evaluateSetPayoutAccount,
   evaluateWalletRefund,
+  evaluateAssignOrderCorrection,
   evaluateCreateCsStaff,
+  evaluateEditOrderItems,
+  evaluateSoftDeleteOrder,
   evaluateIssueWarning,
   evaluateSendDirective,
   evaluateReassignTicket,
@@ -606,4 +609,64 @@ test('4B-1b: evaluateIssueWarning and evaluateSendDirective enforce roles and pa
   const dOne = evaluateSendDirective({ callerUid: 'm1', callerDoc: csManager, title: 'متابعة خاصة', body: 'يرجى إغلاق التذاكر المفتوحة اليوم.', targetScope: 'single', targetUid: 'u1', targetDoc: csUser, requiresAck: true });
   assert.equal(dOne.ok, true);
   assert.equal(dOne.targetUid, 'u1');
+});
+
+test('4B-1c: soft-delete, assign-order-correction, and edit-order-items rules', () => {
+  const admin = { role: 'admin', isActive: true, fullName: 'المدير' };
+  const csManager = { role: 'cs_manager', isActive: true, fullName: 'مشرف CS' };
+  const csUser = { role: 'cs', isActive: true, fullName: 'موظف CS' };
+  const baseOrder = {
+    orderNo: 'YS-1001',
+    status: 'unpaid',
+    currency: 'north',
+    exchangeRate: 140,
+    paidTotalLocal: 0,
+    walletUsedSar: 0,
+    hasPaymentProof: false,
+    isHistorical: false,
+    manualTotalLocalOverride: null,
+    buyingBatchId: '',
+    deliveryLocal: 1400,
+    serviceFeeSar: 5,
+    items: [{ sku: 'A1', qty: 2, unitPriceSar: 100 }],
+    totalSar: 215,
+    totalLocal: 30100,
+    remainingLocal: 30100,
+    paymentPlan: 'half_deferred',
+    editLockVersion: 1,
+  };
+
+  // Soft delete succeeds for clean unpaid order
+  const sdOk = evaluateSoftDeleteOrder({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: baseOrder, deletionReason: 'طلب مكرر بناء على طلب العميل' });
+  assert.equal(sdOk.ok, true);
+  assert.equal(sdOk.cancelledRemainingLocal, 30100);
+
+  // Soft delete blocked for verifying, processing, paid, receipt, buying_batch, historical
+  assert.equal(evaluateSoftDeleteOrder({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: { ...baseOrder, status: 'verifying' }, deletionReason: 'سبب تجريبي كافٍ' }).status, 409);
+  assert.equal(evaluateSoftDeleteOrder({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: { ...baseOrder, status: 'processing' }, deletionReason: 'سبب تجريبي كافٍ' }).status, 409);
+  assert.equal(evaluateSoftDeleteOrder({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: { ...baseOrder, paidTotalLocal: 500 }, deletionReason: 'سبب تجريبي كافٍ' }).status, 409);
+  assert.equal(evaluateSoftDeleteOrder({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: baseOrder, deletionReason: 'سبب تجريبي كافٍ', activeReceiptIds: ['r1'] }).status, 409);
+  assert.equal(evaluateSoftDeleteOrder({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: baseOrder, deletionReason: 'سبب تجريبي كافٍ', buyingBatchIdsFound: ['b1'] }).status, 409);
+  assert.equal(evaluateSoftDeleteOrder({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: { ...baseOrder, isHistorical: true }, deletionReason: 'سبب تجريبي كافٍ' }).status, 409);
+
+  // Assign correction
+  assert.equal(evaluateAssignOrderCorrection({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: baseOrder, targetUid: 'u1', targetDoc: csUser }).ok, true);
+  assert.equal(evaluateAssignOrderCorrection({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: { ...baseOrder, manualTotalLocalOverride: 999 }, targetUid: 'u1', targetDoc: csUser }).status, 409);
+
+  // Edit order items: plain cs blocked (403)
+  assert.equal(evaluateEditOrderItems({ callerUid: 'u1', callerDoc: csUser, orderId: 'o1', orderData: baseOrder, newItems: [{ sku: 'A1', qty: 1, unitPriceSar: 100 }], expectedEditLockVersion: 1, reason: 'تعديل تجريبي' }).status, 403);
+  // Manual override blocked for cs_manager (409)
+  assert.equal(evaluateEditOrderItems({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: { ...baseOrder, manualTotalLocalOverride: 30000 }, newItems: [{ sku: 'A1', qty: 2, unitPriceSar: 100 }], expectedEditLockVersion: 1, reason: 'تعديل تجريبي' }).status, 409);
+  // Stale lock version blocked (409)
+  assert.equal(evaluateEditOrderItems({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: baseOrder, newItems: [{ sku: 'A1', qty: 2, unitPriceSar: 100 }], expectedEditLockVersion: 0, reason: 'تعديل تجريبي' }).status, 409);
+  // >20% or >50 SAR drop blocked for cs_manager (403), allowed for admin
+  assert.equal(evaluateEditOrderItems({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: baseOrder, newItems: [{ sku: 'A1', qty: 1, unitPriceSar: 100 }], expectedEditLockVersion: 1, reason: 'حذف قطعة واحدة' }).status, 403);
+  assert.equal(evaluateEditOrderItems({ callerUid: 'ad1', callerDoc: admin, orderId: 'o1', orderData: baseOrder, newItems: [{ sku: 'A1', qty: 1, unitPriceSar: 100 }], expectedEditLockVersion: 1, reason: 'حذف قطعة باعتماد المدير' }).ok, true);
+  // Valid small adjustment by cs_manager recalculates totals & compact diff
+  const edOk = evaluateEditOrderItems({ callerUid: 'm1', callerDoc: csManager, orderId: 'o1', orderData: baseOrder, newItems: [{ sku: 'A1', qty: 2, unitPriceSar: 95 }, { sku: 'B2', qty: 1, unitPriceSar: 20 }], expectedEditLockVersion: 1, reason: 'استبدال قطعة بناء على طلب العميل' });
+  assert.equal(edOk.ok, true);
+  assert.equal(edOk.nextEditLockVersion, 2);
+  assert.equal(edOk.diff.addedCount, 1);
+  assert.equal(edOk.recalc.totalSar, 225); // (190+20) + 5 service + 10 delivery
+  assert.equal(edOk.recalc.upfrontDueLocal, 15750); // 50% of 31500
 });

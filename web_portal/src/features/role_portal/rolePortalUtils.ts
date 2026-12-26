@@ -24,6 +24,7 @@ export type RolePortalScreenKey =
   | 'csWorkspace'
   | 'myWarnings'
   | 'staffGuides'
+  | 'orderJourney'
   | 'supportRequests'
   | 'historicalOrders'
   | 'masterShipments'
@@ -136,6 +137,7 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'historicalOrders':
       return 'cs';
     case 'staffGuides':
+    case 'orderJourney':
       return 'cs';
     case 'masterShipments':
     case 'sortingAssignment':
@@ -154,8 +156,8 @@ export function canAccessScreen(
   if (screen === 'staffGuides') {
     return profile.allowedPortals.length > 0;
   }
-  if (screen === 'myWarnings') {
-    return profile.isCs;
+  if (screen === 'myWarnings' || screen === 'orderJourney') {
+    return profile.isCs || profile.isCsManager;
   }
   if (screen === 'phoneVerification' || screen === 'historicalOrders') {
     return profile.isCs;
@@ -292,6 +294,25 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   ticket_unassigned: 'فك إسناد تذكرة',
   staff_warning_issued: 'إصدار إنذار إداري لموظف',
   staff_directive_sent: 'إرسال تعميم إداري',
+  order_soft_deleted: 'حذف ناعم لطلب (إلغاء)',
+  order_correction_assigned: 'إسناد مهمة تصحيح طلب',
+  order_correction_unassigned: 'إلغاء إسناد تصحيح طلب',
+  order_items_edited: 'تعديل أصناف طلب وإعادة تسعيره',
+};
+
+export const CANCELLATION_CHANNEL_LABELS: Record<string, string> = {
+  customer: 'إلغاء ذاتي من العميل',
+  admin: 'إلغاء من الإدارة',
+  cs_manager: 'ملغي من إدارة خدمة العملاء',
+};
+
+export const CORRECTION_STATUS_LABELS: Record<string, string> = {
+  none: 'لا يوجد',
+  assigned: 'مُسند لموظف',
+  in_progress: 'قيد المراجعة والتصحيح',
+  submitted: 'تم إرسال المقترح للمشرف',
+  customer_declined: 'رفض العميل التعديل',
+  completed: 'مكتمل',
 };
 
 export const WARNING_SEVERITY_LABELS: Record<string, string> = {

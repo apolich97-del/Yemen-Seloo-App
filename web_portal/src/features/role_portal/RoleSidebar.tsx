@@ -71,6 +71,7 @@ const SECTIONS: SidebarSection[] = [
     badgeColor: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200',
     items: [
       { key: 'csManagerDashboard', label: 'لوحة مشرف CS', icon: <Users className="h-4 w-4" /> },
+      { key: 'orderJourney', label: 'رحلة الطلب', icon: <Layers className="h-4 w-4" /> },
     ],
   },
   {

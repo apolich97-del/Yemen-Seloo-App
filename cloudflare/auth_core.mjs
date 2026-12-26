@@ -1396,3 +1396,329 @@ export function evaluateSendDirective({
     issuedByName,
   };
 }
+
+export const EDITABLE_ORDER_STATUSES = new Set(['unpaid', 'pending_payment', 'pending_review']);
+export const CORRECTION_CS_TARGET_ROLES = new Set(['cs', 'support']);
+
+export function roundMoneyByCurrency(value, currency = 'north') {
+  const cur = String(currency ?? 'north').trim().toLowerCase();
+  const f = (cur === 'sar' || cur === 'usd') ? 100 : 1;
+  return Math.round((Number(value) || 0) * f) / f;
+}
+
+function normalizeOrderItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const qty = Math.max(0, Math.floor(Number(raw.qty ?? raw.quantity ?? 0)));
+  const unitPriceSar = Number(raw.unitPriceSar ?? raw.sourcePrice ?? raw.priceSar ?? NaN);
+  if (!Number.isFinite(qty) || qty < 1 || qty > 500) return null;
+  if (!Number.isFinite(unitPriceSar) || unitPriceSar < 0 || unitPriceSar > 100000) return null;
+  const sku = String(raw.sku ?? raw.goodsSn ?? raw.productId ?? raw.id ?? '').trim();
+  return {
+    ...raw,
+    qty,
+    unitPriceSar: roundMoneyByCurrency(unitPriceSar, 'sar'),
+    ...(sku ? { sku } : {}),
+  };
+}
+
+export function recalculateOrderTotalsFromItems({ items, order, settings = {} }) {
+  const currency = String(order?.currency ?? 'north').trim().toLowerCase();
+  const rawRate = Number(order?.exchangeRate);
+  const rate = Number.isFinite(rawRate) && rawRate > 0 ? Math.max(0.0001, rawRate) : 1;
+  const subtotalSar = roundMoneyByCurrency(
+    items.reduce((sum, it) => sum + it.unitPriceSar * it.qty, 0),
+    'sar',
+  );
+  const units = items.reduce((sum, it) => sum + it.qty, 0);
+  const freeThreshold = Number(settings.freeShippingThresholdSar ?? 199);
+  const shipPerPiece = Number(settings.shippingPerPieceSar ?? 0);
+  const serviceFeeCfg = Number(settings.serviceFeeSar ?? order?.serviceFeeSar ?? 0);
+
+  const shippingFeeSar =
+    subtotalSar === 0 || (Number.isFinite(freeThreshold) && freeThreshold > 0 && subtotalSar >= freeThreshold)
+      ? 0
+      : roundMoneyByCurrency(units * (Number.isFinite(shipPerPiece) ? shipPerPiece : 0), 'sar');
+  const serviceFeeSar = items.length === 0 ? 0 : roundMoneyByCurrency(Math.max(0, serviceFeeCfg), 'sar');
+
+  const existingDeliveryLocal = Number(order?.deliveryLocal ?? NaN);
+  const existingDeliverySar = Number(order?.deliveryFeeSar ?? 0);
+  const deliveryLocal = Number.isFinite(existingDeliveryLocal) && existingDeliveryLocal >= 0
+    ? existingDeliveryLocal
+    : roundMoneyByCurrency(Math.max(0, existingDeliverySar) * rate, currency);
+  const deliveryFeeSar = roundMoneyByCurrency(deliveryLocal / rate, 'sar');
+
+  const rawDiscount = Number(order?.discountSar ?? 0);
+  const discountSar = roundMoneyByCurrency(
+    Math.max(0, Math.min(subtotalSar, Number.isFinite(rawDiscount) ? rawDiscount : 0)),
+    'sar',
+  );
+  const eligibleSubtotalSar = subtotalSar;
+  const totalSar = roundMoneyByCurrency(
+    Math.max(0, subtotalSar + shippingFeeSar + serviceFeeSar + deliveryFeeSar - discountSar),
+    'sar',
+  );
+  const totalLocal = Math.max(
+    0,
+    roundMoneyByCurrency(
+      (subtotalSar + shippingFeeSar + serviceFeeSar - discountSar) * rate + deliveryLocal,
+      currency,
+    ),
+  );
+  const paymentPlan = String(order?.paymentPlan ?? 'full').trim().toLowerCase();
+  const upfrontPercent = Number(order?.upfrontPercent ?? 50);
+  const upfrontDueLocal = paymentPlan === 'half_deferred'
+    ? roundMoneyByCurrency(totalLocal * (Math.max(1, Math.min(99, upfrontPercent)) / 100), currency)
+    : totalLocal;
+
+  return {
+    currency,
+    exchangeRate: rate,
+    subtotalSar,
+    eligibleSubtotalSar,
+    shippingFeeSar,
+    serviceFeeSar,
+    deliveryFeeSar,
+    deliveryLocal,
+    discountSar,
+    totalSar,
+    totalLocal,
+    remainingLocal: totalLocal,
+    upfrontDueLocal,
+  };
+}
+
+export function evaluateSoftDeleteOrder({
+  callerUid,
+  callerDoc,
+  orderId,
+  orderData,
+  deletionReason,
+  buyingBatchIdsFound = [],
+  activeReceiptIds = [],
+}) {
+  if (!callerUid || !callerDoc || isCallerBlocked(callerDoc)) {
+    return { ok: false, status: 403, error: 'الحساب موقوف أو غير مصرح له.' };
+  }
+  if (!isCsManagerOrAdminRole(callerDoc.role, callerDoc.roles)) {
+    return { ok: false, status: 403, error: 'صلاحية مشرف خدمة العملاء أو الإدارة مطلوبة.' };
+  }
+  const cleanOrderId = String(orderId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanReason = String(deletionReason ?? '').trim();
+  if (!cleanOrderId) return { ok: false, status: 400, error: 'معرّف الطلب غير صالح.' };
+  if (cleanReason.length < 5 || cleanReason.length > 500) {
+    return { ok: false, status: 400, error: 'سبب الحذف الناعم إلزامي (5 إلى 500 حرف).' };
+  }
+  if (!orderData || typeof orderData !== 'object') {
+    return { ok: false, status: 404, error: 'الطلب غير موجود.' };
+  }
+  if (buyingBatchIdsFound.length > 0 || String(orderData.buyingBatchId ?? '').trim()) {
+    return { ok: false, status: 409, error: 'لا يمكن حذف طلب مرتبط بدفعة شراء.' };
+  }
+  if (activeReceiptIds.length > 0) {
+    return { ok: false, status: 409, error: 'لا يمكن حذف طلب لديه إيصال دفع قيد المراجعة أو معتمد.' };
+  }
+  const status = String(orderData.status ?? '').trim();
+  if (!EDITABLE_ORDER_STATUSES.has(status)) {
+    return { ok: false, status: 409, error: 'الحذف الناعم مسموح فقط للطلبات غير المدفوعة (ممنوع verifying أو processing).' };
+  }
+  if ((Number(orderData.paidTotalLocal) || 0) > 0 || (Number(orderData.walletUsedSar) || 0) > 0) {
+    return { ok: false, status: 409, error: 'لا يمكن حذف طلب عليه دفعة مسددة أو رصيد محفظة مستخدم.' };
+  }
+  if (orderData.hasPaymentProof === true) {
+    return { ok: false, status: 409, error: 'لا يمكن حذف طلب مرفق معه إثبات دفع.' };
+  }
+  if (orderData.isHistorical === true) {
+    return { ok: false, status: 409, error: 'يُحظر الحذف الناعم للطلبات التاريخية.' };
+  }
+  return {
+    ok: true,
+    orderId: cleanOrderId,
+    orderNo: String(orderData.orderNo ?? cleanOrderId),
+    previousStatus: status,
+    cancelledRemainingLocal: Number(orderData.remainingLocal ?? 0) || 0,
+    reason: cleanReason,
+  };
+}
+
+export function evaluateAssignOrderCorrection({
+  callerUid,
+  callerDoc,
+  orderId,
+  orderData,
+  targetUid = '',
+  targetDoc = null,
+  note = '',
+}) {
+  if (!callerUid || !callerDoc || isCallerBlocked(callerDoc)) {
+    return { ok: false, status: 403, error: 'الحساب موقوف أو غير مصرح له.' };
+  }
+  if (!isCsManagerOrAdminRole(callerDoc.role, callerDoc.roles)) {
+    return { ok: false, status: 403, error: 'صلاحية مشرف خدمة العملاء أو الإدارة مطلوبة.' };
+  }
+  const cleanOrderId = String(orderId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanOrderId || !orderData || typeof orderData !== 'object') {
+    return { ok: false, status: 404, error: 'الطلب غير موجود.' };
+  }
+  const status = String(orderData.status ?? '').trim();
+  if (!EDITABLE_ORDER_STATUSES.has(status)) {
+    return { ok: false, status: 409, error: 'إسناد التصحيح متاح فقط للطلبات غير المدفوعة.' };
+  }
+  if ((Number(orderData.paidTotalLocal) || 0) > 0) {
+    return { ok: false, status: 409, error: 'لا يمكن إسناد تصحيح لطلب مدفوع جزئياً أو كلياً.' };
+  }
+  if (orderData.isHistorical === true) {
+    return { ok: false, status: 409, error: 'لا يمكن إسناد تصحيح لطلب تاريخي.' };
+  }
+  if (orderData.manualTotalLocalOverride !== null && orderData.manualTotalLocalOverride !== undefined) {
+    return { ok: false, status: 409, error: 'السعر مثبّت إدارياً — يلزم مراجعة الإدارة.' };
+  }
+  const cleanTarget = String(targetUid ?? '').trim();
+  if (!cleanTarget) {
+    return {
+      ok: true,
+      mode: 'unassign',
+      orderId: cleanOrderId,
+      orderNo: String(orderData.orderNo ?? cleanOrderId),
+      targetUid: '',
+      targetName: '',
+      note: String(note ?? '').trim().slice(0, 300),
+    };
+  }
+  if (!targetDoc || typeof targetDoc !== 'object') {
+    return { ok: false, status: 404, error: 'الموظف المستهدف غير موجود.' };
+  }
+  if (isCallerBlocked(targetDoc)) {
+    return { ok: false, status: 409, error: 'لا يمكن الإسناد لموظف موقوف أو معطّل.' };
+  }
+  const roles = extractNormalizedRoles(targetDoc);
+  if (!roles.some((r) => CORRECTION_CS_TARGET_ROLES.has(r))) {
+    return { ok: false, status: 400, error: 'يجب أن يكون المستلم موظف cs أو support.' };
+  }
+  const targetName = String(
+    targetDoc.fullName || targetDoc.displayName || targetDoc.name || targetDoc.email || 'موظف',
+  ).trim();
+  return {
+    ok: true,
+    mode: 'assign',
+    orderId: cleanOrderId,
+    orderNo: String(orderData.orderNo ?? cleanOrderId),
+    targetUid: cleanTarget,
+    targetName,
+    note: String(note ?? '').trim().slice(0, 300),
+  };
+}
+
+export function evaluateEditOrderItems({
+  callerUid,
+  callerDoc,
+  orderId,
+  orderData,
+  newItems,
+  expectedEditLockVersion,
+  reason,
+  activeReceiptIds = [],
+  settings = {},
+}) {
+  if (!callerUid || !callerDoc || isCallerBlocked(callerDoc)) {
+    return { ok: false, status: 403, error: 'الحساب موقوف أو غير مصرح له.' };
+  }
+  if (!isCsManagerOrAdminRole(callerDoc.role, callerDoc.roles)) {
+    return { ok: false, status: 403, error: 'تعديل الأصناف وإعادة التسعير متاح لـ cs_manager أو الإدارة فقط.' };
+  }
+  const cleanOrderId = String(orderId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanReason = String(reason ?? '').trim();
+  if (!cleanOrderId || !orderData || typeof orderData !== 'object') {
+    return { ok: false, status: 404, error: 'الطلب غير موجود.' };
+  }
+  if (cleanReason.length < 5 || cleanReason.length > 500) {
+    return { ok: false, status: 400, error: 'سبب التعديل إلزامي (5 إلى 500 حرف).' };
+  }
+  if (!Array.isArray(newItems) || newItems.length < 1 || newItems.length > 120) {
+    return { ok: false, status: 400, error: 'قائمة الأصناف يجب أن تحتوي من 1 إلى 120 صنفاً.' };
+  }
+  const normalizedItems = newItems.map(normalizeOrderItem);
+  if (normalizedItems.some((x) => x === null)) {
+    return { ok: false, status: 400, error: 'توجد أصناف بكمية أو سعر غير صالح.' };
+  }
+  if (activeReceiptIds.length > 0) {
+    return { ok: false, status: 409, error: 'لا يمكن تعديل طلب لديه إيصال دفع قيد المراجعة أو معتمد.' };
+  }
+  const status = String(orderData.status ?? '').trim();
+  if (!EDITABLE_ORDER_STATUSES.has(status)) {
+    return { ok: false, status: 409, error: 'تعديل الأصناف متاح فقط للطلبات غير المدفوعة (ممنوع verifying أو processing).' };
+  }
+  if ((Number(orderData.paidTotalLocal) || 0) > 0 || (Number(orderData.walletUsedSar) || 0) > 0) {
+    return { ok: false, status: 409, error: 'لا يمكن تعديل أصناف طلب عليه دفعة مسددة أو محفظة مستخدمة.' };
+  }
+  if (orderData.hasPaymentProof === true) {
+    return { ok: false, status: 409, error: 'لا يمكن تعديل أصناف طلب مرفق معه إثبات دفع.' };
+  }
+  if (orderData.isHistorical === true) {
+    return { ok: false, status: 409, error: 'لا يمكن تعديل أصناف طلب تاريخي.' };
+  }
+  const callerIsAdmin = isAdminOnlyRole(callerDoc.role, callerDoc.roles);
+  if (orderData.manualTotalLocalOverride !== null && orderData.manualTotalLocalOverride !== undefined && !callerIsAdmin) {
+    return { ok: false, status: 409, error: 'السعر مثبّت إدارياً — يلزم مراجعة الإدارة.' };
+  }
+  const currentVersion = Number(orderData.editLockVersion ?? 0) || 0;
+  if (expectedEditLockVersion !== undefined && expectedEditLockVersion !== null) {
+    if (Number(expectedEditLockVersion) !== currentVersion) {
+      return { ok: false, status: 409, error: 'تم تعديل الطلب من مستخدم آخر — حدّث الصفحة وأعد المحاولة.' };
+    }
+  }
+
+  const recalc = recalculateOrderTotalsFromItems({ items: normalizedItems, order: orderData, settings });
+  const oldTotalSar = Number(orderData.totalSar ?? 0) || 0;
+  const oldTotalLocal = Number(orderData.totalLocal ?? 0) || 0;
+  const dropSar = oldTotalSar - recalc.totalSar;
+  if (!callerIsAdmin && oldTotalSar > 0 && (dropSar > 50 || (dropSar / oldTotalSar) > 0.2)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'لا يمكن لمشرف خدمة العملاء خفض الإجمالي بأكثر من 20% أو 50 SAR — يلزم اعتماد المدير.',
+    };
+  }
+
+  const oldItems = Array.isArray(orderData.items) ? orderData.items : [];
+  const oldSkus = new Set(oldItems.map((it) => String(it?.sku ?? it?.goodsSn ?? it?.productId ?? '')).filter(Boolean));
+  const newSkus = new Set(normalizedItems.map((it) => String(it?.sku ?? '')).filter(Boolean));
+  let addedCount = 0;
+  let removedCount = 0;
+  const changedSkus = [];
+  for (const s of newSkus) {
+    if (!oldSkus.has(s)) {
+      addedCount++;
+      if (changedSkus.length < 20) changedSkus.push(`+${s}`);
+    }
+  }
+  for (const s of oldSkus) {
+    if (!newSkus.has(s)) {
+      removedCount++;
+      if (changedSkus.length < 20) changedSkus.push(`-${s}`);
+    }
+  }
+  const diff = {
+    addedCount,
+    removedCount,
+    oldItemsCount: oldItems.length,
+    newItemsCount: normalizedItems.length,
+    changedSkus,
+    oldTotalSar,
+    newTotalSar: recalc.totalSar,
+    oldTotalLocal,
+    newTotalLocal: recalc.totalLocal,
+    reason: cleanReason,
+  };
+
+  return {
+    ok: true,
+    orderId: cleanOrderId,
+    orderNo: String(orderData.orderNo ?? cleanOrderId),
+    items: normalizedItems,
+    recalc,
+    nextEditLockVersion: currentVersion + 1,
+    diff,
+    reason: cleanReason,
+    callerIsAdmin,
+  };
+}

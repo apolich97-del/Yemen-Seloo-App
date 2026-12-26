@@ -7,7 +7,6 @@ import {
   UserCheck,
   Users,
   ArrowLeftRight,
-  Clock,
 } from 'lucide-react';
 import {
   collection,
@@ -18,6 +17,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { getSparkFirebase } from '../v3/firebaseSparkClient';
+import { CsOrdersSupervisionTab } from './CsOrdersSupervisionTab';
+import { CsPerformanceTab } from './CsPerformanceTab';
 import { CsDirectivesTab, CsWarningsTab } from './CsWarningsDirectivesTabs';
 import { StaffGuideEditorSection } from './StaffGuideEditorSection';
 import {
@@ -396,8 +397,8 @@ export const CsManagerDashboard: React.FC<CsManagerDashboardProps> = ({ profile 
           { key: 'warnings' as const, label: 'الإنذارات' },
           { key: 'announcements' as const, label: 'التعاميم' },
           { key: 'guides' as const, label: 'الدليل المصوّر' },
-          { key: 'orders_supervision' as const, label: 'الإشراف على الطلبات (قريباً)' },
-          { key: 'performance' as const, label: 'الأداء (قريباً)' },
+          { key: 'orders_supervision' as const, label: 'الإشراف على الطلبات' },
+          { key: 'performance' as const, label: 'الأداء' },
         ].map((t) => (
           <button
             key={t.key}
@@ -656,14 +657,24 @@ export const CsManagerDashboard: React.FC<CsManagerDashboardProps> = ({ profile 
 
       {activeTab === 'guides' && <StaffGuideEditorSection profile={profile} />}
 
-      {(activeTab === 'orders_supervision' || activeTab === 'performance') && (
-        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
-          <Clock className="h-8 w-8 mx-auto text-indigo-500" />
-          <div className="text-sm font-black">قيد التفعيل في الدفعة القادمة</div>
-          <p className="text-xs text-slate-500">
-            سيتم تفعيل الإشراف على الطلبات ومؤشرات الأداء في الدفعة 4B-1c.
-          </p>
-        </div>
+      {activeTab === 'orders_supervision' && (
+        <CsOrdersSupervisionTab
+          profile={profile}
+          staff={staff}
+          onEnsureStaff={() => {
+            if (!staffLoaded) void loadStaff();
+          }}
+          onOpenJourney={(orderId) => onOpenOrderJourney?.(orderId)}
+        />
+      )}
+
+      {activeTab === 'performance' && (
+        <CsPerformanceTab
+          staff={staff}
+          onEnsureStaff={() => {
+            if (!staffLoaded) void loadStaff();
+          }}
+        />
       )}
 
       {/* Modal: Mandatory reason for temporary suspension */}

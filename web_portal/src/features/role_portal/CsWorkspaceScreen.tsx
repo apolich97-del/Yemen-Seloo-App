@@ -21,6 +21,7 @@ import {
   PhoneCall,
   AlertTriangle,
   BookOpen,
+  ClipboardList,
   UserPlus,
 } from 'lucide-react';
 import { getSparkFirebase } from '../v3/firebaseSparkClient';
@@ -60,7 +61,9 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
   profile,
   onNavigate,
 }) => {
-  const [tab, setTab] = useState<'pricing' | 'support' | 'external'>('pricing');
+  const [tab, setTab] = useState<'pricing' | 'support' | 'external' | 'corrections'>('pricing');
+  const [correctionRows, setCorrectionRows] = useState<Array<{ id: string; orderNo: string; status: string; correctionStatus: string; items: Array<{ sku: string; title: string; qty: number; unitPriceSar: number }> }>>([]);
+  const [correctionNotes, setCorrectionNotes] = useState<Record<string, string>>({});
   const [urgentFinalWarning, setUrgentFinalWarning] = useState<string>('');
   const [supportRows, setSupportRows] = useState<Array<{ id: string; customerId: string; name: string; phone: string; message: string; category: string; status: string; claimedByUid: string; claimedByName: string; updatedAt?: unknown }>>([]);
   const [pricingRows, setPricingRows] = useState<PricingRequestRow[]>([]);
@@ -333,10 +336,76 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
       .catch(() => {});
   }, [profile.uid]);
 
+  const loadCorrections = useCallback(async () => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setLoading(true);
+    setErr('');
+    try {
+      const snap = await getDocs(
+        query(
+          collection(fb.db, 'orders'),
+          where('correctionAssignedToUid', '==', profile.uid),
+          where('correctionStatus', 'in', ['assigned', 'in_progress']),
+          orderBy('updatedAt', 'desc'),
+          limit(20),
+        ),
+      );
+      setCorrectionRows(
+        snap.docs.map((d) => {
+          const m = d.data() as Record<string, unknown>;
+          const rawItems = Array.isArray(m.items) ? m.items : [];
+          return {
+            id: d.id,
+            orderNo: String(m.orderNo ?? d.id),
+            status: String(m.status ?? ''),
+            correctionStatus: String(m.correctionStatus ?? 'assigned'),
+            items: rawItems.map((it) => {
+              const im = (it && typeof it === 'object' ? it : {}) as Record<string, unknown>;
+              return {
+                sku: String(im.sku ?? im.goodsSn ?? ''),
+                title: String(im.title ?? im.name ?? ''),
+                qty: Math.max(1, Number(im.qty ?? im.quantity ?? 1) || 1),
+                unitPriceSar: Math.max(0, Number(im.unitPriceSar ?? im.sourcePrice ?? 0) || 0),
+              };
+            }),
+          };
+        }),
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'تعذر تحميل مهام التصحيح');
+    } finally {
+      setLoading(false);
+    }
+  }, [profile.uid]);
+
+  const submitCorrectionProposal = async (row: { id: string; items: Array<{ sku: string; title: string; qty: number; unitPriceSar: number }> }) => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setBusyId(row.id);
+    setErr('');
+    setMsg('');
+    try {
+      await updateDoc(doc(fb.db, 'orders', row.id), {
+        proposedItems: row.items,
+        correctionNote: (correctionNotes[row.id] || '').trim(),
+        correctionStatus: 'submitted',
+        updatedAt: serverTimestamp(),
+      });
+      setMsg('تم إرسال مقترح التعديل للمشرف لاعتماده خادمياً.');
+      await loadCorrections();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'تعذر إرسال مقترح التعديل');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   useEffect(() => {
     if (tab === 'pricing') void loadPricing();
     else if (tab === 'support') void loadSupport();
-  }, [tab, loadPricing, loadSupport]);
+    else if (tab === 'corrections') void loadCorrections();
+  }, [tab, loadPricing, loadSupport, loadCorrections]);
 
   const claimRequest = async (reqId: string) => {
     const fb = getSparkFirebase();
@@ -544,6 +613,14 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => onNavigate('orderJourney')}
+            className="inline-flex items-center gap-1 rounded-xl border border-violet-300 dark:border-violet-700 bg-violet-50/70 dark:bg-violet-950/30 text-violet-800 dark:text-violet-200 px-3 py-1.5 text-xs font-bold"
+          >
+            <ClipboardList className="h-3.5 w-3.5" />
+            رحلة الطلب
+          </button>
+          <button
+            type="button"
             onClick={() => onNavigate('staffGuides')}
             className="inline-flex items-center gap-1 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-200 px-3 py-1.5 text-xs font-bold"
           >
@@ -607,6 +684,18 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
         >
           <MessageSquare className="h-3.5 w-3.5" />
           تذاكر الدعم
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('corrections')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold ${
+            tab === 'corrections'
+              ? 'bg-sky-700 text-white'
+              : 'bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700'
+          }`}
+        >
+          <ClipboardList className="h-3.5 w-3.5" />
+          تصحيحات مُسندة لي
         </button>
       </div>
 
@@ -820,6 +909,41 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
                 );
               })}
             </div>
+          )}
+        </div>
+      ) : tab === 'corrections' ? (
+        <div className="space-y-3">
+          {correctionRows.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center text-xs text-slate-500">
+              لا توجد طلبات مُسندة لك للتصحيح حالياً.
+            </div>
+          ) : (
+            correctionRows.map((row) => (
+              <div key={row.id} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-black">الطلب: {row.orderNo}</span>
+                  <span className="rounded bg-indigo-100 text-indigo-800 px-2 py-0.5 text-[10px] font-bold">
+                    {row.correctionStatus}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500">عدد الأصناف الحالية: {row.items.length}</div>
+                <textarea
+                  rows={2}
+                  value={correctionNotes[row.id] || ''}
+                  onChange={(e) => setCorrectionNotes((prev) => ({ ...prev, [row.id]: e.target.value }))}
+                  placeholder="ملاحظة التصحيح وتفاصيل التعديل المطلوب..."
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={busyId === row.id}
+                  onClick={() => void submitCorrectionProposal(row)}
+                  className="rounded-xl bg-indigo-700 text-white px-4 py-1.5 text-xs font-bold"
+                >
+                  إرسال مقترح التعديل للمدير
+                </button>
+              </div>
+            ))
           )}
         </div>
       ) : (
