@@ -7,6 +7,7 @@ import {
   evaluateWhatsappQuota,
   expandTargetRoles,
   isAuthorizedCustomerNotifier,
+  evaluateNotifyStaffUid,
   isAuthorizedStaff,
   isCustomerAllowedStaffNotification,
   normalizeYemenPhoneDigits,
@@ -113,4 +114,17 @@ test('isCustomerAllowedStaffNotification permits support_request and expedite on
   assert.equal(isCustomerAllowedStaffNotification('expedite', ['admin', 'cs', 'support', 'dispatch_manager', 'shipping']), true);
   assert.equal(isCustomerAllowedStaffNotification('expedite', ['accountant']), false);
   assert.equal(isCustomerAllowedStaffNotification('delay_alert', ['admin']), false);
+});
+
+test('evaluateNotifyStaffUid enforces cs_manager/admin, staff-only target, and length caps', () => {
+  const csMgr = { role: 'cs_manager', isActive: true, isTemporarilySuspended: false };
+  const csTarget = { role: 'cs', isActive: true };
+  const custTarget = { role: 'customer', isActive: true };
+
+  assert.equal(evaluateNotifyStaffUid({ callerDoc: csTarget, targetDoc: csTarget, title: 'تنبيه', body: 'رسالة' }).status, 403);
+  assert.equal(evaluateNotifyStaffUid({ callerDoc: csMgr, targetDoc: custTarget, title: 'تنبيه', body: 'رسالة' }).status, 403);
+  assert.equal(evaluateNotifyStaffUid({ callerDoc: csMgr, targetDoc: csTarget, title: 'ا'.repeat(81), body: 'رسالة' }).status, 400);
+  assert.equal(evaluateNotifyStaffUid({ callerDoc: csMgr, targetDoc: csTarget, title: 'تنبيه', body: 'ا'.repeat(301) }).status, 400);
+  assert.equal(evaluateNotifyStaffUid({ callerDoc: { ...csMgr, isTemporarilySuspended: true }, targetDoc: csTarget, title: 'تنبيه', body: 'رسالة' }).status, 403);
+  assert.equal(evaluateNotifyStaffUid({ callerDoc: csMgr, targetDoc: csTarget, title: 'تذكرة جديدة', body: 'يرجى متابعة التذكرة الآن' }).ok, true);
 });

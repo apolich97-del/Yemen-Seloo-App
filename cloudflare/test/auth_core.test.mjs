@@ -11,7 +11,11 @@ import {
   evaluateOosWalletRefund,
   evaluateSetPayoutAccount,
   evaluateWalletRefund,
+  evaluateCreateCsStaff,
+  evaluateReassignTicket,
+  evaluateToggleSuspendStaff,
   isAdminOnlyRole,
+  isCallerBlocked,
   isRefundR2AllowedRole,
   evaluateSmartResetPolicy,
   evaluateThrottle,
@@ -519,4 +523,53 @@ test('evaluateWalletRefund: owner/admin allowed, cs blocked, idempotent, R2 role
   assert.equal(isAdminOnlyRole('accountant'), false);
   assert.equal(isRefundR2AllowedRole('accountant'), true);
   assert.equal(isRefundR2AllowedRole('cs'), false);
+});
+
+test('IMP-ORDER-V14.9.4B-1a: create-staff, toggle-suspend, reassign-ticket rules', () => {
+  const csManager = { role: 'cs_manager', isActive: true, isTemporarilySuspended: false };
+  const admin = { role: 'admin', isActive: true, isTemporarilySuspended: false };
+  const csUser = { role: 'cs', fullName: 'علي سالم', isActive: true, isTemporarilySuspended: false };
+  const suspendedUser = { role: 'cs', isActive: true, isTemporarilySuspended: true };
+
+  // Suspended user blocked from login & actions
+  assert.equal(isCallerBlocked(suspendedUser), true);
+  assert.equal(isCallerBlocked(csUser), false);
+
+  // create-staff blocks elevated roles & enforces quota
+  assert.equal(
+    evaluateCreateCsStaff({ callerUid: 'm1', callerDoc: csManager, requestedRole: 'admin', fullName: 'أحمد صالح', phone: '771234567' }).status,
+    403,
+  );
+  assert.equal(
+    evaluateCreateCsStaff({ callerUid: 'm1', callerDoc: csManager, requestedRole: 'accountant', fullName: 'أحمد صالح', phone: '771234567' }).status,
+    403,
+  );
+  assert.equal(
+    evaluateCreateCsStaff({ callerUid: 'm1', callerDoc: csManager, requestedRole: 'cs_manager', fullName: 'أحمد صالح', phone: '771234567' }).status,
+    403,
+  );
+  assert.equal(
+    evaluateCreateCsStaff({ callerUid: 'm1', callerDoc: csManager, requestedRole: 'cs', fullName: 'أحمد صالح', phone: '771234567', quotaCount: 2, dailyLimit: 2 }).status,
+    429,
+  );
+  const created = evaluateCreateCsStaff({ callerUid: 'm1', callerDoc: csManager, requestedRole: 'support', fullName: 'أحمد صالح', phone: '771234567', quotaCount: 1, dailyLimit: 2 });
+  assert.equal(created.ok, true);
+  assert.equal(created.role, 'support');
+  assert.equal(created.remainingToday, 0);
+
+  // toggle-suspend protects admin, accountant, cs_manager, and self
+  assert.equal(evaluateToggleSuspendStaff({ callerUid: 'm1', callerDoc: csManager, targetUid: 'm1', targetDoc: csManager, suspend: true, reason: 'تجربة' }).status, 403);
+  assert.equal(evaluateToggleSuspendStaff({ callerUid: 'm1', callerDoc: csManager, targetUid: 'a1', targetDoc: { role: 'accountant' }, suspend: true, reason: 'تجربة' }).status, 403);
+  assert.equal(evaluateToggleSuspendStaff({ callerUid: 'm1', callerDoc: csManager, targetUid: 'ad1', targetDoc: admin, suspend: true, reason: 'تجربة' }).status, 403);
+  assert.equal(evaluateToggleSuspendStaff({ callerUid: 'm1', callerDoc: csManager, targetUid: 'u1', targetDoc: csUser, suspend: true, reason: '' }).status, 400);
+  assert.equal(evaluateToggleSuspendStaff({ callerUid: 'm1', callerDoc: csManager, targetUid: 'u1', targetDoc: csUser, suspend: true, reason: 'مخالفة مؤقتة' }).ok, true);
+
+  // reassign-ticket blocks closed tickets for cs_manager, allows admin
+  const closed = { status: 'resolved', claimedByUid: 'u1' };
+  assert.equal(evaluateReassignTicket({ callerUid: 'm1', callerDoc: csManager, collection: 'support_requests', ticketId: 't1', ticketData: closed, targetUid: 'u2', targetDoc: csUser }).status, 403);
+  assert.equal(evaluateReassignTicket({ callerUid: 'ad1', callerDoc: admin, collection: 'support_requests', ticketId: 't1', ticketData: closed, targetUid: 'u2', targetDoc: csUser }).ok, true);
+  assert.equal(evaluateReassignTicket({ callerUid: 'm1', callerDoc: csManager, collection: 'support_requests', ticketId: 't2', ticketData: { status: 'in_progress', claimedByUid: 'u1' }, targetUid: 'u_s', targetDoc: suspendedUser }).status, 409);
+  const unassign = evaluateReassignTicket({ callerUid: 'm1', callerDoc: csManager, collection: 'pricing_requests', ticketId: 'p1', ticketData: { status: 'in_review', claimedByUid: 'u1' }, targetUid: '' });
+  assert.equal(unassign.ok, true);
+  assert.equal(unassign.nextStatus, 'pending_review');
 });

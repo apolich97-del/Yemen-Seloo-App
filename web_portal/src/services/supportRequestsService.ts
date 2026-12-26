@@ -7,6 +7,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   updateDoc,
   where,
@@ -221,20 +222,44 @@ export function subscribeResolvedSupportRequests(
   );
 }
 
-export async function markSupportRequestInProgress(id: string): Promise<void> {
+async function ensureClaimedByMe(id: string): Promise<void> {
   const spark = getSparkFirebase();
-  if (!spark) return;
-  await updateDoc(doc(spark.db, 'support_requests', id), {
-    status: 'in_progress',
-    updatedAt: serverTimestamp(),
+  if (!spark || !spark.auth.currentUser) return;
+  const uid = spark.auth.currentUser.uid;
+  const displayName = spark.auth.currentUser.displayName || spark.auth.currentUser.email || 'موظف';
+  const ref = doc(spark.db, 'support_requests', id);
+  await runTransaction(spark.db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error('التذكرة غير موجودة');
+    const data = snap.data() as Record<string, unknown>;
+    const cur = String(data.claimedByUid ?? '').trim();
+    if (cur === uid) return;
+    if (cur) throw new Error('تم استلام التذكرة من موظف آخر');
+    const prevCount = typeof data.claimCount === 'number' ? data.claimCount : 0;
+    const patch: Record<string, unknown> = {
+      claimedByUid: uid,
+      claimedByName: displayName,
+      claimedAt: serverTimestamp(),
+      claimCount: prevCount + 1,
+      status: 'in_progress',
+      updatedAt: serverTimestamp(),
+    };
+    if (!data.firstClaimedAt) patch.firstClaimedAt = serverTimestamp();
+    tx.update(ref, patch);
   });
+}
+
+export async function markSupportRequestInProgress(id: string): Promise<void> {
+  await ensureClaimedByMe(id);
 }
 
 export async function markSupportRequestResolved(id: string): Promise<void> {
   const spark = getSparkFirebase();
   if (!spark) return;
+  await ensureClaimedByMe(id);
   await updateDoc(doc(spark.db, 'support_requests', id), {
     status: 'resolved',
+    resolvedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 }

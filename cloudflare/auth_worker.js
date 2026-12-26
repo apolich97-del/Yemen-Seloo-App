@@ -35,8 +35,13 @@ import {
   generateRandomDigits,
   hashPinPbkdf2,
   CANCEL_WINDOW_MS,
+  DEFAULT_CS_DAILY_STAFF_LIMIT,
   evaluateCancelOrder,
+  evaluateCreateCsStaff,
   evaluateOosWalletRefund,
+  evaluateReassignTicket,
+  evaluateToggleSuspendStaff,
+  isCallerBlocked,
   evaluateSetPayoutAccount,
   evaluateWalletRefund,
   isFinanceOrAdminRole,
@@ -273,7 +278,43 @@ async function queryLastUserOrder(projectId, accessToken, uid) {
 
 function isCallerActive(userDoc) {
   if (!userDoc) return true;
-  return userDoc.isActive !== false;
+  return !isCallerBlocked(userDoc);
+}
+
+async function updateFirebaseAuthUserStatus(projectId, accessToken, uid, { disabled, validSinceSec = null }) {
+  const url = `https://identitytoolkit.googleapis.com/v1/projects/${projectId}/accounts:update`;
+  const payload = {
+    localId: String(uid),
+    disableUser: Boolean(disabled),
+  };
+  if (validSinceSec !== null && Number.isFinite(validSinceSec)) {
+    payload.validSince = String(Math.floor(validSinceSec));
+  }
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  return res.ok;
+}
+
+async function sendBestEffortFcmStaffAlert(env, idToken, payload) {
+  const fcmUrl = String(env.FCM_WORKER_URL || 'https://yemen-seloo-fcm.yemen-seloo.workers.dev').replace(/\/+$/, '');
+  if (!fcmUrl || !idToken) return;
+  try {
+    const endpoint = payload.targetUid ? '/notify-staff-uid' : '/notify-staff-role';
+    await fetch(`${fcmUrl}${endpoint}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch {}
 }
 
 async function queryBuyingBatchesByOrderId(projectId, accessToken, orderId) {
@@ -688,6 +729,15 @@ export default {
 
         await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterSuccess(nowMs));
         const userDoc = await getFsDoc(projectId, accessToken, `users/${cred.uid}`);
+        if (isCallerBlocked(userDoc)) {
+          await logSecurityEvent(projectId, accessToken, {
+            type: 'signin_phone_blocked_suspended',
+            uid: cred.uid,
+            phone,
+            status: 'blocked',
+          });
+          return jsonResponse({ error: 'تم إيقاف هذا الحساب مؤقتاً — يرجى التواصل مع الإدارة.' }, 403, origin);
+        }
         const customToken = await createFirebaseCustomToken(env, cred.uid, {
           role: userDoc?.role || 'customer',
           authProvider: 'phone_pin',
@@ -921,6 +971,9 @@ export default {
         }
         await patchFsDoc(projectId, accessToken, throttleRef, nextThrottleAfterSuccess(nowMs));
         const userDoc = await getFsDoc(projectId, accessToken, `users/${uid}`);
+        if (isCallerBlocked(userDoc)) {
+          return jsonResponse({ error: 'تم إيقاف هذا الحساب مؤقتاً — يرجى التواصل مع الإدارة.' }, 403, origin);
+        }
         const customToken = await createFirebaseCustomToken(env, uid, {
           role: userDoc?.role || 'customer',
           authProvider: 'biometric',
@@ -2397,6 +2450,337 @@ export default {
           txId,
           amountSar: decision.amountSar,
           balanceSar: nextBal,
+        }, 200, origin);
+      }
+
+      // ── 17) POST /cs-manager/create-staff ─────────────────────────────────
+      if (pathname === '/cs-manager/create-staff') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        const callerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const limitCfg = await getFsDoc(projectId, accessToken, 'app_config/cs_manager_limits');
+        const dailyLimit = Number(limitCfg?.dailyStaffCreateLimit) > 0
+          ? Math.floor(Number(limitCfg.dailyStaffCreateLimit))
+          : DEFAULT_CS_DAILY_STAFF_LIMIT;
+
+        const dateKey = new Date(nowMs).toISOString().slice(0, 10);
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+
+        const normPhone = normalizePhone(body?.phone);
+        const quotaDoc = await readFsDocInTx(base, accessToken, `staff_creation_quotas/${dateKey}`, transaction);
+        const existingCred = isValidPhone(normPhone)
+          ? await readFsDocInTx(base, accessToken, `auth_credentials/${normPhone}`, transaction)
+          : null;
+
+        const decision = evaluateCreateCsStaff({
+          callerUid: caller.uid,
+          callerDoc,
+          requestedRole: body?.role,
+          fullName: body?.fullName,
+          phone: body?.phone,
+          quotaCount: Number(quotaDoc?.count) || 0,
+          dailyLimit,
+          existingCred,
+        });
+        if (!decision.ok) {
+          await rollback();
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const tempPin = generateRandomDigits(4);
+        const pinData = await hashPinPbkdf2(tempPin, pepper);
+        const phoneE164 = toE164(decision.phone);
+        const nameParts = decision.fullName.split(/\s+/);
+        const firstName = nameParts[0] || decision.fullName;
+        const lastName = nameParts.slice(1).join(' ');
+
+        await ensureFirebaseAuthUser(projectId, accessToken, {
+          uid: decision.uid,
+          phoneE164,
+          displayName: decision.fullName,
+        });
+
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/staff_creation_quotas/${dateKey}`,
+              fields: toFsFields({
+                date: dateKey,
+                count: decision.nextQuotaCount,
+                limit: decision.dailyLimit,
+                updatedAt: nowIso,
+              }),
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/auth_credentials/${decision.phone}`,
+              fields: toFsFields({
+                uid: decision.uid,
+                phone: decision.phone,
+                phoneE164,
+                pinHash: pinData.hash,
+                pinSalt: pinData.salt,
+                pinIterations: pinData.iterations,
+                pinAlgo: pinData.algo,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              }),
+            },
+            currentDocument: { exists: false },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/users/${decision.uid}`,
+              fields: toFsFields({
+                uid: decision.uid,
+                firstName,
+                lastName,
+                fullName: decision.fullName,
+                displayName: decision.fullName,
+                phone: phoneE164,
+                phoneNormalized: decision.phone,
+                role: decision.role,
+                roles: [decision.role],
+                isActive: true,
+                isTemporarilySuspended: false,
+                mustChangePin: true,
+                mustChangePassword: true,
+                authProvider: 'phone_pin',
+                phoneVerified: true,
+                hasPin: true,
+                createdByUid: caller.uid,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              }),
+            },
+            currentDocument: { exists: false },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_cstaff_${decision.uid}`,
+              fields: toFsFields({
+                type: 'staff_created',
+                actorUid: caller.uid,
+                targetUid: decision.uid,
+                role: decision.role,
+                phone: decision.phone,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          if (commitRes.status === 400 || commitRes.status === 409 || errText.includes('ALREADY_EXISTS')) {
+            return jsonResponse({ error: 'تعذر الإنشاء: الرقم مسجل بالفعل أو تعارضت الحصة اليومية.' }, 409, origin);
+          }
+          throw new Error(`Create staff commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        await sendBestEffortFcmStaffAlert(env, callerToken, {
+          roles: ['admin'],
+          title: 'إنشاء حساب موظف جديد',
+          body: `تم إنشاء حساب ${decision.fullName} بدور (${decision.role})`,
+          data: { type: 'staff_created', targetUid: decision.uid },
+        });
+
+        return jsonResponse({
+          ok: true,
+          uid: decision.uid,
+          fullName: decision.fullName,
+          phone: phoneE164,
+          role: decision.role,
+          tempPin,
+          mustChangePin: true,
+          remainingToday: decision.remainingToday,
+          dailyLimit: decision.dailyLimit,
+        }, 200, origin);
+      }
+
+      // ── 18) POST /cs-manager/toggle-suspend ───────────────────────────────
+      if (pathname === '/cs-manager/toggle-suspend') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const targetUid = String(body?.targetUid || '').trim();
+        const targetDoc = targetUid ? await getFsDoc(projectId, accessToken, `users/${targetUid}`) : null;
+
+        const decision = evaluateToggleSuspendStaff({
+          callerUid: caller.uid,
+          callerDoc,
+          targetUid,
+          targetDoc,
+          suspend: body?.suspend,
+          reason: body?.reason,
+        });
+        if (!decision.ok) {
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const updatePayload = decision.isTemporarilySuspended
+          ? {
+              isTemporarilySuspended: true,
+              suspendedReason: decision.reason,
+              suspendedAt: nowIso,
+              suspendedByUid: caller.uid,
+              updatedAt: nowIso,
+            }
+          : {
+              isTemporarilySuspended: false,
+              suspendedReason: '',
+              reactivatedAt: nowIso,
+              reactivatedByUid: caller.uid,
+              updatedAt: nowIso,
+            };
+
+        await patchFsDoc(
+          projectId,
+          accessToken,
+          `users/${decision.targetUid}`,
+          updatePayload,
+          Object.keys(updatePayload),
+        );
+
+        await updateFirebaseAuthUserStatus(projectId, accessToken, decision.targetUid, {
+          disabled: decision.isTemporarilySuspended,
+          validSinceSec: decision.isTemporarilySuspended ? Math.floor(nowMs / 1000) : null,
+        });
+
+        await logSecurityEvent(projectId, accessToken, {
+          type: decision.isTemporarilySuspended ? 'staff_suspended' : 'staff_reactivated',
+          actorUid: caller.uid,
+          targetUid: decision.targetUid,
+          reason: decision.reason,
+          status: 'success',
+        });
+
+        return jsonResponse({
+          ok: true,
+          targetUid: decision.targetUid,
+          isTemporarilySuspended: decision.isTemporarilySuspended,
+        }, 200, origin);
+      }
+
+      // ── 19) POST /cs-manager/reassign-ticket ──────────────────────────────
+      if (pathname === '/cs-manager/reassign-ticket') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        const callerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+
+        const col = String(body?.collection || '').trim();
+        const ticketId = String(body?.ticketId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        const reqTargetUid = String(body?.targetUid || '').trim();
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+
+        const ticketData = ticketId && (col === 'support_requests' || col === 'pricing_requests')
+          ? await readFsDocInTx(base, accessToken, `${col}/${ticketId}`, transaction)
+          : null;
+        const targetDoc = reqTargetUid
+          ? await readFsDocInTx(base, accessToken, `users/${reqTargetUid}`, transaction)
+          : null;
+
+        const decision = evaluateReassignTicket({
+          callerUid: caller.uid,
+          callerDoc,
+          collection: col,
+          ticketId,
+          ticketData,
+          targetUid: reqTargetUid,
+          targetDoc,
+          reason: body?.reason,
+        });
+        if (!decision.ok) {
+          await rollback();
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const ticketUpdate = {
+          claimedByUid: decision.targetUid,
+          claimedByName: decision.targetName,
+          claimedAt: decision.mode === 'reassign' ? nowIso : null,
+          reassignedFromUid: decision.prevOwnerUid,
+          assignedByUid: caller.uid,
+          status: decision.nextStatus,
+          updatedAt: nowIso,
+        };
+
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/${decision.collection}/${decision.ticketId}`,
+              fields: toFsFields(ticketUpdate),
+            },
+            updateMask: {
+              fieldPaths: [
+                'claimedByUid',
+                'claimedByName',
+                'claimedAt',
+                'reassignedFromUid',
+                'assignedByUid',
+                'status',
+                'updatedAt',
+              ],
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_reas_${decision.ticketId}_${nowMs}`,
+              fields: toFsFields({
+                type: decision.mode === 'reassign' ? 'ticket_reassigned' : 'ticket_unassigned',
+                actorUid: caller.uid,
+                collection: decision.collection,
+                ticketId: decision.ticketId,
+                prevOwnerUid: decision.prevOwnerUid,
+                targetUid: decision.targetUid,
+                reason: decision.reason,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          throw new Error(`Reassign ticket commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        if (decision.mode === 'reassign' && decision.targetUid) {
+          await sendBestEffortFcmStaffAlert(env, callerToken, {
+            targetUid: decision.targetUid,
+            title: 'تم إسناد تذكرة لك',
+            body: `أُسندت إليك تذكرة جديدة من مشرف خدمة العملاء (${decision.ticketId}).`,
+            data: { type: 'ticket_reassigned', collection: decision.collection, ticketId: decision.ticketId },
+          });
+        }
+
+        return jsonResponse({
+          ok: true,
+          mode: decision.mode,
+          collection: decision.collection,
+          ticketId: decision.ticketId,
+          claimedByUid: decision.targetUid,
+          claimedByName: decision.targetName,
+          status: decision.nextStatus,
         }, 200, origin);
       }
 

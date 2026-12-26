@@ -7,7 +7,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 
-export type PortalKey = 'admin' | 'accountant' | 'cs' | 'ops';
+export type PortalKey = 'admin' | 'accountant' | 'cs_manager' | 'cs' | 'ops';
 
 export type RolePortalScreenKey =
   | 'adminStats'
@@ -20,6 +20,7 @@ export type RolePortalScreenKey =
   | 'cashSettlements'
   | 'customerDebts'
   | 'bankRefunds'
+  | 'csManagerDashboard'
   | 'csWorkspace'
   | 'supportRequests'
   | 'historicalOrders'
@@ -38,6 +39,7 @@ export interface VerifiedStaffProfile {
   allowedPortals: PortalKey[];
   isAdmin: boolean;
   isAccountant: boolean;
+  isCsManager: boolean;
   isCs: boolean;
   isOps: boolean;
 }
@@ -46,7 +48,8 @@ export const DEFAULT_AUTH_WORKER_URL = 'https://yemen-seloo-auth.yemen-seloo.wor
 
 const ADMIN_ROLES = new Set(['admin', 'manager', 'owner']);
 const ACCOUNTANT_ROLES = new Set(['accountant', 'accounting']);
-const CS_ROLES = new Set(['cs', 'support']);
+const CS_MANAGER_ROLES = new Set(['cs_manager']);
+const CS_ROLES = new Set(['cs', 'support', 'cs_manager']);
 const OPS_ROLES = new Set(['dispatch_manager', 'shipping', 'collector', 'splitter']);
 
 export function resolveStaffProfile(
@@ -61,17 +64,19 @@ export function resolveStaffProfile(
       [role, ...rolesRaw.map((r) => String(r).trim().toLowerCase())].filter(Boolean),
     ),
   );
-  const isActive = data?.isActive !== false;
+  const isActive = data?.isActive !== false && data?.isTemporarilySuspended !== true;
   const isAdmin = isActive && roles.some((r) => ADMIN_ROLES.has(r));
   const isAccountant = isActive && (isAdmin || roles.some((r) => ACCOUNTANT_ROLES.has(r)));
+  const isCsManager = isActive && (isAdmin || roles.some((r) => CS_MANAGER_ROLES.has(r)));
   const isCs = isActive && (isAdmin || roles.some((r) => CS_ROLES.has(r)));
   const isOps = isActive && (isAdmin || roles.some((r) => OPS_ROLES.has(r)));
 
   const allowedPortals: PortalKey[] = [];
   if (isAdmin) {
-    allowedPortals.push('admin', 'accountant', 'cs', 'ops');
+    allowedPortals.push('admin', 'accountant', 'cs_manager', 'cs', 'ops');
   } else {
     if (isAccountant) allowedPortals.push('accountant');
+    if (isCsManager) allowedPortals.push('cs_manager');
     if (isCs) allowedPortals.push('cs');
     if (isOps) allowedPortals.push('ops');
   }
@@ -86,6 +91,7 @@ export function resolveStaffProfile(
     allowedPortals,
     isAdmin,
     isAccountant,
+    isCsManager,
     isCs,
     isOps,
   };
@@ -97,6 +103,8 @@ export function defaultScreenForPortal(portal: PortalKey): RolePortalScreenKey {
       return 'adminStats';
     case 'accountant':
       return 'receiptsApproval';
+    case 'cs_manager':
+      return 'csManagerDashboard';
     case 'cs':
       return 'csWorkspace';
     case 'ops':
@@ -118,6 +126,8 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'customerDebts':
     case 'bankRefunds':
       return 'accountant';
+    case 'csManagerDashboard':
+      return 'cs_manager';
     case 'csWorkspace':
     case 'supportRequests':
     case 'historicalOrders':
@@ -264,4 +274,48 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   bank_refund_ready: 'اعتماد استرداد بنكي للتحويل',
   bank_refund_completed: 'إتمام تحويل استرداد بنكي',
   bank_refund_rejected: 'رفض استرداد بنكي',
+  staff_created: 'إنشاء حساب موظف جديد',
+  staff_suspended: 'إيقاف مؤقت لموظف',
+  staff_reactivated: 'إعادة تفعيل موظف',
+  ticket_reassigned: 'إعادة إسناد تذكرة',
+  ticket_unassigned: 'فك إسناد تذكرة',
+};
+
+export const TICKET_STATUS_LABELS: Record<string, string> = {
+  pending: 'بانتظار الاستلام',
+  open: 'مفتوحة',
+  pending_review: 'بانتظار المراجعة',
+  in_review: 'قيد المراجعة',
+  in_progress: 'قيد المتابعة',
+  priced_waiting_customer: 'بانتظار تأكيد العميل',
+  resolved: 'تم الحل',
+  closed: 'مغلقة',
+  cancelled: 'ملغية',
+  confirmed: 'مؤكدة',
+};
+
+export const SUPPORT_CATEGORY_LABELS: Record<string, string> = {
+  general: 'استفسار عام',
+  order: 'متابعة طلب',
+  payment: 'دفع أو إيصال',
+  shipping: 'شحن وتوصيل',
+  refund: 'استرداد أو إلغاء',
+  technical: 'مشكلة تقنية',
+};
+
+export const ROLE_LABELS_AR: Record<string, string> = {
+  admin: 'مدير النظام',
+  manager: 'مدير',
+  owner: 'مالك',
+  cs_manager: 'مشرف خدمة العملاء',
+  cs: 'خدمة العملاء',
+  support: 'الدعم الفني',
+  accountant: 'محاسب',
+  accounting: 'المحاسبة',
+  dispatch_manager: 'مدير الشحن',
+  shipping: 'الشحن',
+  collector: 'المجمّع',
+  splitter: 'المقسّم',
+  driver: 'مندوب توصيل',
+  customer: 'عميل',
 };

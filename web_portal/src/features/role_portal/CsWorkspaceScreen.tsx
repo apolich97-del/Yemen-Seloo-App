@@ -28,8 +28,11 @@ import {
   type HistoricalCurrency,
 } from '../historical_orders/historicalOrderUtils';
 import {
+  TICKET_STATUS_LABELS,
+  SUPPORT_CATEGORY_LABELS,
   formatNumber,
   formatTimestampAr,
+  resolveAuthWorkerUrl,
   type RolePortalScreenKey,
   type VerifiedStaffProfile,
 } from './rolePortalUtils';
@@ -55,7 +58,8 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
   profile,
   onNavigate,
 }) => {
-  const [tab, setTab] = useState<'pricing' | 'external'>('pricing');
+  const [tab, setTab] = useState<'pricing' | 'support' | 'external'>('pricing');
+  const [supportRows, setSupportRows] = useState<Array<{ id: string; customerId: string; name: string; phone: string; message: string; category: string; status: string; claimedByUid: string; claimedByName: string; updatedAt?: unknown }>>([]);
   const [pricingRows, setPricingRows] = useState<PricingRequestRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -122,9 +126,189 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
     }
   }, []);
 
+  const loadSupport = useCallback(async () => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setLoading(true);
+    setErr('');
+    try {
+      let snap;
+      try {
+        snap = await getDocs(
+          query(
+            collection(fb.db, 'support_requests'),
+            where('status', 'in', ['pending', 'open', 'in_review', 'in_progress']),
+            orderBy('updatedAt', 'desc'),
+            limit(30),
+          ),
+        );
+      } catch {
+        snap = await getDocs(
+          query(
+            collection(fb.db, 'support_requests'),
+            where('status', 'in', ['pending', 'open', 'in_review', 'in_progress']),
+            limit(30),
+          ),
+        );
+      }
+      setSupportRows(
+        snap.docs.map((d) => {
+          const m = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            customerId: String(m.customerId ?? ''),
+            name: String(m.name ?? 'عميل'),
+            phone: String(m.phone ?? ''),
+            message: String(m.message ?? ''),
+            category: String(m.category ?? 'general'),
+            status: String(m.status ?? 'pending'),
+            claimedByUid: String(m.claimedByUid ?? ''),
+            claimedByName: String(m.claimedByName ?? ''),
+            updatedAt: m.updatedAt ?? m.createdAt,
+          };
+        }),
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'تعذر تحميل تذاكر الدعم');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const claimSupport = async (reqId: string) => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setBusyId(reqId);
+    setErr('');
+    try {
+      const ref = doc(fb.db, 'support_requests', reqId);
+      await runTransaction(fb.db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) throw new Error('التذكرة غير موجودة');
+        const data = snap.data() as Record<string, unknown>;
+        const curUid = String(data.claimedByUid ?? '').trim();
+        if (curUid) throw new Error('تم استلام التذكرة من موظف آخر');
+        const prevCount = typeof data.claimCount === 'number' ? data.claimCount : 0;
+        const patch: Record<string, unknown> = {
+          claimedByUid: profile.uid,
+          claimedByName: profile.displayName || profile.email || 'موظف',
+          claimedAt: serverTimestamp(),
+          claimCount: prevCount + 1,
+          status: 'in_progress',
+          updatedAt: serverTimestamp(),
+        };
+        if (!data.firstClaimedAt) patch.firstClaimedAt = serverTimestamp();
+        tx.update(ref, patch);
+      });
+      setMsg('تم استلام تذكرة الدعم باسمك.');
+      await loadSupport();
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      setErr(m.includes('permission-denied') ? 'تم استلام التذكرة من موظف آخر' : m);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const unclaimSupport = async (reqId: string) => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setBusyId(reqId);
+    setErr('');
+    try {
+      const ref = doc(fb.db, 'support_requests', reqId);
+      await runTransaction(fb.db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) throw new Error('التذكرة غير موجودة');
+        const data = snap.data() as Record<string, unknown>;
+        const prevUnclaim = typeof data.unclaimCount === 'number' ? data.unclaimCount : 0;
+        tx.update(ref, {
+          claimedByUid: '',
+          claimedByName: '',
+          claimedAt: null,
+          unclaimCount: prevUnclaim + 1,
+          lastUnclaimedAt: serverTimestamp(),
+          status: 'pending',
+          updatedAt: serverTimestamp(),
+        });
+      });
+      setMsg('تم إرجاع التذكرة إلى الطابور العام.');
+      await loadSupport();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'تعذر إرجاع التذكرة للطابور');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const updateSupportCategory = async (reqId: string, category: string) => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setBusyId(reqId);
+    setErr('');
+    try {
+      await updateDoc(doc(fb.db, 'support_requests', reqId), {
+        category,
+        updatedAt: serverTimestamp(),
+      });
+      setSupportRows((prev) => prev.map((r) => (r.id === reqId ? { ...r, category } : r)));
+      setMsg('تم تحديث تصنيف التذكرة.');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'تعذر تحديث التصنيف');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const resolveSupport = async (reqId: string) => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setBusyId(reqId);
+    setErr('');
+    try {
+      await updateDoc(doc(fb.db, 'support_requests', reqId), {
+        status: 'resolved',
+        resolvedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setMsg('تم إغلاق التذكرة بنجاح.');
+      await loadSupport();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'تعذر إغلاق التذكرة');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const unassignViaWorker = async (collectionName: 'pricing_requests' | 'support_requests', ticketId: string) => {
+    const fb = getSparkFirebase();
+    if (!fb || !fb.auth.currentUser) return;
+    setBusyId(ticketId);
+    setErr('');
+    try {
+      const token = await fb.auth.currentUser.getIdToken();
+      const workerUrl = await resolveAuthWorkerUrl(fb.db);
+      const res = await fetch(`${workerUrl}/cs-manager/reassign-ticket`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ collection: collectionName, ticketId, targetUid: '' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'تعذر إعادة الإسناد');
+      setMsg('تم فك إسناد التذكرة وإعادتها للطابور عبر الخادم.');
+      if (collectionName === 'pricing_requests') await loadPricing();
+      else await loadSupport();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'تعذر تنفيذ العملية');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   useEffect(() => {
-    void loadPricing();
-  }, [loadPricing]);
+    if (tab === 'pricing') void loadPricing();
+    else if (tab === 'support') void loadSupport();
+  }, [tab, loadPricing, loadSupport]);
 
   const claimRequest = async (reqId: string) => {
     const fb = getSparkFirebase();
@@ -140,17 +324,24 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
         const curUid = String(data.claimedByUid ?? '').trim();
         const status = String(data.status ?? '');
         if (status !== 'pending_review' && status !== 'in_review') {
-          throw new Error('حالة الطلب لم تعد متاحة للمراجعة');
+          throw new Error('حالة الطلب لم تعد متاحة للاستلام');
         }
         if (curUid && curUid !== profile.uid) {
-          throw new Error(`الطلب مقفول بالفعل لدى ${String(data.claimedByName ?? 'موظف آخر')}`);
+          throw new Error('تم استلام التذكرة من موظف آخر');
         }
-        tx.update(ref, {
+        const prevCount = typeof data.claimCount === 'number' ? data.claimCount : 0;
+        const patch: Record<string, unknown> = {
           status: 'in_review',
           claimedByUid: profile.uid,
           claimedByName: profile.displayName || profile.email || 'موظف',
+          claimedAt: serverTimestamp(),
+          claimCount: prevCount + 1,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (!data.firstClaimedAt) {
+          patch.firstClaimedAt = serverTimestamp();
+        }
+        tx.update(ref, patch);
       });
       setPricingRows((prev) =>
         prev.map((r) =>
@@ -164,9 +355,10 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
             : r,
         ),
       );
-      setMsg('تم قفل طلب التسعير باسمك.');
+      setMsg('تم استلام طلب التسعير باسمك.');
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'تعذر قفل الطلب');
+      const m = e instanceof Error ? e.message : String(e);
+      setErr(m.includes('permission-denied') ? 'تم استلام التذكرة من موظف آخر' : m || 'تعذر استلام الطلب');
     } finally {
       setBusyId(null);
     }
@@ -178,11 +370,21 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
     setBusyId(reqId);
     setErr('');
     try {
-      await updateDoc(doc(fb.db, 'pricing_requests', reqId), {
-        status: 'pending_review',
-        claimedByUid: '',
-        claimedByName: '',
-        updatedAt: serverTimestamp(),
+      const ref = doc(fb.db, 'pricing_requests', reqId);
+      await runTransaction(fb.db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) throw new Error('الطلب غير موجود');
+        const data = snap.data() as Record<string, unknown>;
+        const prevUnclaim = typeof data.unclaimCount === 'number' ? data.unclaimCount : 0;
+        tx.update(ref, {
+          status: 'pending_review',
+          claimedByUid: '',
+          claimedByName: '',
+          claimedAt: null,
+          unclaimCount: prevUnclaim + 1,
+          lastUnclaimedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       });
       setPricingRows((prev) =>
         prev.map((r) =>
@@ -191,7 +393,7 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
             : r,
         ),
       );
-      setMsg('تم فك القفل وإعادة الطلب إلى الانتظار.');
+      setMsg('تم إرجاع للطابور وإعادة الطلب إلى الانتظار.');
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'تعذر فك القفل');
     } finally {
@@ -331,6 +533,18 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
           <UserPlus className="h-3.5 w-3.5" />
           تسجيل طلب خارجي
         </button>
+        <button
+          type="button"
+          onClick={() => setTab('support')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold ${
+            tab === 'support'
+              ? 'bg-sky-700 text-white'
+              : 'bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700'
+          }`}
+        >
+          <MessageSquare className="h-3.5 w-3.5" />
+          تذاكر الدعم
+        </button>
       </div>
 
       {err && <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700">{err}</div>}
@@ -378,7 +592,7 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
                             : 'bg-sky-100 text-sky-900'
                         }`}
                       >
-                        {r.status === 'in_review' ? 'قيد المراجعة' : 'بانتظار المراجعة'}
+                        {TICKET_STATUS_LABELS[r.status] || 'بانتظار المراجعة'}
                       </span>
                     </div>
                     {r.claimedByUid && (
@@ -396,10 +610,10 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
                           className="inline-flex items-center gap-1 rounded-xl bg-sky-700 text-white px-3 py-1.5 text-xs font-bold"
                         >
                           <Lock className="h-3.5 w-3.5" />
-                          قفل للمراجعة (in_review)
+                          استلام الطلب
                         </button>
                       )}
-                      {(isMine || (profile.isAdmin && r.claimedByUid)) && (
+                      {isMine && (
                         <button
                           type="button"
                           disabled={busyId === r.id}
@@ -410,8 +624,133 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
                           فك القفل
                         </button>
                       )}
-                      {isLockedOther && !profile.isAdmin && (
-                        <span className="text-[11px] text-slate-500">محجوز لموظف آخر</span>
+                      {isLockedOther && (profile.isAdmin || profile.isCsManager) && (
+                        <button
+                          type="button"
+                          disabled={busyId === r.id}
+                          onClick={() => void unassignViaWorker('pricing_requests', r.id)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-amber-400 text-amber-800 dark:text-amber-200 px-3 py-1.5 text-xs font-bold"
+                        >
+                          إعادة إسناد / إرجاع إداري
+                        </button>
+                      )}
+                      {isLockedOther && !profile.isAdmin && !profile.isCsManager && (
+                        <span className="text-[11px] text-slate-500">مستلمة من موظف آخر</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : tab === 'support' ? (
+        <div className="space-y-3">
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => void loadSupport()}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              تحديث
+            </button>
+          </div>
+          {loading ? (
+            <div className="p-6 text-center text-xs text-slate-500">جارٍ التحميل...</div>
+          ) : supportRows.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center text-xs text-slate-500">
+              لا توجد تذاكر دعم مفتوحة حالياً.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {supportRows.map((s) => {
+                const isMine = s.claimedByUid === profile.uid;
+                const isLockedOther = Boolean(s.claimedByUid) && !isMine;
+                return (
+                  <div
+                    key={s.id}
+                    className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-black">{s.name}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {s.phone || '—'} · {formatTimestampAr(s.updatedAt)}
+                        </div>
+                      </div>
+                      <span className="rounded-md bg-sky-100 text-sky-900 px-2 py-0.5 text-[10px] font-bold">
+                        {TICKET_STATUS_LABELS[s.status] || 'بانتظار الرد'}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-700 dark:text-slate-200">{s.message}</div>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <span className="text-slate-500">التصنيف:</span>
+                      {isMine ? (
+                        <select
+                          value={s.category}
+                          disabled={busyId === s.id}
+                          onChange={(e) => void updateSupportCategory(s.id, e.target.value)}
+                          className="rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 text-[11px] font-bold"
+                        >
+                          {Object.entries(SUPPORT_CATEGORY_LABELS).map(([k, label]) => (
+                            <option key={k} value={k}>{label}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="font-bold">{SUPPORT_CATEGORY_LABELS[s.category] || 'عام'}</span>
+                      )}
+                    </div>
+                    {s.claimedByUid && (
+                      <div className="text-[11px] text-amber-800 dark:text-amber-200">
+                        مستلمة لدى: <b>{s.claimedByName || 'موظف'}</b>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {!s.claimedByUid && (
+                        <button
+                          type="button"
+                          disabled={busyId === s.id}
+                          onClick={() => void claimSupport(s.id)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-sky-700 text-white px-3 py-1.5 text-xs font-bold"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                          استلام الطلب
+                        </button>
+                      )}
+                      {isMine && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyId === s.id}
+                            onClick={() => void resolveSupport(s.id)}
+                            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 text-white px-3 py-1.5 text-xs font-bold"
+                          >
+                            تم الحل
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === s.id}
+                            onClick={() => void unclaimSupport(s.id)}
+                            className="inline-flex items-center gap-1 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-bold"
+                          >
+                            <Unlock className="h-3.5 w-3.5" />
+                            إرجاع للطابور
+                          </button>
+                        </>
+                      )}
+                      {isLockedOther && (profile.isAdmin || profile.isCsManager) && (
+                        <button
+                          type="button"
+                          disabled={busyId === s.id}
+                          onClick={() => void unassignViaWorker('support_requests', s.id)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-amber-400 text-amber-800 dark:text-amber-200 px-3 py-1.5 text-xs font-bold"
+                        >
+                          إعادة إسناد / إرجاع إداري
+                        </button>
+                      )}
+                      {isLockedOther && !profile.isAdmin && !profile.isCsManager && (
+                        <span className="text-[11px] text-slate-500">مستلمة من موظف آخر</span>
                       )}
                     </div>
                   </div>

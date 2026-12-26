@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, jwtVerify, SignJWT, importPKCS8 } from 'jose';
 import {
   dedupeTokens,
+  evaluateNotifyStaffUid,
   expandTargetRoles,
   isAuthorizedCustomerNotifier,
   isAuthorizedStaff,
@@ -318,6 +319,43 @@ export default {
         matchedUsers: staffUsers.length,
         ...summary,
       }, 200, origin);
+    }
+
+    // المسار الجديد: إشعار موظف محدد عبر UID (admin/cs_manager فقط — ممنوع للعملاء)
+    if (path === '/notify-staff-uid') {
+      const targetUid = String(bodyJson?.targetUid || '').trim();
+      if (!targetUid) {
+        return jsonResponse({ error: 'Missing targetUid' }, 400, origin);
+      }
+      if (!globalThis.__fcmStaffRateLimit) globalThis.__fcmStaffRateLimit = new Map();
+      const now = Date.now();
+      const bucket = (globalThis.__fcmStaffRateLimit.get(caller.uid) || []).filter((t) => now - t < 60_000);
+      if (bucket.length >= 20) {
+        return jsonResponse({ error: 'تم تجاوز حد إرسال الإشعارات مؤقتاً — حاول بعد دقيقة.' }, 429, origin);
+      }
+      bucket.push(now);
+      globalThis.__fcmStaffRateLimit.set(caller.uid, bucket);
+
+      const accessToken = await getGoogleAccessToken(
+        sa,
+        'https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore'
+      );
+      const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+      const targetDoc = await getFsDoc(projectId, accessToken, `users/${targetUid}`);
+      const check = evaluateNotifyStaffUid({
+        callerDoc,
+        callerEmail: caller.email,
+        targetDoc,
+        title: bodyJson?.title,
+        body: bodyJson?.body,
+      });
+      if (!check.ok) {
+        return jsonResponse({ error: check.error }, check.status || 403, origin);
+      }
+      const data = bodyJson?.data && typeof bodyJson.data === 'object' ? bodyJson.data : {};
+      const tokens = dedupeTokens(targetDoc.deviceTokens, targetDoc.fcmToken, 5);
+      const summary = await sendToTokens(projectId, accessToken, tokens, check.title, check.body, data);
+      return jsonResponse({ ok: true, ...summary }, 200, origin);
     }
 
     // المسار الجديد 2: إشعار عميل محدد من قِبل موظف مصرح له عبر السيرفر

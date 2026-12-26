@@ -17,7 +17,7 @@ service cloud.firestore {
     }
     function allStaffRoles() {
       return [
-        'admin', 'manager', 'owner', 'support', 'cs', 'marketer',
+        'admin', 'manager', 'owner', 'cs_manager', 'support', 'cs', 'marketer',
         'couponer', 'divider', 'splitter', 'uploader',
         'shipping', 'dispatch_manager', 'sorter', 'consolidator', 'collector',
         'gov_shipping', 'courier', 'driver', 'accounting', 'accountant'
@@ -78,12 +78,33 @@ service cloud.firestore {
     function staff() {
       return auth() && (isMainManager() || roleOf() in allStaffRoles() || rolesOf().hasAny(allStaffRoles()));
     }
+    // IMP-ORDER-V14.9.4B-1a: منع تجاوز الإيقاف المؤقت عبر staff_invites.
+    // نفحص userDocExists() أولاً قبل get() حتى لا تنهار القاعدة لموظف لديه دعوة فقط دون مستند users/{uid}.
+    function isTemporarilySuspended() {
+      return auth()
+        && userDocExists()
+        && userDocData().get('isTemporarilySuspended', false) == true;
+    }
     function isActiveUser() {
       return auth() && (
         isMainManager()
-        || (inviteDocExists() && inviteDocData().get('active', true) != false)
-        || (userDocExists() && userDocData().get('isActive', true) != false && inviteActive())
+        || (!isTemporarilySuspended() && (
+          (inviteDocExists() && inviteDocData().get('active', true) != false)
+          || (userDocExists() && userDocData().get('isActive', true) != false && inviteActive())
+        ))
       );
+    }
+    function isCsStaff() {
+      return isSignedIn() && isActiveUser() && hasAnyRole(['cs', 'support', 'cs_manager']);
+    }
+    function isValidSupportTimeline() {
+      let oldTimeline = (resource.data.get('timeline', []) == null ? [] : resource.data.get('timeline', []));
+      let newTimeline = request.resource.data.timeline;
+      return newTimeline is list
+        && newTimeline.size() >= oldTimeline.size()
+        && newTimeline.size() <= oldTimeline.size() + 5
+        && newTimeline.size() <= 200
+        && (oldTimeline.size() == 0 || newTimeline[0:oldTimeline.size()] == oldTimeline);
     }
     function isAdmin() {
       return auth() && isActiveUser() && (
@@ -807,19 +828,64 @@ service cloud.firestore {
       allow read: if auth() && (
         resource.data.customerId == me()
         || isAdmin()
-        || hasAnyRole(['cs', 'support'])
+        || isCsStaff()
       );
       allow create: if auth()
         && request.resource.data.customerId == me()
         && request.resource.data.status == 'pending_review'
         && request.resource.data.get('claimedByUid', '') == '';
-      allow update: if isAdmin() || hasAnyRole(['cs', 'support']) || (
-        auth()
-        && resource.data.customerId == me()
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['status', 'orderId', 'orderNo', 'confirmedAt', 'updatedAt'])
-        && request.resource.data.status == 'confirmed'
-      );
+      allow update: if isAdmin()
+        || (
+          // تأكيد العميل لطلبه (محفوظ كما هو)
+          auth()
+          && resource.data.customerId == me()
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'orderId', 'orderNo', 'confirmedAt', 'updatedAt'])
+          && request.resource.data.status == 'confirmed'
+        )
+        || (
+          // أ) Claim: استلام تذكرة غير مستلمة عبر Transaction
+          isCsStaff()
+          && (!('claimedByUid' in resource.data)
+              || resource.data.claimedByUid == null
+              || resource.data.claimedByUid == '')
+          && resource.data.status in ['pending_review', 'in_review']
+          && request.resource.data.status in ['pending_review', 'in_review']
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['claimedByUid', 'claimedByName', 'claimedAt', 'firstClaimedAt', 'claimCount', 'status', 'updatedAt'])
+          && request.resource.data.claimedByUid == request.auth.uid
+          && request.resource.data.claimedAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.claimCount
+               == (resource.data.get('claimCount', 0) == null ? 0 : resource.data.get('claimCount', 0)) + 1
+          && (resource.data.get('firstClaimedAt', null) == null
+              ? request.resource.data.firstClaimedAt == request.time
+              : request.resource.data.firstClaimedAt == resource.data.firstClaimedAt)
+        )
+        || (
+          // ب) Unclaim: إرجاع للطابور (المالك فقط، دون لمس firstClaimedAt أو claimCount)
+          isCsStaff()
+          && resource.data.claimedByUid == request.auth.uid
+          && resource.data.status in ['pending_review', 'in_review']
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['claimedByUid', 'claimedByName', 'claimedAt', 'unclaimCount', 'lastUnclaimedAt', 'status', 'updatedAt'])
+          && request.resource.data.claimedByUid == ''
+          && request.resource.data.status == 'pending_review'
+          && request.resource.data.unclaimCount
+               == (resource.data.get('unclaimCount', 0) == null ? 0 : resource.data.get('unclaimCount', 0)) + 1
+          && request.resource.data.lastUnclaimedAt == request.time
+          && request.resource.data.updatedAt == request.time
+        )
+        || (
+          // ج) Post-Claim: تعديل الحقول التشغيلية بعد الاستلام (المالك فقط)
+          isCsStaff()
+          && resource.data.claimedByUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'approvedTotalSar', 'pricedByUid', 'pricedByName',
+                         'note', 'pricedAt', 'expiresAt', 'orderId', 'orderNo',
+                         'confirmedByUid', 'confirmedAt', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time
+        );
       allow delete: if isAdmin();
     }
 
@@ -834,7 +900,7 @@ service cloud.firestore {
       allow list, write: if isAdmin();
     }
     match /pin_reset_tickets/{id} {
-      allow read, update: if isAdmin() || hasAnyRole(['cs', 'support']);
+      allow read, update: if isAdmin() || isCsStaff();
       allow create, delete: if false;
     }
     match /security_logs/{id} {
@@ -854,7 +920,10 @@ service cloud.firestore {
             'admin_toggle_vip_delegate',
             'support_request_updated',
             'support_request_resolved',
+            'support_request_claimed',
+            'support_request_unclaimed',
             'pricing_request_claimed',
+            'pricing_request_unclaimed',
             'pricing_request_priced',
             'cs_note_added'
           ]
@@ -862,16 +931,66 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // V14.9.3: طلبات التواصل مع الدعم (بديل الدردشة الحية — لا تُكشف توكنات الموظفين للعميل)
+    // V14.9.3 + IMP-ORDER-V14.9.4B-1a: طلبات التواصل مع الدعم بقفل claimedByUid وحماية timeline.
     match /support_requests/{reqId} {
       allow create: if isSignedIn()
         && request.resource.data.customerId == request.auth.uid
-        && request.resource.data.status == 'pending';
+        && request.resource.data.status == 'pending'
+        && request.resource.data.get('claimedByUid', '') == '';
       allow get, list: if isAdmin()
-        || hasAnyRole(['cs', 'support'])
+        || isCsStaff()
         || (isSignedIn() && resource.data.customerId == request.auth.uid);
-      allow update: if isAdmin() || hasAnyRole(['cs', 'support']);
+      allow update: if isAdmin()
+        || (
+          // أ) Claim: استلام تذكرة غير مستلمة عبر Transaction
+          isCsStaff()
+          && (!('claimedByUid' in resource.data)
+              || resource.data.claimedByUid == null
+              || resource.data.claimedByUid == '')
+          && resource.data.status in ['pending', 'open', 'in_review', 'in_progress']
+          && request.resource.data.status in ['pending', 'in_review', 'in_progress']
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['claimedByUid', 'claimedByName', 'claimedAt', 'firstClaimedAt', 'claimCount', 'status', 'updatedAt'])
+          && request.resource.data.claimedByUid == request.auth.uid
+          && request.resource.data.claimedAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.claimCount
+               == (resource.data.get('claimCount', 0) == null ? 0 : resource.data.get('claimCount', 0)) + 1
+          && (resource.data.get('firstClaimedAt', null) == null
+              ? request.resource.data.firstClaimedAt == request.time
+              : request.resource.data.firstClaimedAt == resource.data.firstClaimedAt)
+        )
+        || (
+          // ب) Unclaim: إرجاع للطابور (المالك فقط، دون لمس firstClaimedAt أو claimCount)
+          isCsStaff()
+          && resource.data.claimedByUid == request.auth.uid
+          && resource.data.status in ['pending', 'open', 'in_review', 'in_progress']
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['claimedByUid', 'claimedByName', 'claimedAt', 'unclaimCount', 'lastUnclaimedAt', 'status', 'updatedAt'])
+          && request.resource.data.claimedByUid == ''
+          && request.resource.data.status == 'pending'
+          && request.resource.data.unclaimCount
+               == (resource.data.get('unclaimCount', 0) == null ? 0 : resource.data.get('unclaimCount', 0)) + 1
+          && request.resource.data.lastUnclaimedAt == request.time
+          && request.resource.data.updatedAt == request.time
+        )
+        || (
+          // ج) Post-Claim: تعديل category/status/resolutionNote/resolvedAt/timeline للمالك فقط
+          isCsStaff()
+          && resource.data.claimedByUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['category', 'status', 'resolutionNote', 'resolvedAt', 'timeline', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time
+          && (!('timeline' in request.resource.data.diff(resource.data).affectedKeys())
+              || isValidSupportTimeline())
+        );
       allow delete: if isAdmin();
+    }
+
+    // IMP-ORDER-V14.9.4B-1a: الحصة اليومية لإنشاء موظفي CS (تُكتب من Worker فقط).
+    match /staff_creation_quotas/{dateId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     // V14.9.3: إعدادات النظام والإشعارات الآلية (العداد الشهري ومفاتيح واتساب API)

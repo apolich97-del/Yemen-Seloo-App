@@ -233,14 +233,22 @@ class PricingRequestsService {
       final String curClaimUid = '${data['claimedByUid'] ?? ''}'.trim();
       final String status = '${data['status'] ?? ''}'.trim();
       if (status != 'pending_review' && status != 'in_review') return false;
-      if (curClaimUid.isNotEmpty && curClaimUid != staffUid) {
+      if (curClaimUid == staffUid) {
+        return true;
+      }
+      if (curClaimUid.isNotEmpty) {
         return false;
       }
+      final int prevCount =
+          ((data['claimCount'] as num?)?.toInt() ?? 0).clamp(0, 1000000);
+      final bool hasFirstClaim = data['firstClaimedAt'] != null;
       tx.update(ref, <String, dynamic>{
         'status': 'in_review',
         'claimedByUid': staffUid,
         'claimedByName': staffName.trim().isNotEmpty ? staffName.trim() : 'موظف',
         'claimedAt': FieldValue.serverTimestamp(),
+        if (!hasFirstClaim) 'firstClaimedAt': FieldValue.serverTimestamp(),
+        'claimCount': prevCount + 1,
         'updatedAt': FieldValue.serverTimestamp(),
       });
       return true;
@@ -248,11 +256,22 @@ class PricingRequestsService {
   }
 
   Future<void> releaseClaim(String requestId) async {
-    await _col.doc(requestId).update(<String, dynamic>{
-      'status': 'pending_review',
-      'claimedByUid': '',
-      'claimedByName': '',
-      'updatedAt': FieldValue.serverTimestamp(),
+    final DocumentReference<Map<String, dynamic>> ref = _col.doc(requestId);
+    await _firestore.runTransaction<void>((Transaction tx) async {
+      final DocumentSnapshot<Map<String, dynamic>> snap = await tx.get(ref);
+      if (!snap.exists || snap.data() == null) return;
+      final Map<String, dynamic> data = snap.data()!;
+      final int prevUnclaim =
+          ((data['unclaimCount'] as num?)?.toInt() ?? 0).clamp(0, 1000000);
+      tx.update(ref, <String, dynamic>{
+        'status': 'pending_review',
+        'claimedByUid': '',
+        'claimedByName': '',
+        'claimedAt': null,
+        'unclaimCount': prevUnclaim + 1,
+        'lastUnclaimedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
     });
   }
 

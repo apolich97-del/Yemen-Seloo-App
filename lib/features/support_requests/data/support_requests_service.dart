@@ -227,19 +227,47 @@ class SupportRequestsService {
         );
   }
 
-  Future<void> markInProgress(String requestId) async {
-    await _firestore.collection(collectionName).doc(requestId).update(
-      <String, dynamic>{
+  Future<void> _ensureClaimedByMe(String requestId) async {
+    final user = _firebaseAuth.currentUser;
+    if (user == null) return;
+    final ref = _firestore.collection(collectionName).doc(requestId);
+    await _firestore.runTransaction<void>((tx) async {
+      final snap = await tx.get(ref);
+      if (!snap.exists || snap.data() == null) return;
+      final data = snap.data()!;
+      final cur = '${data['claimedByUid'] ?? ''}'.trim();
+      if (cur == user.uid) return;
+      if (cur.isNotEmpty) {
+        throw StateError('تم استلام التذكرة من موظف آخر');
+      }
+      final prevCount =
+          ((data['claimCount'] as num?)?.toInt() ?? 0).clamp(0, 1000000);
+      final rawDisplayName = (user.displayName ?? '').trim();
+      final patch = <String, dynamic>{
+        'claimedByUid': user.uid,
+        'claimedByName': rawDisplayName.isNotEmpty ? rawDisplayName : 'موظف',
+        'claimedAt': FieldValue.serverTimestamp(),
+        'claimCount': prevCount + 1,
         'status': 'in_progress',
         'updatedAt': FieldValue.serverTimestamp(),
-      },
-    );
+      };
+      if (data['firstClaimedAt'] == null) {
+        patch['firstClaimedAt'] = FieldValue.serverTimestamp();
+      }
+      tx.update(ref, patch);
+    });
+  }
+
+  Future<void> markInProgress(String requestId) async {
+    await _ensureClaimedByMe(requestId);
   }
 
   Future<void> markResolved(String requestId) async {
+    await _ensureClaimedByMe(requestId);
     await _firestore.collection(collectionName).doc(requestId).update(
       <String, dynamic>{
         'status': 'resolved',
+        'resolvedAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       },
     );

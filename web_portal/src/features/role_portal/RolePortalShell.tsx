@@ -14,6 +14,7 @@ import { AdminStatsScreen } from './AdminStatsScreen';
 import { BankRefundsScreen } from './BankRefundsScreen';
 import { CashSettlementsScreen } from './CashSettlementsScreen';
 import { CollectorPortalScreen } from './CollectorPortalScreen';
+import { CsManagerDashboard } from './CsManagerDashboard';
 import { CsWorkspaceScreen } from './CsWorkspaceScreen';
 import { MasterShipmentsScreen } from './MasterShipmentsScreen';
 import { ReceiptsApprovalScreen } from './ReceiptsApprovalScreen';
@@ -100,6 +101,8 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
                   onOpenOrder={onOpenOrder}
                 />
               );
+            case 'csManagerDashboard':
+              return <CsManagerDashboard profile={profile} />;
             case 'csWorkspace':
               return <CsWorkspaceScreen profile={profile} onNavigate={navigate} />;
             case 'supportRequests':

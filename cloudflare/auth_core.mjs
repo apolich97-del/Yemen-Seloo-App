@@ -391,7 +391,7 @@ export function round2(n) {
 }
 
 export function isStaffRole(role, roles = []) {
-  const allowed = new Set(['admin', 'manager', 'owner', 'cs', 'support']);
+  const allowed = new Set(['admin', 'manager', 'owner', 'cs_manager', 'cs', 'support']);
   if (allowed.has(String(role ?? '').trim())) return true;
   if (Array.isArray(roles)) {
     return roles.some((r) => allowed.has(String(r ?? '').trim()));
@@ -1002,5 +1002,251 @@ export function evaluateWalletRefund({
     currency: conv.currency,
     exchangeRateUsed: conv.exchangeRateUsed,
     nowIso,
+  };
+}
+
+export const DEFAULT_CS_DAILY_STAFF_LIMIT = 2;
+export const CS_CREATABLE_ROLES = new Set(['cs', 'support']);
+export const PROTECTED_FROM_SUSPEND_ROLES = new Set([
+  'admin',
+  'manager',
+  'owner',
+  'accountant',
+  'accounting',
+  'cs_manager',
+]);
+export const CLOSED_TICKET_STATUSES = new Set([
+  'resolved',
+  'closed',
+  'cancelled',
+  'confirmed',
+]);
+
+export function extractNormalizedRoles(userDoc) {
+  const out = new Set();
+  if (!userDoc || typeof userDoc !== 'object') return [];
+  const primary = String(userDoc.role ?? '').trim().toLowerCase();
+  if (primary) out.add(primary);
+  if (Array.isArray(userDoc.roles)) {
+    for (const r of userDoc.roles) {
+      const s = String(r ?? '').trim().toLowerCase();
+      if (s) out.add(s);
+    }
+  }
+  return Array.from(out);
+}
+
+export function isCallerBlocked(userDoc) {
+  if (!userDoc || typeof userDoc !== 'object') return false;
+  return userDoc.isActive === false || userDoc.isTemporarilySuspended === true;
+}
+
+export function isCsManagerOrAdminRole(role, roles = []) {
+  const allowed = new Set(['admin', 'manager', 'owner', 'cs_manager']);
+  if (allowed.has(String(role ?? '').trim().toLowerCase())) return true;
+  if (Array.isArray(roles)) {
+    return roles.some((r) => allowed.has(String(r ?? '').trim().toLowerCase()));
+  }
+  return false;
+}
+
+export function isCsStaffRole(role, roles = []) {
+  const allowed = new Set(['cs', 'support', 'cs_manager']);
+  if (allowed.has(String(role ?? '').trim().toLowerCase())) return true;
+  if (Array.isArray(roles)) {
+    return roles.some((r) => allowed.has(String(r ?? '').trim().toLowerCase()));
+  }
+  return false;
+}
+
+export function evaluateCreateCsStaff({
+  callerUid,
+  callerDoc,
+  requestedRole,
+  fullName,
+  phone,
+  quotaCount = 0,
+  dailyLimit = DEFAULT_CS_DAILY_STAFF_LIMIT,
+  existingCred = null,
+}) {
+  if (!callerUid || !callerDoc || isCallerBlocked(callerDoc)) {
+    return { ok: false, status: 403, error: 'الحساب موقوف أو غير مصرح له.' };
+  }
+  if (!isCsManagerOrAdminRole(callerDoc.role, callerDoc.roles)) {
+    return { ok: false, status: 403, error: 'صلاحية مشرف خدمة العملاء أو الإدارة مطلوبة.' };
+  }
+  const role = String(requestedRole ?? 'cs').trim().toLowerCase();
+  if (!CS_CREATABLE_ROLES.has(role)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'مسموح بإنشاء دوري خدمة العملاء (cs) أو الدعم (support) فقط.',
+    };
+  }
+  const cleanName = String(fullName ?? '').trim();
+  if (cleanName.length < 3 || cleanName.length > 100) {
+    return { ok: false, status: 400, error: 'الاسم الكامل مطلوب (3 أحرف على الأقل).' };
+  }
+  const normPhone = normalizePhone(phone);
+  if (!isValidPhone(normPhone)) {
+    return { ok: false, status: 400, error: 'أدخل رقم هاتف يمني صالحاً.' };
+  }
+  const safeLimit = Number.isFinite(Number(dailyLimit)) && Number(dailyLimit) > 0
+    ? Math.floor(Number(dailyLimit))
+    : DEFAULT_CS_DAILY_STAFF_LIMIT;
+  const safeCount = Math.max(0, Math.floor(Number(quotaCount) || 0));
+  if (safeCount >= safeLimit) {
+    return {
+      ok: false,
+      status: 429,
+      error: `تم بلوغ الحد اليومي لإنشاء الموظفين (${safeLimit} موظف/يوم).`,
+    };
+  }
+  if (existingCred) {
+    return { ok: false, status: 409, error: 'رقم الهاتف مسجل مسبقاً في النظام.' };
+  }
+  return {
+    ok: true,
+    role,
+    fullName: cleanName,
+    phone: normPhone,
+    uid: `ph_${normPhone}`,
+    nextQuotaCount: safeCount + 1,
+    remainingToday: Math.max(0, safeLimit - (safeCount + 1)),
+    dailyLimit: safeLimit,
+  };
+}
+
+export function evaluateToggleSuspendStaff({
+  callerUid,
+  callerDoc,
+  targetUid,
+  targetDoc,
+  suspend,
+  reason = '',
+}) {
+  if (!callerUid || !callerDoc || isCallerBlocked(callerDoc)) {
+    return { ok: false, status: 403, error: 'الحساب موقوف أو غير مصرح له.' };
+  }
+  if (!isCsManagerOrAdminRole(callerDoc.role, callerDoc.roles)) {
+    return { ok: false, status: 403, error: 'صلاحية مشرف خدمة العملاء أو الإدارة مطلوبة.' };
+  }
+  const cleanTarget = String(targetUid ?? '').trim();
+  if (!cleanTarget) {
+    return { ok: false, status: 400, error: 'معرّف الموظف مطلوب.' };
+  }
+  if (cleanTarget === String(callerUid).trim()) {
+    return { ok: false, status: 403, error: 'لا يمكنك إيقاف أو تعديل حالة حسابك الشخصي.' };
+  }
+  if (!targetDoc || typeof targetDoc !== 'object') {
+    return { ok: false, status: 404, error: 'الموظف غير موجود.' };
+  }
+  const targetRoles = extractNormalizedRoles(targetDoc);
+  if (targetRoles.some((r) => PROTECTED_FROM_SUSPEND_ROLES.has(r))) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'لا يمكن إيقاف حساب مدير أو محاسب أو مشرف خدمة عملاء من هذا المسار.',
+    };
+  }
+  const callerIsAdmin = isAdminOnlyRole(callerDoc.role, callerDoc.roles);
+  if (!callerIsAdmin && !targetRoles.some((r) => CS_CREATABLE_ROLES.has(r))) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'يحق لمشرف خدمة العملاء إيقاف أو تفعيل موظفي cs وsupport فقط.',
+    };
+  }
+  const nextSuspended = Boolean(suspend);
+  const cleanReason = String(reason ?? '').trim();
+  if (nextSuspended && (cleanReason.length < 3 || cleanReason.length > 400)) {
+    return { ok: false, status: 400, error: 'سبب الإيقاف المؤقت إلزامي (3 أحرف على الأقل).' };
+  }
+  return {
+    ok: true,
+    targetUid: cleanTarget,
+    isTemporarilySuspended: nextSuspended,
+    reason: nextSuspended ? cleanReason : '',
+  };
+}
+
+export function evaluateReassignTicket({
+  callerUid,
+  callerDoc,
+  collection,
+  ticketId,
+  ticketData,
+  targetUid = '',
+  targetDoc = null,
+  reason = '',
+}) {
+  if (!callerUid || !callerDoc || isCallerBlocked(callerDoc)) {
+    return { ok: false, status: 403, error: 'الحساب موقوف أو غير مصرح له.' };
+  }
+  if (!isCsManagerOrAdminRole(callerDoc.role, callerDoc.roles)) {
+    return { ok: false, status: 403, error: 'صلاحية مشرف خدمة العملاء أو الإدارة مطلوبة.' };
+  }
+  const col = String(collection ?? '').trim();
+  if (col !== 'support_requests' && col !== 'pricing_requests') {
+    return { ok: false, status: 400, error: 'نوع التذكرة غير مدعوم.' };
+  }
+  const cleanId = String(ticketId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId || !ticketData || typeof ticketData !== 'object') {
+    return { ok: false, status: 404, error: 'التذكرة غير موجودة.' };
+  }
+  const currentStatus = String(ticketData.status ?? '').trim().toLowerCase();
+  const callerIsAdmin = isAdminOnlyRole(callerDoc.role, callerDoc.roles);
+  if (CLOSED_TICKET_STATUSES.has(currentStatus) && !callerIsAdmin) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'لا يمكن إعادة إسناد أو فك إسناد تذكرة مغلقة — الاستثناء للمدير فقط.',
+    };
+  }
+  const prevOwnerUid = String(ticketData.claimedByUid ?? '').trim();
+  const cleanTargetUid = String(targetUid ?? '').trim();
+  if (!cleanTargetUid) {
+    // Unassign back to open queue without clearing firstClaimedAt/claimCount
+    return {
+      ok: true,
+      mode: 'unassign',
+      collection: col,
+      ticketId: cleanId,
+      prevOwnerUid,
+      targetUid: '',
+      targetName: '',
+      nextStatus: col === 'support_requests' ? 'pending' : 'pending_review',
+      reason: String(reason ?? '').trim().slice(0, 300),
+    };
+  }
+  if (!targetDoc || typeof targetDoc !== 'object') {
+    return { ok: false, status: 404, error: 'الموظف المستلم غير موجود.' };
+  }
+  if (isCallerBlocked(targetDoc)) {
+    return { ok: false, status: 409, error: 'لا يمكن الإسناد إلى موظف موقوف أو معطّل.' };
+  }
+  if (!isCsStaffRole(targetDoc.role, targetDoc.roles)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'المستلم يجب أن يكون موظف خدمة عملاء (cs / support / cs_manager).',
+    };
+  }
+  const targetName = String(
+    targetDoc.fullName || targetDoc.displayName || targetDoc.name || targetDoc.email || 'موظف',
+  ).trim();
+  const nextStatus = col === 'support_requests'
+    ? (currentStatus === 'pending' || currentStatus === 'open' ? 'in_progress' : ticketData.status)
+    : (currentStatus === 'pending_review' ? 'in_review' : ticketData.status);
+  return {
+    ok: true,
+    mode: 'reassign',
+    collection: col,
+    ticketId: cleanId,
+    prevOwnerUid,
+    targetUid: cleanTargetUid,
+    targetName,
+    nextStatus: String(nextStatus || (col === 'support_requests' ? 'in_progress' : 'in_review')),
+    reason: String(reason ?? '').trim().slice(0, 300),
   };
 }

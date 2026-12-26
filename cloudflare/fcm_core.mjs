@@ -5,6 +5,7 @@ export const MAIN_MANAGER_EMAIL = 'apolich97@gmail.com';
 
 export const ROLE_GROUPS = {
   cs: ['cs', 'support'],
+  cs_manager: ['cs_manager'],
   support: ['cs', 'support'],
   sorter: ['sorter'],
   collector: ['collector', 'consolidator'],
@@ -23,6 +24,7 @@ export const CUSTOMER_NOTIFIER_ROLES = new Set([
   'admin',
   'manager',
   'owner',
+  'cs_manager',
   'cs',
   'support',
   'accountant',
@@ -91,7 +93,7 @@ export function extractUserRoles(userDoc) {
 }
 
 export function userHasAnyRole(userDoc, targetRoles) {
-  if (!userDoc || userDoc.isActive === false) return false;
+  if (!userDoc || userDoc.isActive === false || userDoc.isTemporarilySuspended === true) return false;
   const targets = new Set(expandTargetRoles(targetRoles));
   if (targets.size === 0) return false;
   const userRoles = extractUserRoles(userDoc);
@@ -102,7 +104,7 @@ export function isAuthorizedStaff(userDoc, callerEmail = '') {
   if (String(callerEmail || '').trim().toLowerCase() === MAIN_MANAGER_EMAIL) {
     return true;
   }
-  if (!userDoc || userDoc.isActive === false) return false;
+  if (!userDoc || userDoc.isActive === false || userDoc.isTemporarilySuspended === true) return false;
   return extractUserRoles(userDoc).some((r) => ALL_STAFF_ROLES.has(r));
 }
 
@@ -110,7 +112,7 @@ export function isAuthorizedCustomerNotifier(userDoc, callerEmail = '') {
   if (String(callerEmail || '').trim().toLowerCase() === MAIN_MANAGER_EMAIL) {
     return true;
   }
-  if (!userDoc || userDoc.isActive === false) return false;
+  if (!userDoc || userDoc.isActive === false || userDoc.isTemporarilySuspended === true) return false;
   return extractUserRoles(userDoc).some((r) => CUSTOMER_NOTIFIER_ROLES.has(r));
 }
 
@@ -213,4 +215,42 @@ export function isCustomerAllowedStaffNotification(dataType, expandedRoles) {
     return true;
   }
   return false;
+}
+
+export const CS_MANAGER_OR_ADMIN_ROLES = new Set(['admin', 'manager', 'owner', 'cs_manager']);
+
+export function isCsManagerOrAdmin(userDoc, callerEmail = '') {
+  if (String(callerEmail || '').trim().toLowerCase() === MAIN_MANAGER_EMAIL) {
+    return true;
+  }
+  if (!userDoc || userDoc.isActive === false || userDoc.isTemporarilySuspended === true) {
+    return false;
+  }
+  return extractUserRoles(userDoc).some((r) => CS_MANAGER_OR_ADMIN_ROLES.has(r));
+}
+
+export function evaluateNotifyStaffUid({ callerDoc, callerEmail = '', targetDoc, title, body }) {
+  if (!isCsManagerOrAdmin(callerDoc, callerEmail)) {
+    return { ok: false, status: 403, error: 'صلاحية مشرف خدمة العملاء أو الإدارة مطلوبة.' };
+  }
+  const cleanTitle = String(title ?? '').trim();
+  const cleanBody = String(body ?? '').trim();
+  if (!cleanTitle || !cleanBody) {
+    return { ok: false, status: 400, error: 'العنوان ونص الإشعار مطلوبان.' };
+  }
+  if (cleanTitle.length > 80) {
+    return { ok: false, status: 400, error: 'عنوان الإشعار يجب ألا يتجاوز 80 حرفاً.' };
+  }
+  if (cleanBody.length > 300) {
+    return { ok: false, status: 400, error: 'نص الإشعار يجب ألا يتجاوز 300 حرف.' };
+  }
+  if (!targetDoc || typeof targetDoc !== 'object') {
+    return { ok: false, status: 404, error: 'الموظف المستهدف غير موجود.' };
+  }
+  const targetRoles = extractUserRoles(targetDoc);
+  const targetIsStaff = targetRoles.some((r) => ALL_STAFF_ROLES.has(r));
+  if (!targetIsStaff) {
+    return { ok: false, status: 403, error: 'ممنوع إرسال إشعارات الطاقم إلى حساب عميل.' };
+  }
+  return { ok: true, title: cleanTitle, body: cleanBody };
 }

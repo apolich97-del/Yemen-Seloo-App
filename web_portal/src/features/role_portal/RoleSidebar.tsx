@@ -64,6 +64,14 @@ const SECTIONS: SidebarSection[] = [
     ],
   },
   {
+    portal: 'cs_manager',
+    title: 'إشراف خدمة العملاء',
+    badgeColor: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200',
+    items: [
+      { key: 'csManagerDashboard', label: 'لوحة مشرف CS', icon: <Users className="h-4 w-4" /> },
+    ],
+  },
+  {
     portal: 'cs',
     title: 'خدمة العملاء',
     badgeColor: 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200',
