@@ -249,7 +249,7 @@ class _MyWarningsDirectivesScreenState
                         ),
                       if (urgent != null)
                         Card(
-                          color: T.danger.withValues(alpha: 0.1),
+                          color: T.danger.withOpacity(0.1),
                           margin: const EdgeInsets.only(bottom: 12),
                           child: Padding(
                             padding: const EdgeInsets.all(12),
@@ -365,7 +365,7 @@ class _MyWarningsDirectivesScreenState
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: (severity == 'final_warning' ? T.danger : T.warning)
-                        .withValues(alpha: 0.15),
+                        .withOpacity(0.15),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
