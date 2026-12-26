@@ -319,6 +319,7 @@ class RefundsSection extends StatelessWidget {
     await svc.setPayoutAccount(
       orderId: order.id,
       refundId: r.id,
+      refundRefNo: r.refundRefNo,
       bank: bank.text.trim(),
       accountNumber: acc.text.trim(),
       holder: holder.text.trim(),

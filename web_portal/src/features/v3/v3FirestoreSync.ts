@@ -11,6 +11,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  writeBatch,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -179,7 +180,8 @@ export async function saveBuyingBatchV3(
   const ctx = getSparkFirebase();
   if (!ctx) return batchId;
 
-  await setDoc(doc(ctx.db, 'buying_batches', batchId), {
+  const batch = writeBatch(ctx.db);
+  batch.set(doc(ctx.db, 'buying_batches', batchId), {
     batchId,
     accountAlias: bucket.accountAlias,
     couponCode: bucket.couponCode,
@@ -194,6 +196,13 @@ export async function saveBuyingBatchV3(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
+  for (const oid of orderIds) {
+    batch.update(doc(ctx.db, 'orders', oid), {
+      buyingBatchId: batchId,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  await batch.commit();
   return batchId;
 }
 

@@ -184,7 +184,13 @@ export function buildAccountingStatementReport(params: {
         at: o.cancelledAt || o.updatedAt || o.createdAt,
         docRef: `CN-${o.orderNo}`,
         descriptionAr: `قيد إلغاء وعكس فاتورة الطلب ${o.orderNo}${
-          o.cancelReason ? ` (${o.cancelReason})` : ''
+          (o as unknown as Record<string, unknown>).cancellationReason || o.cancelReason
+            ? ` (${String((o as unknown as Record<string, unknown>).cancellationReason || o.cancelReason)})`
+            : ''
+        }${
+          Number((o as unknown as Record<string, unknown>).cancelledRemainingLocal ?? 0) > 0.01
+            ? ` — متبقٍ مُلغى: ${formatMoney(Number((o as unknown as Record<string, unknown>).cancelledRemainingLocal), o.currency)}`
+            : ''
         }`,
         category: 'cancellation',
         debitSar: 0,

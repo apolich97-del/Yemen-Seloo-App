@@ -6,7 +6,13 @@ import {
   LOCKOUT_MS,
   computeArabicSimilarity,
   evaluateEnsureVerifyCode,
+  convertPaidLocalToSar,
+  evaluateCancelOrder,
   evaluateOosWalletRefund,
+  evaluateSetPayoutAccount,
+  evaluateWalletRefund,
+  isAdminOnlyRole,
+  isRefundR2AllowedRole,
   evaluateSmartResetPolicy,
   evaluateThrottle,
   generateHexSecret,
@@ -228,4 +234,289 @@ test('evaluateOosWalletRefund authorizes owner/staff, ignores spoofed amounts, a
   });
   assert.equal(notPending.ok, false);
   assert.equal(notPending.status, 409);
+});
+
+test('convertPaidLocalToSar: SAR/north/south/usd conversion and fail-closed 422', () => {
+  assert.deepEqual(
+    convertPaidLocalToSar({ paidTotalLocal: 250.5, currency: 'sar', exchangeRate: 0 }),
+    { ok: true, amountSar: 250.5, paidTotalLocal: 250.5, exchangeRateUsed: 1, currency: 'sar' },
+  );
+  const north = convertPaidLocalToSar({ paidTotalLocal: 14000, currency: 'north', exchangeRate: 140 });
+  assert.equal(north.ok, true);
+  assert.equal(north.amountSar, 100);
+  const south = convertPaidLocalToSar({ paidTotalLocal: 54000, currency: 'south', exchangeRate: 540 });
+  assert.equal(south.ok, true);
+  assert.equal(south.amountSar, 100);
+  const usd = convertPaidLocalToSar({ paidTotalLocal: 26.6, currency: 'usd', exchangeRate: 0.266 });
+  assert.equal(usd.ok, true);
+  assert.equal(usd.amountSar, 100);
+  // Fail-closed 422 when non-SAR and missing/zero/NaN exchangeRate
+  assert.equal(convertPaidLocalToSar({ paidTotalLocal: 14000, currency: 'north', exchangeRate: 0 }).status, 422);
+  assert.equal(convertPaidLocalToSar({ paidTotalLocal: 14000, currency: 'north', exchangeRate: null }).status, 422);
+  assert.equal(convertPaidLocalToSar({ paidTotalLocal: 14000, currency: 'south', exchangeRate: -5 }).status, 422);
+  assert.equal(convertPaidLocalToSar({ paidTotalLocal: 20, currency: 'usd', exchangeRate: Number.NaN }).status, 422);
+  // Zero paid always ok
+  assert.equal(convertPaidLocalToSar({ paidTotalLocal: 0, currency: 'north', exchangeRate: 0 }).ok, true);
+  assert.equal(convertPaidLocalToSar({ paidTotalLocal: 0, currency: 'north', exchangeRate: 0 }).amountSar, 0);
+});
+
+test('evaluateCancelOrder: wallet full/half_deferred, bank, COD, guards, idempotency', () => {
+  const confirmedAt = '2026-12-25T10:00:00.000Z';
+  const canCancelUntil = '2026-12-26T10:00:00.000Z';
+  const insideMs = Date.parse('2026-12-25T22:00:00.000Z');
+  const afterMs = Date.parse('2026-12-26T11:00:00.000Z');
+  const base = {
+    userId: 'cust_1',
+    orderNo: 'YS-2026-0099',
+    status: 'processing',
+    isHistorical: false,
+    currency: 'north',
+    exchangeRate: 140,
+    paidTotalLocal: 7000,
+    remainingLocal: 7000,
+    paymentPlan: 'half_deferred',
+    confirmedAt,
+    canCancelUntil,
+    refundStatus: 'none',
+  };
+
+  // half_deferred wallet cancel: refunds ONLY paidTotalLocal (7000/140 = 50 SAR) and archives remainingLocal (7000)
+  const halfWallet = evaluateCancelOrder({
+    orderId: 'ord_h1',
+    orderData: base,
+    callerUid: 'cust_1',
+    refundMethod: 'wallet',
+    reason: 'changed_mind',
+    nowMs: insideMs,
+  });
+  assert.equal(halfWallet.ok, true);
+  assert.equal(halfWallet.effectiveMethod, 'wallet');
+  assert.equal(halfWallet.refundStatus, 'completed');
+  assert.equal(halfWallet.amountSar, 50);
+  assert.equal(halfWallet.cancelledRemainingLocal, 7000);
+  assert.equal(halfWallet.txId, 'ord_h1_refund');
+
+  // Bank cancel validates bank fields cleanly
+  const bankOk = evaluateCancelOrder({
+    orderId: 'ord_b1',
+    orderData: base,
+    callerUid: 'cust_1',
+    refundMethod: 'bank',
+    reason: 'wrong_address',
+    bankDetails: { bankOrWalletName: 'الكريمي', payoutAccountNumber: '123456789', payoutAccountHolder: 'أحمد علي محمد' },
+    nowMs: insideMs,
+  });
+  assert.equal(bankOk.ok, true);
+  assert.equal(bankOk.refundStatus, 'pending_bank');
+  assert.equal(bankOk.sanitizedBank.bankOrWalletName, 'الكريمي');
+
+  // COD cancel (paidTotalLocal == 0)
+  const cod = evaluateCancelOrder({
+    orderId: 'ord_c1',
+    orderData: { ...base, paidTotalLocal: 0, remainingLocal: 14000 },
+    callerUid: 'cust_1',
+    refundMethod: 'none',
+    reason: 'changed_mind',
+    nowMs: insideMs,
+  });
+  assert.equal(cod.ok, true);
+  assert.equal(cod.effectiveMethod, 'none');
+  assert.equal(cod.refundStatus, 'none');
+  assert.equal(cod.amountSar, 0);
+  assert.equal(cod.cancelledRemainingLocal, 14000);
+
+  // Blocked by buyingBatchId or runQuery hit
+  assert.equal(
+    evaluateCancelOrder({
+      orderId: 'ord_bb1',
+      orderData: { ...base, buyingBatchId: 'BATCH-1' },
+      callerUid: 'cust_1',
+      refundMethod: 'wallet',
+      reason: 'changed_mind',
+      nowMs: insideMs,
+    }).status,
+    409,
+  );
+  assert.equal(
+    evaluateCancelOrder({
+      orderId: 'ord_bb2',
+      orderData: base,
+      callerUid: 'cust_1',
+      buyingBatchIdsFound: ['BATCH-99'],
+      refundMethod: 'wallet',
+      reason: 'changed_mind',
+      nowMs: insideMs,
+    }).status,
+    409,
+  );
+
+  // Blocked after 24h
+  assert.equal(
+    evaluateCancelOrder({
+      orderId: 'ord_exp',
+      orderData: base,
+      callerUid: 'cust_1',
+      refundMethod: 'wallet',
+      reason: 'changed_mind',
+      nowMs: afterMs,
+    }).status,
+    409,
+  );
+
+  // Blocked if historical or wrong status or non-owner or short 'other' note
+  assert.equal(
+    evaluateCancelOrder({
+      orderId: 'ord_hist',
+      orderData: { ...base, isHistorical: true },
+      callerUid: 'cust_1',
+      refundMethod: 'wallet',
+      reason: 'changed_mind',
+      nowMs: insideMs,
+    }).status,
+    409,
+  );
+  assert.equal(
+    evaluateCancelOrder({
+      orderId: 'ord_ver',
+      orderData: { ...base, status: 'verifying' },
+      callerUid: 'cust_1',
+      refundMethod: 'wallet',
+      reason: 'changed_mind',
+      nowMs: insideMs,
+    }).status,
+    409,
+  );
+  assert.equal(
+    evaluateCancelOrder({
+      orderId: 'ord_no',
+      orderData: base,
+      callerUid: 'other_user',
+      refundMethod: 'wallet',
+      reason: 'changed_mind',
+      nowMs: insideMs,
+    }).status,
+    403,
+  );
+  assert.equal(
+    evaluateCancelOrder({
+      orderId: 'ord_oth',
+      orderData: base,
+      callerUid: 'cust_1',
+      refundMethod: 'wallet',
+      reason: 'other',
+      reasonNote: 'لا',
+      nowMs: insideMs,
+    }).status,
+    400,
+  );
+
+  // Fail-closed 422 when rate missing on non-SAR paid order
+  assert.equal(
+    evaluateCancelOrder({
+      orderId: 'ord_rate',
+      orderData: { ...base, exchangeRate: 0 },
+      callerUid: 'cust_1',
+      refundMethod: 'wallet',
+      reason: 'changed_mind',
+      nowMs: insideMs,
+    }).status,
+    422,
+  );
+
+  // Double-call idempotency on already-cancelled order
+  const dup = evaluateCancelOrder({
+    orderId: 'ord_h1',
+    orderData: { ...base, status: 'cancelled', refundStatus: 'completed', refundMethod: 'wallet' },
+    callerUid: 'cust_1',
+    existingRefundTx: { amountSar: 50 },
+    refundMethod: 'wallet',
+    reason: 'changed_mind',
+    nowMs: insideMs,
+  });
+  assert.equal(dup.ok, true);
+  assert.equal(dup.idempotent, true);
+  assert.equal(dup.amountSar, 50);
+});
+
+test('evaluateSetPayoutAccount: strips bank fields from orders.refunds[]', () => {
+  const order = {
+    userId: 'cust_5',
+    orderNo: 'YS-2026-0155',
+    currency: 'north',
+    exchangeRate: 140,
+    refunds: [
+      {
+        id: 'rf-1',
+        refundRefNo: 'RF-2026-0007',
+        status: 'pending_account',
+        amountSar: 40,
+        amountLocal: 5600,
+        bankOrWalletName: 'OLD_LEAK',
+        payoutAccountNumber: '999999',
+        payoutAccountHolder: 'LEAK',
+      },
+    ],
+  };
+  const res = evaluateSetPayoutAccount({
+    orderId: 'ord_5',
+    orderData: order,
+    callerUid: 'cust_5',
+    refundRefNo: 'RF-2026-0007',
+    bankDetails: { bankOrWalletName: 'بنك اليمن', payoutAccountNumber: '777123456', payoutAccountHolder: 'سعيد حسن أحمد' },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.docId, 'ord_5_RF-2026-0007');
+  assert.equal(res.updatedRefunds[0].status, 'pending_bank');
+  assert.equal('bankOrWalletName' in res.updatedRefunds[0], false);
+  assert.equal('payoutAccountNumber' in res.updatedRefunds[0], false);
+  assert.equal('payoutAccountHolder' in res.updatedRefunds[0], false);
+  assert.equal(res.sanitizedBank.payoutAccountNumber, '777123456');
+
+  // Non-owner blocked
+  assert.equal(
+    evaluateSetPayoutAccount({
+      orderId: 'ord_5',
+      orderData: order,
+      callerUid: 'stranger',
+      refundRefNo: 'RF-2026-0007',
+      bankDetails: { bankOrWalletName: 'بنك', payoutAccountNumber: '777123456', payoutAccountHolder: 'سعيد حسن' },
+    }).status,
+    403,
+  );
+});
+
+test('evaluateWalletRefund: owner/admin allowed, cs blocked, idempotent, R2 roles', () => {
+  const order = {
+    userId: 'cust_8',
+    orderNo: 'YS-2026-0200',
+    status: 'cancelled',
+    refundStatus: 'pending_bank',
+    currency: 'north',
+    exchangeRate: 140,
+    paidTotalLocal: 14000,
+  };
+  assert.equal(
+    evaluateWalletRefund({ orderId: 'ord_8', orderData: order, callerUid: 'cs_1', callerRole: 'cs' }).status,
+    403,
+  );
+  const adminOk = evaluateWalletRefund({ orderId: 'ord_8', orderData: order, callerUid: 'adm_1', callerRole: 'admin' });
+  assert.equal(adminOk.ok, true);
+  assert.equal(adminOk.amountSar, 100);
+  assert.equal(adminOk.txId, 'ord_8_refund');
+
+  const dup = evaluateWalletRefund({
+    orderId: 'ord_8',
+    orderData: order,
+    callerUid: 'cust_8',
+    callerRole: 'customer',
+    existingRefundTx: { amountSar: 100 },
+  });
+  assert.equal(dup.ok, true);
+  assert.equal(dup.idempotent, true);
+  assert.equal(dup.creditedNow, false);
+
+  assert.equal(isAdminOnlyRole('admin'), true);
+  assert.equal(isAdminOnlyRole('accountant'), false);
+  assert.equal(isRefundR2AllowedRole('accountant'), true);
+  assert.equal(isRefundR2AllowedRole('cs'), false);
 });

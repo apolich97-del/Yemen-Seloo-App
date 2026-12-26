@@ -60,6 +60,7 @@ const SECTIONS: SidebarSection[] = [
       { key: 'receiptsApproval', label: 'اعتماد الإيصالات', icon: <Receipt className="h-4 w-4" /> },
       { key: 'cashSettlements', label: 'التسويات النقدية', icon: <Wallet className="h-4 w-4" /> },
       { key: 'customerDebts', label: 'ذمم العملاء', icon: <CreditCard className="h-4 w-4" /> },
+      { key: 'bankRefunds', label: 'الاستردادات والملغية', icon: <CreditCard className="h-4 w-4" /> },
     ],
   },
   {

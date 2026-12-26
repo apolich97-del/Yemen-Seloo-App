@@ -15,6 +15,10 @@
 //   POST /wallet-checkout
 //   POST /set-phone
 //   POST /ensure-verify-code
+//   POST /wallet-oos-refund
+//   POST /cancel-order
+//   POST /set-payout-account
+//   POST /wallet-refund
 //
 // Zero firebase-admin — uses jose Custom Tokens + Web Crypto PBKDF2-SHA256 + Firestore REST API.
 
@@ -30,7 +34,11 @@ import {
   generateHexSecret,
   generateRandomDigits,
   hashPinPbkdf2,
+  CANCEL_WINDOW_MS,
+  evaluateCancelOrder,
   evaluateOosWalletRefund,
+  evaluateSetPayoutAccount,
+  evaluateWalletRefund,
   isFinanceOrAdminRole,
   isStaffRole,
   isValidPhone,
@@ -261,6 +269,114 @@ async function queryLastUserOrder(projectId, accessToken, uid) {
     if (row?.document) return fromFsDoc(row.document);
   }
   return null;
+}
+
+function isCallerActive(userDoc) {
+  if (!userDoc) return true;
+  return userDoc.isActive !== false;
+}
+
+async function queryBuyingBatchesByOrderId(projectId, accessToken, orderId) {
+  const url = `${fsBase(projectId)}:runQuery`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'buying_batches' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'orderIds' },
+            op: 'ARRAY_CONTAINS',
+            value: { stringValue: orderId },
+          },
+        },
+        limit: 1,
+      },
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to verify buying_batches (${res.status})`);
+  }
+  const rows = await res.json();
+  const ids = [];
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const name = row?.document?.name || '';
+      const id = name.split('/').pop() || '';
+      if (id) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+async function queryPendingReceiptIds(projectId, accessToken, orderId) {
+  const url = `${fsBase(projectId)}/orders/${orderId}:runQuery`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'receipts' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'pending' },
+          },
+        },
+        limit: 50,
+      },
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to query pending receipts (${res.status})`);
+  }
+  const rows = await res.json();
+  const ids = [];
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const name = row?.document?.name || '';
+      const id = name.split('/').pop() || '';
+      if (id) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+async function beginFsTx(base, accessToken) {
+  const beginRes = await fetch(`${base}:beginTransaction`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ options: { readWrite: {} } }),
+  });
+  if (!beginRes.ok) throw new Error('Failed to start Firestore transaction');
+  const { transaction } = await beginRes.json();
+  const rollback = async () => {
+    try {
+      await fetch(`${base}:rollback`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transaction }),
+      });
+    } catch {}
+  };
+  return { transaction, rollback };
+}
+
+async function readFsDocInTx(base, accessToken, docPath, transaction) {
+  const res = await fetch(`${base}/${docPath}?transaction=${encodeURIComponent(transaction)}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Failed to read ${docPath} (${res.status})`);
+  return fromFsDoc(await res.json());
 }
 
 async function findOtherUserByPhone(projectId, accessToken, phone, excludeUid) {
@@ -1418,16 +1534,21 @@ export default {
           },
         ];
         if (orderData) {
+          const checkoutOrderPayload = {
+            ...orderData,
+            userId: caller.uid,
+            walletUsedSar: amountSar,
+            termsAcceptedAt: orderData.termsAcceptedAt || nowIso,
+            updatedAt: nowIso,
+          };
+          if (checkoutOrderPayload.status === 'processing' && !checkoutOrderPayload.confirmedAt) {
+            checkoutOrderPayload.confirmedAt = nowIso;
+            checkoutOrderPayload.canCancelUntil = new Date(Date.now() + CANCEL_WINDOW_MS).toISOString();
+          }
           writes.push({
             update: {
               name: `${dbPrefix}/orders/${orderId}`,
-              fields: toFsFields({
-                ...orderData,
-                userId: caller.uid,
-                walletUsedSar: amountSar,
-                termsAcceptedAt: orderData.termsAcceptedAt || nowIso,
-                updatedAt: nowIso,
-              }),
+              fields: toFsFields(checkoutOrderPayload),
             },
           });
         }
@@ -1639,6 +1760,642 @@ export default {
           creditedNow: true,
           txId,
           amountSar: decision.refundSar,
+          balanceSar: nextBal,
+        }, 200, origin);
+      }
+
+      // ── 14) POST /cancel-order ────────────────────────────────────────────
+      // Atomic self-service cancellation for 'processing' orders within 24h of confirmedAt.
+      // Never trusts client amount/currency/exchangeRate; never logs bank account numbers.
+      if (pathname === '/cancel-order') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+
+        const orderId = String(body?.orderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!orderId) return jsonResponse({ error: 'معرّف الطلب مطلوب.' }, 400, origin);
+
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isCallerActive(callerDoc)) {
+          return jsonResponse({ error: 'هذا الحساب موقوف حالياً.' }, 403, origin);
+        }
+
+        // Firestore runQuery cannot execute inside a transaction — run BEFORE beginTransaction.
+        const buyingBatchIdsFound = await queryBuyingBatchesByOrderId(projectId, accessToken, orderId);
+        const pendingReceiptIds = await queryPendingReceiptIds(projectId, accessToken, orderId);
+
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+
+        const orderData = await readFsDocInTx(base, accessToken, `orders/${orderId}`, transaction);
+        if (!orderData) {
+          await rollback();
+          return jsonResponse({ error: 'الطلب غير موجود.' }, 404, origin);
+        }
+
+        const txId = `${orderId}_refund`;
+        const existingRefundTx = await readFsDocInTx(base, accessToken, `wallet_transactions/${txId}`, transaction);
+        const nowMs = Date.now();
+        const nowIsoLocal = new Date(nowMs).toISOString();
+
+        const decision = evaluateCancelOrder({
+          orderId,
+          orderData,
+          callerUid: caller.uid,
+          buyingBatchIdsFound,
+          existingRefundTx,
+          refundMethod: body?.refundMethod ?? 'none',
+          reason: body?.reason,
+          reasonNote: body?.reasonNote ?? '',
+          bankDetails: body?.bankDetails || {
+            bankOrWalletName: body?.bankOrWalletName,
+            payoutAccountNumber: body?.payoutAccountNumber,
+            payoutAccountHolder: body?.payoutAccountHolder,
+          },
+          nowMs,
+          nowIso: nowIsoLocal,
+        });
+
+        if (!decision.ok) {
+          await rollback();
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        if (decision.idempotent) {
+          await rollback();
+          return jsonResponse({
+            cancelled: true,
+            idempotent: true,
+            orderId: decision.orderId,
+            refundStatus: decision.refundStatus,
+            refundMethod: decision.effectiveMethod,
+            amountSar: decision.amountSar,
+            cancelledRemainingLocal: decision.cancelledRemainingLocal,
+          }, 200, origin);
+        }
+
+        const year = new Date(nowMs).getUTCFullYear();
+        let refundRefNo = '';
+        let walletBeforeSar = 0;
+        let walletAfterSar = 0;
+        const writes = [];
+
+        // Reject all pending receipts on the order atomically.
+        for (const rcpId of pendingReceiptIds) {
+          writes.push({
+            update: {
+              name: `${dbPrefix}/orders/${orderId}/receipts/${rcpId}`,
+              fields: toFsFields({
+                status: 'rejected',
+                rejectReason: 'تم إلغاء الطلب من قبل العميل',
+                reviewedBy: caller.uid,
+                reviewedAt: nowIsoLocal,
+              }),
+            },
+            updateMask: { fieldPaths: ['status', 'rejectReason', 'reviewedBy', 'reviewedAt'] },
+          });
+        }
+
+        const existingTimeline = Array.isArray(orderData.timeline) ? orderData.timeline : [];
+        const nextTimeline = [
+          ...existingTimeline,
+          {
+            status: 'cancelled',
+            at: nowIsoLocal,
+            byName: 'العميل',
+            note: `إلغاء ذاتي — ${decision.reason}${decision.reasonNote ? `: ${decision.reasonNote}` : ''}`,
+          },
+        ];
+
+        const orderUpdate = {
+          status: 'cancelled',
+          cancelledAt: nowIsoLocal,
+          cancelledBy: caller.uid,
+          cancellationChannel: 'customer',
+          cancellationReason: decision.reason,
+          cancellationReasonNote: decision.reasonNote,
+          cancelledRemainingLocal: decision.cancelledRemainingLocal,
+          remainingLocal: 0,
+          refundStatus: decision.refundStatus,
+          refundMethod: decision.effectiveMethod,
+          timeline: nextTimeline,
+          updatedAt: nowIsoLocal,
+        };
+        const orderMask = [
+          'status',
+          'cancelledAt',
+          'cancelledBy',
+          'cancellationChannel',
+          'cancellationReason',
+          'cancellationReasonNote',
+          'cancelledRemainingLocal',
+          'remainingLocal',
+          'refundStatus',
+          'refundMethod',
+          'timeline',
+          'updatedAt',
+        ];
+
+        if (decision.effectiveMethod === 'wallet') {
+          const walletData = (await readFsDocInTx(base, accessToken, `wallets/${decision.targetUid}`, transaction)) || {};
+          walletBeforeSar = round2(Number(walletData.balanceSar) || 0);
+          walletAfterSar = round2(walletBeforeSar + decision.amountSar);
+
+          orderUpdate.refundedAt = nowIsoLocal;
+          orderUpdate.refundedBy = 'system_wallet_refund';
+          orderUpdate.refundedTotalSar = round2((Number(orderData.refundedTotalSar) || 0) + decision.amountSar);
+          orderMask.push('refundedAt', 'refundedBy', 'refundedTotalSar');
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/wallets/${decision.targetUid}`,
+              fields: toFsFields({
+                userId: decision.targetUid,
+                uid: decision.targetUid,
+                balanceSar: walletAfterSar,
+                lastRefundOrderId: orderId,
+                updatedAt: nowIsoLocal,
+              }),
+            },
+            updateMask: { fieldPaths: ['userId', 'uid', 'balanceSar', 'lastRefundOrderId', 'updatedAt'] },
+          });
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/wallet_transactions/${txId}`,
+              fields: toFsFields({
+                userId: decision.targetUid,
+                uid: decision.targetUid,
+                type: 'refund',
+                amountSar: decision.amountSar,
+                amountLocal: decision.paidTotalLocal,
+                balanceBeforeSar: walletBeforeSar,
+                balanceAfterSar: walletAfterSar,
+                orderId,
+                orderNo: decision.orderNo,
+                reasonAr: 'استرداد تلقائي لإلغاء الطلب',
+                note: `استرداد لإلغاء طلب ${decision.orderNo} (${decision.paidTotalLocal} ${decision.currency})`,
+                actorUid: caller.uid,
+                createdAt: nowIsoLocal,
+              }),
+            },
+            currentDocument: { exists: false },
+          });
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/security_logs/sec_wref_${orderId}`,
+              fields: toFsFields({
+                type: 'wallet_refund_completed',
+                actorUid: caller.uid,
+                uid: decision.targetUid,
+                orderId,
+                orderNo: decision.orderNo,
+                amountSar: decision.amountSar,
+                currency: decision.currency,
+                exchangeRate: decision.exchangeRateUsed,
+                status: 'success',
+                createdAt: nowIsoLocal,
+              }),
+            },
+          });
+        } else if (decision.effectiveMethod === 'bank') {
+          const counterDoc = await readFsDocInTx(base, accessToken, `counters/refunds_${year}`, transaction);
+          const nextCounter = (Number(counterDoc?.value) || 0) + 1;
+          refundRefNo = `RF-${year}-${String(nextCounter).padStart(4, '0')}`;
+          const refundDocId = `${orderId}_${refundRefNo}`;
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/counters/refunds_${year}`,
+              fields: toFsFields({ value: nextCounter, updatedAt: nowIsoLocal }),
+            },
+            updateMask: { fieldPaths: ['value', 'updatedAt'] },
+          });
+
+          // Isolated sensitive bank details ONLY in refund_requests/{orderId}_{refundRefNo}.
+          writes.push({
+            update: {
+              name: `${dbPrefix}/refund_requests/${refundDocId}`,
+              fields: toFsFields({
+                orderId,
+                orderNo: decision.orderNo,
+                userId: decision.targetUid,
+                refundRefNo,
+                source: 'order_cancel',
+                status: 'pending_bank',
+                amountSar: decision.amountSar,
+                amountLocal: decision.paidTotalLocal,
+                currency: decision.currency,
+                exchangeRate: decision.exchangeRateUsed,
+                bankOrWalletName: decision.sanitizedBank.bankOrWalletName,
+                payoutAccountNumber: decision.sanitizedBank.payoutAccountNumber,
+                payoutAccountHolder: decision.sanitizedBank.payoutAccountHolder,
+                createdAt: nowIsoLocal,
+                updatedAt: nowIsoLocal,
+              }),
+            },
+            currentDocument: { exists: false },
+          });
+
+          // Non-sensitive summary on orders/{orderId}.refunds[] (NO bank fields!).
+          const existingRefunds = Array.isArray(orderData.refunds) ? orderData.refunds : [];
+          orderUpdate.refundRefNo = refundRefNo;
+          orderUpdate.refunds = [
+            ...existingRefunds,
+            {
+              id: `rf-${nowMs}`,
+              refundRefNo,
+              reason: decision.reason,
+              reasonNote: decision.reasonNote,
+              items: [],
+              amountSar: decision.amountSar,
+              amountLocal: decision.paidTotalLocal,
+              currency: decision.currency.toUpperCase(),
+              exchangeRate: decision.exchangeRateUsed,
+              settlementMethod: 'bank',
+              status: 'pending_bank',
+              createdBy: 'العميل',
+              createdAt: nowIsoLocal,
+            },
+          ];
+          orderUpdate.refundedTotalSar = round2((Number(orderData.refundedTotalSar) || 0) + decision.amountSar);
+          orderMask.push('refundRefNo', 'refunds', 'refundedTotalSar');
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/staff_alerts/al_cancel_${orderId}`,
+              fields: toFsFields({
+                type: 'bank_refund_pending',
+                target: 'admin',
+                orderId,
+                orderNo: decision.orderNo,
+                refundRefNo,
+                amountSar: decision.amountSar,
+                amountLocal: decision.paidTotalLocal,
+                currency: decision.currency,
+                read: false,
+                createdAt: nowIsoLocal,
+              }),
+            },
+          });
+        }
+
+        writes.push({
+          update: {
+            name: `${dbPrefix}/orders/${orderId}`,
+            fields: toFsFields(orderUpdate),
+          },
+          updateMask: { fieldPaths: orderMask },
+        });
+
+        // Security log strictly omits bank account number & holder.
+        writes.push({
+          update: {
+            name: `${dbPrefix}/security_logs/sec_cancel_${orderId}`,
+            fields: toFsFields({
+              type: 'order_cancelled',
+              actorUid: caller.uid,
+              uid: decision.targetUid,
+              orderId,
+              orderNo: decision.orderNo,
+              refundMethod: decision.effectiveMethod,
+              refundStatus: decision.refundStatus,
+              refundRefNo: refundRefNo || '',
+              amountSar: decision.amountSar,
+              cancelledRemainingLocal: decision.cancelledRemainingLocal,
+              reason: decision.reason,
+              status: 'success',
+              createdAt: nowIsoLocal,
+            }),
+          },
+        });
+
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          if (commitRes.status === 400 || commitRes.status === 409 || errText.includes('ALREADY_EXISTS') || errText.includes('ABORTED')) {
+            return jsonResponse({
+              cancelled: true,
+              idempotent: true,
+              orderId,
+              refundStatus: decision.refundStatus,
+              refundMethod: decision.effectiveMethod,
+              amountSar: decision.amountSar,
+            }, 200, origin);
+          }
+          throw new Error(`Cancel order commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        return jsonResponse({
+          cancelled: true,
+          idempotent: false,
+          orderId,
+          refundStatus: decision.refundStatus,
+          refundMethod: decision.effectiveMethod,
+          refundRefNo: refundRefNo || null,
+          amountSar: decision.amountSar,
+          amountLocal: decision.paidTotalLocal,
+          cancelledRemainingLocal: decision.cancelledRemainingLocal,
+          walletBalanceAfterSar: decision.effectiveMethod === 'wallet' ? walletAfterSar : null,
+          rejectedReceiptsCount: pendingReceiptIds.length,
+        }, 200, origin);
+      }
+
+      // ── 15) POST /set-payout-account ──────────────────────────────────────
+      // Customer submits bank payout details for an existing RF-YYYY-XXXX record.
+      // Sensitive fields are written ONLY to refund_requests/{orderId}_{refundRefNo}.
+      if (pathname === '/set-payout-account') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+
+        const orderId = String(body?.orderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        const refundRefNo = String(body?.refundRefNo || '').trim();
+        if (!orderId || !refundRefNo) {
+          return jsonResponse({ error: 'معرّف الطلب والرقم المرجعي للاسترداد مطلوبان.' }, 400, origin);
+        }
+
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isCallerActive(callerDoc)) {
+          return jsonResponse({ error: 'هذا الحساب موقوف حالياً.' }, 403, origin);
+        }
+
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+
+        const orderData = await readFsDocInTx(base, accessToken, `orders/${orderId}`, transaction);
+        if (!orderData) {
+          await rollback();
+          return jsonResponse({ error: 'الطلب غير موجود.' }, 404, origin);
+        }
+
+        const decision = evaluateSetPayoutAccount({
+          orderId,
+          orderData,
+          callerUid: caller.uid,
+          refundRefNo,
+          bankDetails: {
+            bankOrWalletName: body?.bankOrWalletName ?? body?.bank,
+            payoutAccountNumber: body?.payoutAccountNumber ?? body?.accountNumber,
+            payoutAccountHolder: body?.payoutAccountHolder ?? body?.holder,
+          },
+          nowIso,
+        });
+
+        if (!decision.ok) {
+          await rollback();
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/refund_requests/${decision.docId}`,
+              fields: toFsFields({
+                orderId: decision.orderId,
+                orderNo: decision.orderNo,
+                userId: decision.targetUid,
+                refundRefNo: decision.refundRefNo,
+                source: 'order_refund',
+                status: 'pending_bank',
+                amountSar: decision.amountSar,
+                amountLocal: decision.amountLocal,
+                currency: decision.currency,
+                exchangeRate: decision.exchangeRate,
+                bankOrWalletName: decision.sanitizedBank.bankOrWalletName,
+                payoutAccountNumber: decision.sanitizedBank.payoutAccountNumber,
+                payoutAccountHolder: decision.sanitizedBank.payoutAccountHolder,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              }),
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/orders/${decision.orderId}`,
+              fields: toFsFields({
+                refunds: decision.updatedRefunds,
+                refundStatus: 'pending_bank',
+                refundRefNo: decision.refundRefNo,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: { fieldPaths: ['refunds', 'refundStatus', 'refundRefNo', 'updatedAt'] },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/staff_alerts/al_payout_${decision.docId}`,
+              fields: toFsFields({
+                type: 'bank_payout_submitted',
+                target: 'admin',
+                orderId: decision.orderId,
+                orderNo: decision.orderNo,
+                refundRefNo: decision.refundRefNo,
+                amountSar: decision.amountSar,
+                read: false,
+                createdAt: nowIso,
+              }),
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_payout_${decision.docId}`,
+              fields: toFsFields({
+                type: 'bank_payout_submitted',
+                actorUid: caller.uid,
+                uid: decision.targetUid,
+                orderId: decision.orderId,
+                orderNo: decision.orderNo,
+                refundRefNo: decision.refundRefNo,
+                amountSar: decision.amountSar,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          throw new Error(`Set payout account commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        return jsonResponse({
+          ok: true,
+          orderId: decision.orderId,
+          refundRefNo: decision.refundRefNo,
+          docId: decision.docId,
+          status: 'pending_bank',
+        }, 200, origin);
+      }
+
+      // ── 16) POST /wallet-refund ───────────────────────────────────────────
+      // Atomic wallet refund for owner or admin/manager/owner. Deterministic tx: {orderId}_refund.
+      if (pathname === '/wallet-refund') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+
+        const orderId = String(body?.orderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!orderId) return jsonResponse({ error: 'معرّف الطلب مطلوب.' }, 400, origin);
+
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isCallerActive(callerDoc)) {
+          return jsonResponse({ error: 'هذا الحساب موقوف حالياً.' }, 403, origin);
+        }
+
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+
+        const orderData = await readFsDocInTx(base, accessToken, `orders/${orderId}`, transaction);
+        if (!orderData) {
+          await rollback();
+          return jsonResponse({ error: 'الطلب غير موجود.' }, 404, origin);
+        }
+
+        const txId = `${orderId}_refund`;
+        const existingRefundTx = await readFsDocInTx(base, accessToken, `wallet_transactions/${txId}`, transaction);
+
+        const decision = evaluateWalletRefund({
+          orderId,
+          orderData,
+          callerUid: caller.uid,
+          callerRole: callerDoc?.role,
+          callerRoles: callerDoc?.roles,
+          existingRefundTx,
+          nowIso,
+        });
+
+        if (!decision.ok) {
+          await rollback();
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const walletData = (await readFsDocInTx(base, accessToken, `wallets/${decision.targetUid}`, transaction)) || {};
+        const currentBal = round2(Number(walletData.balanceSar) || 0);
+
+        if (decision.idempotent) {
+          await rollback();
+          return jsonResponse({
+            refunded: true,
+            idempotent: true,
+            creditedNow: false,
+            txId,
+            amountSar: decision.amountSar,
+            balanceSar: currentBal,
+          }, 200, origin);
+        }
+
+        const nextBal = round2(currentBal + decision.amountSar);
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/orders/${orderId}`,
+              fields: toFsFields({
+                refundStatus: 'completed',
+                refundMethod: 'wallet',
+                refundedAt: nowIso,
+                refundedBy: caller.uid,
+                refundedTotalSar: round2((Number(orderData.refundedTotalSar) || 0) + decision.amountSar),
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: {
+              fieldPaths: ['refundStatus', 'refundMethod', 'refundedAt', 'refundedBy', 'refundedTotalSar', 'updatedAt'],
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/wallets/${decision.targetUid}`,
+              fields: toFsFields({
+                userId: decision.targetUid,
+                uid: decision.targetUid,
+                balanceSar: nextBal,
+                lastRefundOrderId: orderId,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: { fieldPaths: ['userId', 'uid', 'balanceSar', 'lastRefundOrderId', 'updatedAt'] },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/wallet_transactions/${txId}`,
+              fields: toFsFields({
+                userId: decision.targetUid,
+                uid: decision.targetUid,
+                type: 'refund',
+                amountSar: decision.amountSar,
+                amountLocal: decision.amountLocal,
+                balanceBeforeSar: currentBal,
+                balanceAfterSar: nextBal,
+                orderId,
+                orderNo: decision.orderNo,
+                reasonAr: 'استرداد مبلغ طلب إلى المحفظة',
+                note: `استرداد طلب ${decision.orderNo} (${decision.amountLocal} ${decision.currency})`,
+                actorUid: caller.uid,
+                createdAt: nowIso,
+              }),
+            },
+            currentDocument: { exists: false },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_wref_${orderId}`,
+              fields: toFsFields({
+                type: 'wallet_refund_completed',
+                actorUid: caller.uid,
+                uid: decision.targetUid,
+                orderId,
+                orderNo: decision.orderNo,
+                amountSar: decision.amountSar,
+                currency: decision.currency,
+                exchangeRate: decision.exchangeRateUsed,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          if (commitRes.status === 400 || commitRes.status === 409 || errText.includes('ALREADY_EXISTS') || errText.includes('ABORTED')) {
+            const wNow = await getFsDoc(projectId, accessToken, `wallets/${decision.targetUid}`);
+            return jsonResponse({
+              refunded: true,
+              idempotent: true,
+              creditedNow: false,
+              txId,
+              amountSar: decision.amountSar,
+              balanceSar: round2(Number(wNow?.balanceSar) || currentBal),
+            }, 200, origin);
+          }
+          throw new Error(`Wallet refund commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        return jsonResponse({
+          refunded: true,
+          idempotent: false,
+          creditedNow: true,
+          txId,
+          amountSar: decision.amountSar,
           balanceSar: nextBal,
         }, 200, origin);
       }

@@ -10,6 +10,7 @@ import '../../../core/widgets/order_stage_bar.dart';
 import '../../../core/models/refund.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/review_service.dart';
+import '../../../core/services/refund_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../orders/refund_detail_screen.dart';
 import '../../reviews/review_dialog.dart';
@@ -35,6 +36,7 @@ class _OrdersTabState extends State<OrdersTab>
     'shipped',
     'reviews',
     'refunds',
+    'cancelled',
   ];
 
   late final TabController _tab =
@@ -155,6 +157,7 @@ class _OrdersTabState extends State<OrdersTab>
             Tab(text: 'تم الشحن'),
             Tab(text: 'تعليق'),
             Tab(text: 'إرجاع / استرداد الأموال'),
+            Tab(text: 'الملغية'),
           ],
         ),
       ),
@@ -215,9 +218,11 @@ class _OrdersTabState extends State<OrdersTab>
                     return TabBarView(
                       controller: _tab,
                       children: [
-                        _list(rows,
-                            reviewedIds: reviewedIds,
-                            emptyTitle: 'لا توجد طلبات حتى الآن'),
+                        _list(
+                          rows.where((r) => r.order.status != OrderStatus.cancelled).toList(),
+                          reviewedIds: reviewedIds,
+                          emptyTitle: 'لا توجد طلبات حتى الآن',
+                        ),
                         _list(
                           rows
                               .where((r) =>
@@ -261,6 +266,7 @@ class _OrdersTabState extends State<OrdersTab>
                           emptyIcon: Icons.assignment_return_outlined,
                           emptyTitle: 'لا توجد مبالغ مستردة',
                         ),
+                        _CancelledOrdersTab(searchQuery: _q),
                       ],
                     );
                   },
@@ -787,4 +793,302 @@ class _Row {
   final Order order;
   final List<RefundRecord> refunds;
   const _Row(this.order, this.refunds);
+}
+
+/// IMP-ORDER-V14.9.4B-1.2: تبويب «الملغية» المستقل للعميل
+/// يستعلم مباشرة بفهرس (userId ASC, status ASC, cancelledAt DESC) مع pagination (limit 50).
+class _CancelledOrdersTab extends StatefulWidget {
+  const _CancelledOrdersTab({required this.searchQuery});
+  final String searchQuery;
+
+  @override
+  State<_CancelledOrdersTab> createState() => _CancelledOrdersTabState();
+}
+
+class _CancelledOrdersTabState extends State<_CancelledOrdersTab> {
+  final List<Order> _items = <Order>[];
+  DocumentSnapshot<Map<String, dynamic>>? _lastDoc;
+  bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
+  String _error = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _load(reset: true);
+  }
+
+  Future<void> _load({bool reset = false}) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
+      setState(() {
+        _loading = false;
+        _items.clear();
+        _hasMore = false;
+      });
+      return;
+    }
+    if (reset) {
+      setState(() {
+        _loading = true;
+        _error = '';
+        _lastDoc = null;
+        _hasMore = true;
+      });
+    } else {
+      if (_loadingMore || !_hasMore || _lastDoc == null) return;
+      setState(() => _loadingMore = true);
+    }
+    try {
+      Query<Map<String, dynamic>> q = FirebaseFirestore.instance
+          .collection('orders')
+          .where('userId', isEqualTo: uid)
+          .where('status', isEqualTo: 'cancelled')
+          .orderBy('cancelledAt', descending: true)
+          .limit(50);
+      final prevLast = _lastDoc;
+      if (!reset && prevLast != null) {
+        q = q.startAfterDocument(prevLast);
+      }
+      final snap = await q.get();
+      final fetched = snap.docs
+          .map((d) => Order.fromDoc(d.id, d.data()))
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        if (reset) _items.clear();
+        _items.addAll(fetched);
+        _lastDoc = snap.docs.isNotEmpty ? snap.docs.last : _lastDoc;
+        _hasMore = snap.docs.length == 50;
+        _loading = false;
+        _loadingMore = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'تعذر تحميل الطلبات الملغية: $e';
+        _loading = false;
+        _loadingMore = false;
+      });
+    }
+  }
+
+  String _refundLabel(String st) => switch (st) {
+        'completed' => 'تم الاسترداد',
+        'pending_bank' => 'بانتظار مراجعة البنك',
+        'ready_to_transfer' => 'جاهز للتحويل',
+        'rejected' => 'مرفوض — يتطلب تعديل الحساب',
+        _ => 'لا يوجد استرداد',
+      };
+
+  Color _refundColor(String st) => switch (st) {
+        'completed' => const Color(0xFF10B981),
+        'pending_bank' || 'ready_to_transfer' => const Color(0xFFF59E0B),
+        'rejected' => const Color(0xFFEF4444),
+        _ => const Color(0xFF6B7280),
+      };
+
+  Future<void> _fixRejectedBank(Order o) async {
+    final bankCtrl = TextEditingController();
+    final accCtrl = TextEditingController();
+    final holderCtrl = TextEditingController();
+    final ok = await Get.dialog<bool>(
+      AlertDialog(
+        title: const Text('تعديل بيانات الحساب البنكي',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: bankCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'اسم البنك أو المحفظة', isDense: true),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: accCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'رقم الحساب أو رقم المحفظة', isDense: true),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: holderCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'اسم صاحب الحساب الكامل', isDense: true),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Get.back(result: false),
+              child: const Text('إلغاء')),
+          ElevatedButton(
+              onPressed: () => Get.back(result: true),
+              child: const Text('إعادة الإرسال')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final svc = Get.isRegistered<RefundService>()
+          ? Get.find<RefundService>()
+          : Get.put(RefundService());
+      await svc.resubmitRejectedBankRefund(
+        orderId: o.id,
+        refundRefNo: o.refundRefNo,
+        bank: bankCtrl.text.trim(),
+        accountNumber: accCtrl.text.trim(),
+        holder: holderCtrl.text.trim(),
+      );
+      Get.snackbar('تم التحديث', 'أُعيد إرسال بيانات الحساب للمراجعة');
+      await _load(reset: true);
+    } catch (e) {
+      Get.snackbar('تعذر التحديث', '$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return Center(child: CircularProgressIndicator(color: T.primary));
+    }
+    if (_error.isNotEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(_error,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: T.muted)),
+        ),
+      );
+    }
+    final q = widget.searchQuery.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? _items
+        : _items
+            .where((o) =>
+                o.orderNo.toLowerCase().contains(q) ||
+                o.items.any((i) => i.title.toLowerCase().contains(q)))
+            .toList();
+    if (filtered.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.cancel_outlined, size: 52, color: T.muted),
+            const SizedBox(height: 10),
+            Text('لا توجد طلبات ملغية',
+                style: TextStyle(fontSize: 13, color: T.muted)),
+          ],
+        ),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: () => _load(reset: true),
+      child: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 24),
+        itemCount: filtered.length + (_hasMore ? 1 : 0),
+        itemBuilder: (_, i) {
+          if (i == filtered.length) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Center(
+                child: OutlinedButton(
+                  onPressed: _loadingMore ? null : () => _load(reset: false),
+                  child: _loadingMore
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('تحميل المزيد'),
+                ),
+              ),
+            );
+          }
+          final o = filtered[i];
+          final rfColor = _refundColor(o.refundStatus);
+          return Card(
+            margin: const EdgeInsets.only(bottom: 10),
+            color: T.card,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => Get.toNamed(AppRoutes.orderDetail, arguments: o.id),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(o.orderNo,
+                            style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
+                                color: T.text)),
+                        const Spacer(),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: rfColor.withOpacity(.14),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            _refundLabel(o.refundStatus),
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              color: rfColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'الإجمالي: ${formatMoney(o.totalLocal, o.currency)} · المدفوع: ${formatMoney(o.paidTotalLocal, o.currency)}',
+                      style: TextStyle(fontSize: 11.5, color: T.text),
+                    ),
+                    if (o.cancelledRemainingLocal > 0.01)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          'متبقٍ مُلغى (لا يُحتسب ديناً): ${formatMoney(o.cancelledRemainingLocal, o.currency)}',
+                          style: TextStyle(fontSize: 10.5, color: T.muted),
+                        ),
+                      ),
+                    if (o.refundRefNo.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          'مرجع الاسترداد: ${o.refundRefNo}',
+                          style: TextStyle(fontSize: 10.5, color: T.muted),
+                        ),
+                      ),
+                    if (o.refundStatus == 'rejected' && o.refundRefNo.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            onPressed: () => _fixRejectedBank(o),
+                            icon: const Icon(Icons.edit_outlined, size: 15),
+                            label: const Text('تعديل بيانات الحساب',
+                                style: TextStyle(fontSize: 11.5)),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }

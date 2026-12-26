@@ -364,7 +364,10 @@ class SmartSplitterFirestoreService {
     String gshNumber = '',
   }) async {
     final ref = _db.collection('buying_batches').doc();
-    await ref.set(<String, dynamic>{
+    final uniqueOrderIds =
+        orderIds.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet().toList();
+    final batch = _db.batch();
+    batch.set(ref, <String, dynamic>{
       'batchId': ref.id,
       'accountAlias': bucket.accountAlias,
       'couponCode': bucket.couponCode,
@@ -372,13 +375,20 @@ class SmartSplitterFirestoreService {
       'discountSar': bucket.discountSar,
       'netSar': bucket.netSar,
       'totalQty': bucket.totalQty,
-      'orderIds': orderIds.where((e) => e.trim().isNotEmpty).toSet().toList(),
+      'orderIds': uniqueOrderIds,
       'gshNumber': gshNumber.trim().toUpperCase(),
       'items': bucket.items.map((e) => e.toMap()).toList(),
       'status': gshNumber.trim().isNotEmpty ? 'ordered' : 'planned',
       'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
+    for (final oid in uniqueOrderIds) {
+      batch.update(_db.collection('orders').doc(oid), <String, dynamic>{
+        'buyingBatchId': ref.id,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
     return ref.id;
   }
 

@@ -294,12 +294,35 @@ service cloud.firestore {
            ])
         && (request.resource.data.status != 'verifying'
             || proofOk(request.resource.data.payment, dueOf(resource.data)));
-      // إلغاء العميل لطلب unpaid/verifying فقط (مطابق تماماً لحقول _CancelCard) — إلغاء processing يتم عبر Worker في 4B-1.2
-      allow update: if auth() && resource.data.userId == me()
-        && resource.data.status in ['unpaid','verifying']
+      // IMP-ORDER-V14.9.4B-1.2: إلغاء العميل المباشر لطلب unpaid فقط (paidTotalLocal == 0 وغير تاريخي).
+      // إلغاء verifying ممنوع للعميل؛ إلغاء processing يتم حصراً عبر auth_worker (/cancel-order).
+      allow update: if auth() && isActiveUser() && resource.data.userId == me()
+        && resource.data.status == 'unpaid'
+        && resource.data.get('paidTotalLocal', 0) == 0
+        && resource.data.get('isHistorical', false) != true
         && request.resource.data.status == 'cancelled'
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['status', 'cancelReason', 'cancelledAt', 'cancelledBy', 'updatedAt']);
+             .hasOnly([
+               'status', 'cancelledAt', 'cancelledBy', 'cancellationChannel',
+               'cancellationReason', 'cancellationReasonNote',
+               'refundStatus', 'refundMethod',
+               'remainingLocal', 'cancelledRemainingLocal', 'updatedAt'
+             ])
+        && request.resource.data.cancelledBy == me()
+        && request.resource.data.cancellationChannel == 'customer'
+        && request.resource.data.cancelledAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.refundStatus == 'none'
+        && request.resource.data.refundMethod == 'none'
+        && request.resource.data.remainingLocal == 0
+        && request.resource.data.cancelledRemainingLocal == resource.data.get('remainingLocal', 0)
+        && request.resource.data.cancellationReason is string
+        && request.resource.data.cancellationReason.size() >= 1
+        && request.resource.data.cancellationReason.size() <= 64
+        && request.resource.data.cancellationReasonNote is string
+        && (request.resource.data.cancellationReason != 'other'
+            || (request.resource.data.cancellationReasonNote.size() >= 5
+                && request.resource.data.cancellationReasonNote.size() <= 500));
       // تسجيل إرسال استمارة واتساب وصورة الملخص
       allow update: if auth() && resource.data.userId == me()
         && request.resource.data.diff(resource.data).affectedKeys()
@@ -331,12 +354,14 @@ service cloud.firestore {
              .hasOnly(['customerSignatureUrl', 'signedAt', 'signedByUid', 'signedByName', 'deliverySigned', 'deliveryPinVerified', 'shippingStage', 'status', 'timeline', 'updatedAt'])
         && request.resource.data.customerSignatureUrl is string
         && request.resource.data.customerSignatureUrl.size() > 0;
-      // تحديث بيانات حساب الاسترداد
-      allow update: if auth() && resource.data.userId == me()
+      // IMP-ORDER-V14.9.4B-1.2: إعادة إرسال حالة الاسترداد البنكي بعد الرفض فقط (بيانات البنك في refund_requests المعزولة).
+      allow update: if auth() && isActiveUser() && resource.data.userId == me()
+        && resource.data.status == 'cancelled'
+        && resource.data.get('refundStatus', 'none') == 'rejected'
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['refunds', 'updatedAt'])
-        && request.resource.data.refundedTotalSar == resource.data.refundedTotalSar
-        && request.resource.data.status == resource.data.status;
+             .hasOnly(['refundStatus', 'updatedAt'])
+        && request.resource.data.refundStatus == 'pending_bank'
+        && request.resource.data.updatedAt == request.time;
       // طلب تسريع الشحن من العميل (مقيّد كل 24 ساعة)
       allow update: if isSignedIn() && request.auth.uid == resource.data.userId
         && request.resource.data.diff(resource.data).affectedKeys()
@@ -352,12 +377,21 @@ service cloud.firestore {
       allow update: if isAccountant()
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['status', 'payment', 'paidTotalLocal', 'remainingLocal', 'upfrontDueLocal',
-                       'refunds', 'refundedTotalSar', 'editingLocked', 'approvedAt', 'approvedByName',
+                       'confirmedAt', 'canCancelUntil',
+                       'refunds', 'refundedTotalSar', 'refundStatus', 'refundedAt', 'refundedBy',
+                       'cancelledRemainingLocal',
+                       'editingLocked', 'approvedAt', 'approvedByName',
                        'priceSyncStatus', 'replacementStatus', 'items', 'subtotalSar', 'totalSar', 'totalLocal',
                        'isHistorical', 'historicalDate', 'previousOrderRef', 'previousOrderRefNormalized',
                        'historicalNotes', 'paymentMethodInitial', 'sourceChannel',
                        'skippedInDailyStats', 'manualTotalLocalOverride', 'skuLast4List',
-                       'totalPurchasedCounted', 'timeline', 'updatedAt']);
+                       'totalPurchasedCounted', 'timeline', 'updatedAt'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['refundStatus'])
+            || (resource.data.get('refundStatus', 'none') == 'ready_to_transfer'
+                && request.resource.data.refundStatus in ['completed', 'rejected']
+                && (request.resource.data.refundStatus != 'completed'
+                    || (request.resource.data.refundedBy == me()
+                        && request.resource.data.refundedAt == request.time))));
       allow update: if roleOf() in ['shipping', 'courier']
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['status', 'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
@@ -844,6 +878,75 @@ service cloud.firestore {
     match /system_settings/{docId} {
       allow get: if isAdmin() || staff();
       allow list, write: if isAdmin();
+    }
+
+    // IMP-ORDER-V14.9.4B-1.2: مجموعة معزولة للبيانات البنكية للاسترداد (refund_requests/{orderId}_{refundRefNo}).
+    // ممنوعة تماماً على cs / support / cs_manager / sorting / driver.
+    match /refund_requests/{docId} {
+      allow read: if isActiveUser() && (
+        resource.data.userId == me()
+        || isAdmin()
+        || isAccountant()
+      );
+      allow create: if false;
+      // العميل يعيد إرسال بيانات البنك فقط عند حالة rejected -> pending_bank
+      allow update: if isActiveUser()
+        && resource.data.userId == me()
+        && resource.data.status == 'rejected'
+        && request.resource.data.status == 'pending_bank'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['bankOrWalletName', 'payoutAccountNumber', 'payoutAccountHolder', 'status', 'updatedAt'])
+        && request.resource.data.bankOrWalletName is string
+        && request.resource.data.bankOrWalletName.size() >= 2
+        && request.resource.data.bankOrWalletName.size() <= 80
+        && request.resource.data.payoutAccountNumber is string
+        && request.resource.data.payoutAccountNumber.size() >= 4
+        && request.resource.data.payoutAccountNumber.size() <= 40
+        && request.resource.data.payoutAccountHolder is string
+        && request.resource.data.payoutAccountHolder.size() >= 3
+        && request.resource.data.payoutAccountHolder.size() <= 100
+        && request.resource.data.updatedAt == request.time;
+      // المدير يعتمد pending_bank -> ready_to_transfer أو يرفض pending_bank -> rejected
+      allow update: if isAdmin()
+        && resource.data.status == 'pending_bank'
+        && request.resource.data.status in ['ready_to_transfer', 'rejected']
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'adminNote', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'updatedAt'])
+        && request.resource.data.reviewedBy == me()
+        && request.resource.data.reviewedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (request.resource.data.status != 'rejected'
+            || (request.resource.data.rejectionReason is string
+                && request.resource.data.rejectionReason.size() >= 5
+                && request.resource.data.rejectionReason.size() <= 500));
+      // المحاسب ينفّذ ready_to_transfer -> completed (بمرجع التحويل وصورة R2) أو rejected
+      allow update: if isAccountant()
+        && resource.data.status == 'ready_to_transfer'
+        && request.resource.data.status in ['completed', 'rejected']
+        && (
+          (request.resource.data.status == 'completed'
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['status', 'transferRefNo', 'transferProofUrl', 'completedBy', 'completedAt', 'updatedAt'])
+            && request.resource.data.transferRefNo is string
+            && request.resource.data.transferRefNo.size() >= 1
+            && request.resource.data.transferRefNo.size() <= 100
+            && request.resource.data.transferProofUrl is string
+            && request.resource.data.transferProofUrl.matches('^https://.*')
+            && request.resource.data.completedBy == me()
+            && request.resource.data.completedAt == request.time
+            && request.resource.data.updatedAt == request.time)
+          ||
+          (request.resource.data.status == 'rejected'
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['status', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'updatedAt'])
+            && request.resource.data.rejectionReason is string
+            && request.resource.data.rejectionReason.size() >= 5
+            && request.resource.data.rejectionReason.size() <= 500
+            && request.resource.data.reviewedBy == me()
+            && request.resource.data.reviewedAt == request.time
+            && request.resource.data.updatedAt == request.time)
+        );
+      allow delete: if false;
     }
 
     match /price_match_quotas/{quotaDocId} {

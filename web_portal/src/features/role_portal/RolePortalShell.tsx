@@ -11,6 +11,7 @@ import {
   SystemLimitsAdminScreen,
 } from './AdminConfigScreens';
 import { AdminStatsScreen } from './AdminStatsScreen';
+import { BankRefundsScreen } from './BankRefundsScreen';
 import { CashSettlementsScreen } from './CashSettlementsScreen';
 import { CollectorPortalScreen } from './CollectorPortalScreen';
 import { CsWorkspaceScreen } from './CsWorkspaceScreen';
@@ -90,6 +91,8 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
                   onOpenDebts={() => navigate('customerDebts')}
                 />
               );
+            case 'bankRefunds':
+              return <BankRefundsScreen profile={profile} />;
             case 'customerDebts':
               return (
                 <CustomerDebtsScreen

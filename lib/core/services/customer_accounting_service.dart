@@ -1,3 +1,4 @@
+import '../models/currency.dart';
 import '../models/order.dart';
 import '../models/receipt.dart';
 import '../models/refund.dart';
@@ -272,12 +273,14 @@ class AccountingStatementEngine {
       // 2) قيد إلغاء الطلب (عكس دائن)
       if (o.status == OrderStatus.cancelled) {
         rawEntries.add(_RawLedger(
-          date: o.updatedAt,
+          date: o.cancelledAt ?? o.updatedAt,
           entryType: AccountingEntryType.orderCancelCredit,
           entryTypeLabel: 'إلغاء فاتورة',
           docNo: 'CN-${o.orderNo}',
           orderNo: o.orderNo,
-          description: 'إلغاء وعكس قيمة الطلب ${o.orderNo}',
+          description: o.cancelledRemainingLocal > 0.01
+              ? 'إلغاء وعكس قيمة الطلب ${o.orderNo} (متبقٍ مُلغى: ${o.cancelledRemainingLocal.toStringAsFixed(0)} ${o.currency.shortAr})'
+              : 'إلغاء وعكس قيمة الطلب ${o.orderNo}',
           debitSar: 0,
           creditSar: o.totalSar,
         ));

@@ -205,6 +205,12 @@ export const ReceiptsApprovalScreen: React.FC<ReceiptsApprovalScreenProps> = ({
         ) {
           orderUpdate.status = 'processing';
           nextOrderStatus = 'processing';
+          if (!data.confirmedAt) {
+            orderUpdate.confirmedAt = serverTimestamp();
+            orderUpdate.canCancelUntil = Timestamp.fromDate(
+              new Date(Date.now() + 24 * 60 * 60 * 1000),
+            );
+          }
         }
         if (shouldCreditUserStats) {
           orderUpdate.totalPurchasedCounted = true;

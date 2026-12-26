@@ -268,6 +268,16 @@ class ReceiptService extends GetxService {
         if (meetsUpfrontOrFull &&
             (currentStatus == 'unpaid' || currentStatus == 'verifying'))
           'status': 'processing',
+        if (meetsUpfrontOrFull &&
+            (currentStatus == 'unpaid' || currentStatus == 'verifying') &&
+            data['confirmedAt'] == null)
+          'confirmedAt': FieldValue.serverTimestamp(),
+        if (meetsUpfrontOrFull &&
+            (currentStatus == 'unpaid' || currentStatus == 'verifying') &&
+            data['confirmedAt'] == null)
+          'canCancelUntil': Timestamp.fromDate(
+            DateTime.now().toUtc().add(const Duration(hours: 24)),
+          ),
         if (shouldCreditUserStats) 'totalPurchasedCounted': true,
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -385,6 +395,16 @@ class ReceiptService extends GetxService {
         if (meetsUpfrontOrFull &&
             (currentStatus == 'unpaid' || currentStatus == 'verifying'))
           'status': 'processing',
+        if (meetsUpfrontOrFull &&
+            (currentStatus == 'unpaid' || currentStatus == 'verifying') &&
+            data['confirmedAt'] == null)
+          'confirmedAt': FieldValue.serverTimestamp(),
+        if (meetsUpfrontOrFull &&
+            (currentStatus == 'unpaid' || currentStatus == 'verifying') &&
+            data['confirmedAt'] == null)
+          'canCancelUntil': Timestamp.fromDate(
+            DateTime.now().toUtc().add(const Duration(hours: 24)),
+          ),
         if (shouldCreditUserStats) 'totalPurchasedCounted': true,
         'updatedAt': FieldValue.serverTimestamp(),
       });

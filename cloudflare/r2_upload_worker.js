@@ -11,7 +11,8 @@ const FIREBASE_JWKS = createRemoteJWKSet(
 );
 
 const MAX_BYTES = 150 * 1024;
-const ALLOWED_FOLDERS = new Set(['proof', 'settlement', 'master', 'return']);
+const ALLOWED_FOLDERS = new Set(['proof', 'settlement', 'master', 'return', 'refund']);
+const REFUND_ALLOWED_ROLES = new Set(['admin', 'manager', 'owner', 'accountant', 'accounting']);
 const ALLOWED_MIME = new Map([
   ['image/webp', 'webp'],
   ['image/jpeg', 'jpg'],
@@ -64,7 +65,7 @@ export default {
     }
 
     if (segments.length !== 2 || !ALLOWED_FOLDERS.has(segments[0])) {
-      return jsonResponse({ error: 'Invalid path. Expected /{proof|settlement|master|return}/{id}' }, 400, origin);
+      return jsonResponse({ error: 'Invalid path. Expected /{proof|settlement|master|return|refund}/{id}' }, 400, origin);
     }
 
     const folder = segments[0];
@@ -92,6 +93,34 @@ export default {
       verifiedPayload = payload;
     } catch (err) {
       return jsonResponse({ error: 'Unauthorized Firebase token', detail: String(err) }, 401, origin);
+    }
+
+    // Strict fail-closed role check for bank refund transfer proofs: admin/manager/owner/accountant/accounting only.
+    if (folder === 'refund') {
+      const uid = String(verifiedPayload.sub);
+      let isAllowed = false;
+      try {
+        const fsRes = await fetch(
+          `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${encodeURIComponent(uid)}`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        if (fsRes.ok) {
+          const fsDoc = await fsRes.json();
+          const fields = fsDoc?.fields || {};
+          const active = fields.isActive?.booleanValue !== false;
+          const primaryRole = String(fields.role?.stringValue || '').trim().toLowerCase();
+          const roleValues = Array.isArray(fields.roles?.arrayValue?.values)
+            ? fields.roles.arrayValue.values.map((v) => String(v?.stringValue || '').trim().toLowerCase())
+            : [];
+          const hasRole = REFUND_ALLOWED_ROLES.has(primaryRole) || roleValues.some((r) => REFUND_ALLOWED_ROLES.has(r));
+          isAllowed = active && hasRole;
+        }
+      } catch {
+        isAllowed = false;
+      }
+      if (!isAllowed) {
+        return jsonResponse({ error: 'Forbidden — only admin or accountant can upload refund proofs' }, 403, origin);
+      }
     }
 
     const rawContentType = (request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();

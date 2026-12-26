@@ -279,6 +279,12 @@ class OrderService extends GetxService {
       'couponCode': appliedCoupon,
       'address': address.toMap(),
       'status': st,
+      if (fullyPaidByWallet) ...<String, dynamic>{
+        'confirmedAt': FieldValue.serverTimestamp(),
+        'canCancelUntil': Timestamp.fromDate(
+          DateTime.now().toUtc().add(const Duration(hours: 24)),
+        ),
+      },
       'payment': payment,
       'commission': commission == null
           ? null

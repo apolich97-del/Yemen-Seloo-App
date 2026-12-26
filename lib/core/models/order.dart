@@ -602,6 +602,21 @@ class Order {
   final bool reviewRequired;
   final String priceMatchAuditId;
   final Map<String, dynamic> priceMatchSummary;
+  // IMP-ORDER-V14.9.4B-1.2: الإلغاء الذاتي والاسترداد المعزول وربط دفعة الشراء
+  final DateTime? confirmedAt;
+  final DateTime? canCancelUntil;
+  final DateTime? cancelledAt;
+  final String cancelledBy;
+  final String cancellationChannel;
+  final String cancellationReason;
+  final String cancellationReasonNote;
+  final double cancelledRemainingLocal;
+  final String refundStatus;
+  final String refundMethod;
+  final String refundRefNo;
+  final DateTime? refundedAt;
+  final String refundedBy;
+  final String buyingBatchId;
 
   const Order({
     required this.id,
@@ -705,6 +720,20 @@ class Order {
     this.reviewRequired = false,
     this.priceMatchAuditId = '',
     this.priceMatchSummary = const <String, dynamic>{},
+    this.confirmedAt,
+    this.canCancelUntil,
+    this.cancelledAt,
+    this.cancelledBy = '',
+    this.cancellationChannel = '',
+    this.cancellationReason = '',
+    this.cancellationReasonNote = '',
+    this.cancelledRemainingLocal = 0,
+    this.refundStatus = 'none',
+    this.refundMethod = 'none',
+    this.refundRefNo = '',
+    this.refundedAt,
+    this.refundedBy = '',
+    this.buyingBatchId = '',
   });
 
   bool get hasWhatsAppSent => whatsappSentAt != null;
@@ -801,6 +830,13 @@ class Order {
   }
 
   /// لا يُعدَّل إلا قبل الإغلاق وقبل أن يتقدّم التنفيذ.
+  /// هل يقع الطلب ضمن مهلة الإلغاء الذاتي (24 ساعة من confirmedAt).
+  bool get isWithinCancelWindow {
+    final until = canCancelUntil;
+    if (until == null) return false;
+    return DateTime.now().isBefore(until) || DateTime.now().isAtSameMomentAs(until);
+  }
+
   bool get isEditable =>
       !editingLocked &&
       (status == OrderStatus.unpaid || status == OrderStatus.verifying);
@@ -932,6 +968,20 @@ class Order {
       priceMatchAuditId: (m['price_match_audit_id'] ?? '').toString(),
       priceMatchSummary: Map<String, dynamic>.from(
           (m['price_match_summary'] as Map?) ?? const <String, dynamic>{}),
+      confirmedAt: _ts(m['confirmedAt']),
+      canCancelUntil: _ts(m['canCancelUntil']),
+      cancelledAt: _ts(m['cancelledAt']),
+      cancelledBy: (m['cancelledBy'] ?? '').toString(),
+      cancellationChannel: (m['cancellationChannel'] ?? '').toString(),
+      cancellationReason: (m['cancellationReason'] ?? m['cancelReason'] ?? '').toString(),
+      cancellationReasonNote: (m['cancellationReasonNote'] ?? '').toString(),
+      cancelledRemainingLocal: (m['cancelledRemainingLocal'] as num?)?.toDouble() ?? 0,
+      refundStatus: (m['refundStatus'] ?? 'none').toString(),
+      refundMethod: (m['refundMethod'] ?? 'none').toString(),
+      refundRefNo: (m['refundRefNo'] ?? '').toString(),
+      refundedAt: _ts(m['refundedAt']),
+      refundedBy: (m['refundedBy'] ?? '').toString(),
+      buyingBatchId: (m['buyingBatchId'] ?? '').toString(),
     );
   }
 }

@@ -212,6 +212,12 @@ export const CustomerDebtsScreen: React.FC<CustomerDebtsScreenProps> = ({ onBack
         };
         if (meetsUpfrontOrFull && (currentStatus === 'unpaid' || currentStatus === 'verifying')) {
           orderUpdate.status = 'processing';
+          if (!data.confirmedAt) {
+            orderUpdate.confirmedAt = serverTimestamp();
+            orderUpdate.canCancelUntil = Timestamp.fromDate(
+              new Date(Date.now() + 24 * 60 * 60 * 1000),
+            );
+          }
         }
         if (shouldCreditUserStats) {
           orderUpdate.totalPurchasedCounted = true;

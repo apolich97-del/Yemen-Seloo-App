@@ -26,6 +26,8 @@ import '../../core/widgets/order_stage_bar.dart';
 import '../../core/widgets/signature_pad_widget.dart';
 import '../receipts/presentation/my_receipts_screen.dart';
 import '../../core/services/settings_service.dart';
+import '../../core/services/auth_worker_service.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import '../support_requests/data/support_requests_service.dart';
 import 'smart_support_sheet.dart';
 import '../../core/services/order_documents.dart';
@@ -1650,7 +1652,11 @@ class _ProofSection extends StatelessWidget {
   }
 }
 
-/// إلغاء الطلب خلال 24 ساعة للعميل، مع عدّاد للأسباب الجاهزة.
+/// IMP-ORDER-V14.9.4B-1.2: بطاقة الإلغاء الذاتي للعميل.
+/// - unpaid (paidTotalLocal == 0): إلغاء مباشر متوافق مع firestore.rules.
+/// - verifying: ممنوع الإلغاء الذاتي مع رسالة واضحة للتواصل مع خدمة العملاء.
+/// - processing: حصراً عبر auth_worker (/cancel-order) خلال 24 ساعة من confirmedAt
+///   مع إظهار المبلغ المدفوع بالعملة المحلية وما يعادله بالريال السعودي.
 class _CancelCard extends StatefulWidget {
   const _CancelCard({required this.order});
   final Order order;
@@ -1661,12 +1667,16 @@ class _CancelCard extends StatefulWidget {
 
 class _CancelCardState extends State<_CancelCard> {
   Timer? _ticker;
+  bool _submitting = false;
 
-  static const List<String> _reasons = <String>[
-    'تغيير المقاس/اللون',
-    'تغيير الرأي',
-    'خطأ في العنوان',
-    'تأخر التحقق',
+  static const List<MapEntry<String, String>> _reasons =
+      <MapEntry<String, String>>[
+    MapEntry('changed_mind', 'تغيير الرأي'),
+    MapEntry('wrong_item', 'خطأ في المقاس أو اللون أو المنتج'),
+    MapEntry('wrong_address', 'خطأ في العنوان أو رقم الهاتف'),
+    MapEntry('found_better_price', 'وجدت سعراً أفضل'),
+    MapEntry('delivery_too_long', 'مدة التوصيل طويلة'),
+    MapEntry('other', 'سبب آخر'),
   ];
 
   @override
@@ -1683,57 +1693,109 @@ class _CancelCardState extends State<_CancelCard> {
     super.dispose();
   }
 
-  bool get _allowedStatus =>
-      widget.order.status == OrderStatus.unpaid ||
-      widget.order.status == OrderStatus.verifying ||
-      widget.order.status == OrderStatus.processing;
-
   Duration get _left {
-    final deadline =
-        widget.order.createdAt.add(const Duration(hours: 24));
-    final diff = deadline.difference(DateTime.now());
+    final until = widget.order.canCancelUntil;
+    if (until == null) return Duration.zero;
+    final diff = until.difference(DateTime.now());
     return diff.isNegative ? Duration.zero : diff;
   }
 
   @override
   Widget build(BuildContext context) {
     final o = widget.order;
-    if (!_allowedStatus || _left == Duration.zero) {
+    if (o.isHistorical ||
+        o.buyingBatchId.isNotEmpty ||
+        o.status == OrderStatus.shipped ||
+        o.status == OrderStatus.outForDelivery ||
+        o.status == OrderStatus.delivered ||
+        o.status == OrderStatus.cancelled) {
       return const SizedBox.shrink();
     }
+
+    if (o.status == OrderStatus.verifying) {
+      return SectionCard(
+        title: 'إلغاء الطلب',
+        child: Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: Colors.amber.withOpacity(.12),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.amber.shade700.withOpacity(.35)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.hourglass_top_rounded,
+                  size: 16, color: Colors.amber.shade900),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'جارٍ مراجعة إيصال الدفع — لا يمكن الإلغاء الذاتي حالياً، يرجى التواصل مع خدمة العملاء.',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.5,
+                    color: Colors.amber.shade900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final isUnpaid = o.status == OrderStatus.unpaid && o.paidTotalLocal <= 0.001;
+    final isProcessing = o.status == OrderStatus.processing;
+    if (!isUnpaid && !isProcessing) return const SizedBox.shrink();
+
+    if (isProcessing) {
+      if (o.confirmedAt == null || o.canCancelUntil == null || _left == Duration.zero) {
+        return const SizedBox.shrink();
+      }
+      if (o.refundStatus != 'none' && o.refundStatus.isNotEmpty) {
+        return const SizedBox.shrink();
+      }
+    }
+
     final h = _left.inHours;
     final m = _left.inMinutes % 60;
+
     return SectionCard(
       title: 'إلغاء الطلب',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: T.soft,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: T.softBorder),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.timer_outlined, size: 15, color: T.primary),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'يمكنك الإلغاء مجاناً خلال $h ساعة و$m دقيقة',
-                    style: TextStyle(
+          if (isProcessing) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: T.soft,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: T.softBorder),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.timer_outlined, size: 15, color: T.primary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'يمكنك الإلغاء ذاتياً خلال $h ساعة و$m دقيقة',
+                      style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w800,
-                        color: T.text),
+                        color: T.text,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
+            const SizedBox(height: 8),
+          ],
           Text(
-            'الإلغاء متاح ما دام الطلب غير مشحون وخلال 24 ساعة من إنشائه.',
+            isUnpaid
+                ? 'هذا الطلب غير مدفوع ويمكنك إلغاؤه مباشرة الآن.'
+                : 'الإلغاء متاح خلال 24 ساعة من اعتماد الدفع وقبل تجميع الطلب في دفعة شراء.',
             style: TextStyle(fontSize: 10.5, height: 1.6, color: T.muted),
           ),
           const SizedBox(height: 10),
@@ -1744,10 +1806,15 @@ class _CancelCardState extends State<_CancelCard> {
                 foregroundColor: AppColors.danger,
                 side: BorderSide(color: AppColors.danger.withOpacity(.5)),
               ),
-              onPressed: () => _askCancel(o),
-              icon: const Icon(Icons.cancel_outlined, size: 16),
-              label: const Text('إلغاء الطلب',
-                  style: TextStyle(fontSize: 12)),
+              onPressed: _submitting ? null : () => _askCancel(o, isUnpaid: isUnpaid),
+              icon: _submitting
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.cancel_outlined, size: 16),
+              label: const Text('إلغاء الطلب', style: TextStyle(fontSize: 12)),
             ),
           ),
         ],
@@ -1755,46 +1822,192 @@ class _CancelCardState extends State<_CancelCard> {
     );
   }
 
-  Future<void> _askCancel(Order o) async {
-    String? reason;
-    final other = TextEditingController();
+  Future<void> _askCancel(Order o, {required bool isUnpaid}) async {
+    String selectedReason = 'changed_mind';
+    String refundMethod = o.paidTotalLocal > 0 ? 'wallet' : 'none';
+    final noteCtrl = TextEditingController();
+    final bankCtrl = TextEditingController();
+    final accCtrl = TextEditingController();
+    final holderCtrl = TextEditingController();
+
+    final double paidLocal = o.paidTotalLocal > 0 ? o.paidTotalLocal : 0;
+    final double paidSar = o.currency == AppCurrency.sar
+        ? paidLocal
+        : (o.exchangeRate > 0 ? paidLocal / o.exchangeRate : 0);
+
     final ok = await Get.dialog<bool>(
       AlertDialog(
-        title: const Text('سبب إلغاء الطلب',
-            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900)),
+        title: const Text(
+          'تأكيد إلغاء الطلب',
+          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+        ),
         content: StatefulBuilder(
           builder: (context, setLocal) => SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                ..._reasons.map((r) => RadioListTile<String>(
+                if (paidLocal > 0) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: T.soft,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: T.softBorder),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'المبلغ المدفوع المسترد: ${formatMoney(paidLocal, o.currency)}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: T.text,
+                          ),
+                        ),
+                        if (o.currency != AppCurrency.sar && paidSar > 0)
+                          Text(
+                            'يعادل في المحفظة: ${paidSar.toStringAsFixed(2)} ر.س',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: T.primary,
+                            ),
+                          ),
+                        if (o.remainingLocal > 0.01)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              'المبلغ المتبقي (يُلغى تلقائياً ولا يُحتسب ديناً): ${formatMoney(o.remainingLocal, o.currency)}',
+                              style: TextStyle(fontSize: 10.5, color: T.muted),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                Text(
+                  'سبب الإلغاء:',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    color: T.text,
+                  ),
+                ),
+                ..._reasons.map((entry) => RadioListTile<String>(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      value: r,
-                      groupValue: reason,
-                      title: Text(r,
-                          style: TextStyle(fontSize: 12, color: T.text)),
-                      onChanged: (v) => setLocal(() => reason = v),
+                      value: entry.key,
+                      groupValue: selectedReason,
+                      title: Text(entry.value,
+                          style: TextStyle(fontSize: 11.5, color: T.text)),
+                      onChanged: (v) {
+                        if (v != null) setLocal(() => selectedReason = v);
+                      },
                     )),
-                const SizedBox(height: 6),
                 TextField(
-                  controller: other,
-                  decoration: const InputDecoration(
-                      labelText: 'سبب آخر (اختياري)', isDense: true),
+                  controller: noteCtrl,
+                  maxLines: 2,
+                  decoration: InputDecoration(
+                    labelText: selectedReason == 'other'
+                        ? 'اكتب سبب الإلغاء (5 أحرف على الأقل)'
+                        : 'ملاحظة إضافية (اختياري)',
+                    isDense: true,
+                  ),
                 ),
+                if (!isUnpaid && paidLocal > 0) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'طريقة استرداد المبلغ:',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: T.text,
+                    ),
+                  ),
+                  RadioListTile<String>(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: 'wallet',
+                    groupValue: refundMethod,
+                    title: const Text('استرداد فوري إلى المحفظة (بالريال السعودي)',
+                        style: TextStyle(fontSize: 11.5)),
+                    onChanged: (v) {
+                      if (v != null) setLocal(() => refundMethod = v);
+                    },
+                  ),
+                  RadioListTile<String>(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: 'bank',
+                    groupValue: refundMethod,
+                    title: const Text('تحويل إلى حساب بنكي / محفظة إلكترونية',
+                        style: TextStyle(fontSize: 11.5)),
+                    onChanged: (v) {
+                      if (v != null) setLocal(() => refundMethod = v);
+                    },
+                  ),
+                  if (refundMethod == 'bank') ...[
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: bankCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'اسم البنك أو المحفظة',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: accCtrl,
+                      keyboardType: TextInputType.text,
+                      decoration: const InputDecoration(
+                        labelText: 'رقم الحساب أو رقم المحفظة',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: holderCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'اسم صاحب الحساب الكامل',
+                        isDense: true,
+                      ),
+                    ),
+                  ],
+                ],
               ],
             ),
           ),
         ),
         actions: [
           TextButton(
-              onPressed: () => Get.back(result: false),
-              child: const Text('تراجع')),
+            onPressed: () => Get.back(result: false),
+            child: const Text('تراجع'),
+          ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.danger),
-            onPressed: () => Get.back(result: true),
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () {
+              final note = noteCtrl.text.trim();
+              if (selectedReason == 'other' &&
+                  (note.length < 5 || note.length > 500)) {
+                Get.snackbar('بيانات ناقصة',
+                    'يرجى كتابة سبب الإلغاء (5 أحرف على الأقل)');
+                return;
+              }
+              if (!isUnpaid && paidLocal > 0 && refundMethod == 'bank') {
+                if (bankCtrl.text.trim().length < 2 ||
+                    accCtrl.text.trim().length < 4 ||
+                    holderCtrl.text.trim().length < 3) {
+                  Get.snackbar('بيانات ناقصة',
+                      'أكمل اسم البنك ورقم الحساب واسم صاحب الحساب');
+                  return;
+                }
+              }
+              Get.back(result: true);
+            },
             child: const Text('تأكيد الإلغاء'),
           ),
         ],
@@ -1802,52 +2015,53 @@ class _CancelCardState extends State<_CancelCard> {
     );
     if (ok != true) return;
 
-    final finalReason = (other.text.trim().isNotEmpty
-            ? other.text.trim()
-            : (reason ?? 'بدون سبب محدد'))
-        .toString();
+    setState(() => _submitting = true);
     try {
-      final db = FirebaseFirestore.instance;
-      final ref = db.collection('orders').doc(o.id);
-      await ref.update({
-        'status': OrderStatus.cancelled.key,
-        'cancelReason': finalReason,
-        'cancelledAt': FieldValue.serverTimestamp(),
-        'cancelledBy': 'customer',
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-      await ref.collection('events').add({
-        'status': OrderStatus.cancelled.key,
-        'at': Timestamp.now(),
-        'byName': 'العميل',
-        'note': 'إلغاء خلال 24 ساعة — $finalReason',
-      });
-
-      // تنبيه المحاسبة إذا كان هناك مبلغ مدفوع.
-      if (o.paidTotalLocal > 0.5) {
-        await db.collection('staff_alerts').add({
-          'type': 'cancel_with_payment',
-          'target': 'accounting',
-          'orderId': o.id,
-          'orderNo': o.orderNo,
-          'amountLocal': o.paidTotalLocal,
-          'currency': o.currency.name,
-          'reason': finalReason,
-          'createdAt': FieldValue.serverTimestamp(),
-          'read': false,
+      if (isUnpaid) {
+        final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+        if (uid.isEmpty) throw 'يرجى تسجيل الدخول أولاً';
+        await FirebaseFirestore.instance.collection('orders').doc(o.id).update({
+          'status': OrderStatus.cancelled.key,
+          'cancelledAt': FieldValue.serverTimestamp(),
+          'cancelledBy': uid,
+          'cancellationChannel': 'customer',
+          'cancellationReason': selectedReason,
+          'cancellationReasonNote': noteCtrl.text.trim(),
+          'refundStatus': 'none',
+          'refundMethod': 'none',
+          'remainingLocal': 0,
+          'cancelledRemainingLocal': o.remainingLocal,
+          'updatedAt': FieldValue.serverTimestamp(),
         });
+        Get.snackbar('تم الإلغاء', 'أُلغي الطلب غير المدفوع بنجاح');
+      } else {
+        final res = await AuthWorkerService().cancelOrder(
+          orderId: o.id,
+          refundMethod: refundMethod,
+          reason: selectedReason,
+          reasonNote: noteCtrl.text.trim(),
+          bankOrWalletName: bankCtrl.text.trim(),
+          payoutAccountNumber: accCtrl.text.trim(),
+          payoutAccountHolder: holderCtrl.text.trim(),
+        );
+        if (!res.ok) {
+          throw res.error.isNotEmpty ? res.error : 'تعذر إلغاء الطلب';
+        }
+        final msg = refundMethod == 'wallet' && paidLocal > 0
+            ? 'أُلغي الطلب وأُعيد المبلغ إلى محفظتك بالريال السعودي'
+            : (refundMethod == 'bank' && paidLocal > 0
+                ? 'أُلغي الطلب وأُرسل طلب الاسترداد البنكي للمراجعة'
+                : 'أُلغي الطلب بنجاح');
+        Get.snackbar('تم الإلغاء', msg);
       }
-      Get.snackbar('تم الإلغاء',
-          o.paidTotalLocal > 0.5
-              ? 'أُلغي الطلب، وأُبلغت المحاسبة لمراجعة المبلغ المدفوع'
-              : 'أُلغي الطلب بنجاح');
       Get.offAllNamed('/main');
     } catch (e) {
       Get.snackbar('تعذر الإلغاء', '$e');
+    } finally {
+      if (mounted) setState(() => _submitting = false);
     }
   }
 }
-
 
 /// تفاصيل التوصيل + صندوق اتفاق نقل المحافظات للموظف.
 class ShippingDetailsCard extends StatefulWidget {

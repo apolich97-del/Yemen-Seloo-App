@@ -513,3 +513,494 @@ export function evaluateOosWalletRefund({
     nextRefundedTotalSar,
   };
 }
+
+export const CANCEL_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export const ALLOWED_CANCEL_REASONS = new Set([
+  'changed_mind',
+  'wrong_item',
+  'wrong_address',
+  'found_better_price',
+  'delivery_too_long',
+  'other',
+]);
+
+export function isAdminOnlyRole(role, roles = []) {
+  const allowed = new Set(['admin', 'manager', 'owner']);
+  if (allowed.has(String(role ?? '').trim().toLowerCase())) return true;
+  if (Array.isArray(roles)) {
+    return roles.some((r) => allowed.has(String(r ?? '').trim().toLowerCase()));
+  }
+  return false;
+}
+
+export function isRefundR2AllowedRole(role, roles = []) {
+  const allowed = new Set(['admin', 'manager', 'owner', 'accountant', 'accounting']);
+  if (allowed.has(String(role ?? '').trim().toLowerCase())) return true;
+  if (Array.isArray(roles)) {
+    return roles.some((r) => allowed.has(String(r ?? '').trim().toLowerCase()));
+  }
+  return false;
+}
+
+export function normalizeCurrencyKey(raw) {
+  const c = String(raw ?? '').trim().toLowerCase();
+  if (!c || c === 'sar' || c === 'saudi') return 'sar';
+  return c;
+}
+
+/**
+ * Converts paidTotalLocal -> amountSar strictly using orders.exchangeRate (local units per 1 SAR).
+ * Fail-closed (HTTP 422) whenever paidTotalLocal > 0, currency != sar, and exchangeRate is missing/invalid.
+ */
+export function convertPaidLocalToSar({ paidTotalLocal, currency, exchangeRate }) {
+  const paid = round2(Math.max(0, Number(paidTotalLocal) || 0));
+  const normCurrency = normalizeCurrencyKey(currency);
+  if (paid <= 0) {
+    return {
+      ok: true,
+      amountSar: 0,
+      paidTotalLocal: 0,
+      exchangeRateUsed: normCurrency === 'sar' ? 1 : (Number(exchangeRate) > 0 ? Number(exchangeRate) : 0),
+      currency: normCurrency,
+    };
+  }
+  if (normCurrency === 'sar') {
+    return {
+      ok: true,
+      amountSar: paid,
+      paidTotalLocal: paid,
+      exchangeRateUsed: 1,
+      currency: 'sar',
+    };
+  }
+  const rate = Number(exchangeRate);
+  if (!Number.isFinite(rate) || rate <= 0) {
+    return {
+      ok: false,
+      status: 422,
+      error: 'سعر الصرف على الطلب غير متوفر أو غير صالح لتحويل المبلغ المدفوع إلى الريال السعودي.',
+    };
+  }
+  return {
+    ok: true,
+    amountSar: round2(paid / rate),
+    paidTotalLocal: paid,
+    exchangeRateUsed: rate,
+    currency: normCurrency,
+  };
+}
+
+export function parseTimestampMs(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw.getTime();
+  if (typeof raw === 'string') {
+    const ms = Date.parse(raw);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  if (typeof raw === 'object' && typeof raw.toDate === 'function') {
+    const d = raw.toDate();
+    return d instanceof Date && !Number.isNaN(d.getTime()) ? d.getTime() : null;
+  }
+  return null;
+}
+
+export function validateCancelReason({ reason, reasonNote = '' }) {
+  const r = String(reason ?? '').trim();
+  const note = String(reasonNote ?? '').trim();
+  if (!r || r.length > 64) {
+    return { ok: false, status: 400, error: 'يرجى اختيار سبب الإلغاء.' };
+  }
+  if (!ALLOWED_CANCEL_REASONS.has(r)) {
+    return { ok: false, status: 400, error: 'سبب الإلغاء غير مدعوم.' };
+  }
+  if (r === 'other' && (note.length < 5 || note.length > 500)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'يرجى توضيح سبب الإلغاء (5 أحرف على الأقل وبحد أقصى 500 حرف).',
+    };
+  }
+  if (note.length > 500) {
+    return { ok: false, status: 400, error: 'ملاحظة سبب الإلغاء طويلة جداً (الحد الأقصى 500 حرف).' };
+  }
+  return { ok: true, reason: r, reasonNote: note };
+}
+
+export function validateBankDetails(bankDetails) {
+  const bankOrWalletName = String(bankDetails?.bankOrWalletName ?? bankDetails?.bank ?? '').trim();
+  const payoutAccountNumber = String(bankDetails?.payoutAccountNumber ?? bankDetails?.accountNumber ?? '').trim();
+  const payoutAccountHolder = String(bankDetails?.payoutAccountHolder ?? bankDetails?.holder ?? '').trim();
+  if (bankOrWalletName.length < 2 || bankOrWalletName.length > 80) {
+    return { ok: false, status: 400, error: 'يرجى إدخال اسم البنك أو المحفظة.' };
+  }
+  if (payoutAccountNumber.length < 4 || payoutAccountNumber.length > 40) {
+    return { ok: false, status: 400, error: 'يرجى إدخال رقم حساب أو هاتف صحيح للاسترداد.' };
+  }
+  if (payoutAccountHolder.length < 3 || payoutAccountHolder.length > 100) {
+    return { ok: false, status: 400, error: 'يرجى إدخال اسم صاحب الحساب الكامل.' };
+  }
+  return {
+    ok: true,
+    bankOrWalletName,
+    payoutAccountNumber,
+    payoutAccountHolder,
+  };
+}
+
+export function stripSensitiveRefundFields(refundItem) {
+  if (!refundItem || typeof refundItem !== 'object') return refundItem;
+  const {
+    bankOrWalletName: _b,
+    payoutAccountNumber: _a,
+    payoutAccountHolder: _h,
+    ...rest
+  } = refundItem;
+  return rest;
+}
+
+/**
+ * Pure server-side decision for POST /cancel-order.
+ */
+export function evaluateCancelOrder({
+  orderId,
+  orderData,
+  callerUid,
+  buyingBatchIdsFound = [],
+  existingRefundTx = null,
+  refundMethod = 'none',
+  reason,
+  reasonNote = '',
+  bankDetails = null,
+  nowMs = Date.now(),
+  nowIso = new Date(nowMs).toISOString(),
+}) {
+  const cleanOrderId = String(orderId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanOrderId || !orderData || typeof orderData !== 'object') {
+    return { ok: false, status: 404, error: 'الطلب غير موجود.' };
+  }
+  const targetUid = String(orderData.userId ?? '').trim();
+  const cleanCaller = String(callerUid ?? '').trim();
+  if (!cleanCaller || !targetUid || targetUid !== cleanCaller) {
+    return { ok: false, status: 403, error: 'غير مصرح لك بإلغاء هذا الطلب.' };
+  }
+  const txId = `${cleanOrderId}_refund`;
+  const currentStatus = String(orderData.status ?? '').trim();
+  const existingRefundStatus = String(orderData.refundStatus ?? 'none').trim() || 'none';
+
+  // Idempotent repeat call after cancellation already completed.
+  if (currentStatus === 'cancelled') {
+    if (
+      existingRefundTx ||
+      existingRefundStatus === 'completed' ||
+      existingRefundStatus === 'pending_bank' ||
+      existingRefundStatus === 'ready_to_transfer' ||
+      existingRefundStatus === 'none'
+    ) {
+      return {
+        ok: true,
+        idempotent: true,
+        orderId: cleanOrderId,
+        targetUid,
+        orderNo: String(orderData.orderNo ?? cleanOrderId),
+        txId,
+        refundStatus: existingRefundStatus,
+        effectiveMethod: String(orderData.refundMethod ?? 'none'),
+        amountSar: round2(Number(existingRefundTx?.amountSar ?? orderData.refundedTotalSar) || 0),
+        cancelledRemainingLocal: round2(Number(orderData.cancelledRemainingLocal) || 0),
+      };
+    }
+  }
+
+  if (currentStatus !== 'processing') {
+    return {
+      ok: false,
+      status: 409,
+      error: 'لا يمكن إلغاء الطلب ذاتياً إلا عندما يكون في حالة «قيد التجهيز».',
+    };
+  }
+  if (orderData.isHistorical === true) {
+    return { ok: false, status: 409, error: 'الطلبات السابقة تُدار عبر الإدارة فقط.' };
+  }
+  const storedBatchId = String(orderData.buyingBatchId ?? '').trim();
+  const extraBatches = Array.isArray(buyingBatchIdsFound)
+    ? buyingBatchIdsFound.filter((x) => String(x || '').trim().length > 0)
+    : [];
+  if (storedBatchId || extraBatches.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'تم تجميع الطلب في دفعة شراء — تواصل مع خدمة العملاء للإلغاء.',
+    };
+  }
+  const confirmedAtMs = parseTimestampMs(orderData.confirmedAt);
+  const canCancelUntilMs = parseTimestampMs(orderData.canCancelUntil);
+  if (confirmedAtMs === null || canCancelUntilMs === null) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'بيانات مهلة الإلغاء غير مكتملة لهذا الطلب — يرجى التواصل مع خدمة العملاء.',
+    };
+  }
+  if (nowMs > canCancelUntilMs) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'انتهت مهلة الإلغاء الذاتي (24 ساعة من اعتماد الدفع).',
+    };
+  }
+  if (existingRefundStatus !== 'none') {
+    return {
+      ok: false,
+      status: 409,
+      error: 'يوجد طلب استرداد نشط أو سابق لهذا الطلب.',
+    };
+  }
+
+  const reasonCheck = validateCancelReason({ reason, reasonNote });
+  if (!reasonCheck.ok) return reasonCheck;
+
+  const paidTotalLocal = round2(Math.max(0, Number(orderData.paidTotalLocal) || 0));
+  const remainingLocal = round2(Math.max(0, Number(orderData.remainingLocal) || 0));
+  const orderNo = String(orderData.orderNo ?? cleanOrderId);
+
+  if (paidTotalLocal <= 0) {
+    return {
+      ok: true,
+      idempotent: false,
+      orderId: cleanOrderId,
+      targetUid,
+      orderNo,
+      txId,
+      effectiveMethod: 'none',
+      refundStatus: 'none',
+      paidTotalLocal: 0,
+      amountSar: 0,
+      currency: normalizeCurrencyKey(orderData.currency),
+      exchangeRateUsed: Number(orderData.exchangeRate) > 0 ? Number(orderData.exchangeRate) : 1,
+      cancelledRemainingLocal: remainingLocal,
+      reason: reasonCheck.reason,
+      reasonNote: reasonCheck.reasonNote,
+      sanitizedBank: null,
+      nowIso,
+    };
+  }
+
+  const reqMethod = String(refundMethod ?? '').trim().toLowerCase();
+  if (reqMethod !== 'wallet' && reqMethod !== 'bank') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'يرجى اختيار طريقة الاسترداد: المحفظة أو الحساب البنكي.',
+    };
+  }
+
+  const conv = convertPaidLocalToSar({
+    paidTotalLocal,
+    currency: orderData.currency,
+    exchangeRate: orderData.exchangeRate,
+  });
+  if (!conv.ok) return conv;
+
+  if (reqMethod === 'wallet' && existingRefundTx) {
+    return {
+      ok: true,
+      idempotent: true,
+      orderId: cleanOrderId,
+      targetUid,
+      orderNo,
+      txId,
+      refundStatus: 'completed',
+      effectiveMethod: 'wallet',
+      amountSar: round2(Number(existingRefundTx.amountSar) || conv.amountSar),
+      cancelledRemainingLocal: remainingLocal,
+    };
+  }
+
+  let sanitizedBank = null;
+  if (reqMethod === 'bank') {
+    const bankCheck = validateBankDetails(bankDetails);
+    if (!bankCheck.ok) return bankCheck;
+    sanitizedBank = {
+      bankOrWalletName: bankCheck.bankOrWalletName,
+      payoutAccountNumber: bankCheck.payoutAccountNumber,
+      payoutAccountHolder: bankCheck.payoutAccountHolder,
+    };
+  }
+
+  return {
+    ok: true,
+    idempotent: false,
+    orderId: cleanOrderId,
+    targetUid,
+    orderNo,
+    txId,
+    effectiveMethod: reqMethod,
+    refundStatus: reqMethod === 'wallet' ? 'completed' : 'pending_bank',
+    paidTotalLocal: conv.paidTotalLocal,
+    amountSar: conv.amountSar,
+    currency: conv.currency,
+    exchangeRateUsed: conv.exchangeRateUsed,
+    cancelledRemainingLocal: remainingLocal,
+    reason: reasonCheck.reason,
+    reasonNote: reasonCheck.reasonNote,
+    sanitizedBank,
+    nowIso,
+  };
+}
+
+/**
+ * Pure server-side decision for POST /set-payout-account.
+ * Bank fields are stored ONLY in refund_requests/{orderId}_{refundRefNo} — NEVER in orders.refunds[].
+ */
+export function evaluateSetPayoutAccount({
+  orderId,
+  orderData,
+  callerUid,
+  refundRefNo,
+  bankDetails,
+  nowIso = new Date().toISOString(),
+}) {
+  const cleanOrderId = String(orderId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanRefNo = String(refundRefNo ?? '').trim();
+  if (!cleanOrderId || !orderData || typeof orderData !== 'object') {
+    return { ok: false, status: 404, error: 'الطلب غير موجود.' };
+  }
+  const targetUid = String(orderData.userId ?? '').trim();
+  if (!callerUid || targetUid !== String(callerUid).trim()) {
+    return { ok: false, status: 403, error: 'غير مصرح لك بتحديث بيانات الاسترداد لهذا الطلب.' };
+  }
+  if (!cleanRefNo) {
+    return { ok: false, status: 400, error: 'الرقم المرجعي للاسترداد مطلوب.' };
+  }
+  const bankCheck = validateBankDetails(bankDetails);
+  if (!bankCheck.ok) return bankCheck;
+
+  const rawRefunds = Array.isArray(orderData.refunds) ? orderData.refunds : [];
+  const idx = rawRefunds.findIndex(
+    (r) => r && typeof r === 'object' && String(r.refundRefNo ?? '').trim() === cleanRefNo,
+  );
+  if (idx < 0) {
+    return { ok: false, status: 404, error: 'سجل الاسترداد غير موجود لهذا الطلب.' };
+  }
+  const targetRec = rawRefunds[idx];
+  const curStatus = String(targetRec.status ?? '').trim();
+  if (curStatus !== 'pending_account') {
+    return {
+      ok: false,
+      status: 409,
+      error: 'لا يمكن تعديل بيانات الحساب في حالة الاسترداد الحالية.',
+    };
+  }
+  const updatedRefunds = rawRefunds.map((item, i) => {
+    const cleaned = stripSensitiveRefundFields(item);
+    if (i !== idx) return cleaned;
+    return {
+      ...cleaned,
+      status: 'pending_bank',
+      updatedAt: nowIso,
+    };
+  });
+  return {
+    ok: true,
+    orderId: cleanOrderId,
+    targetUid,
+    orderNo: String(orderData.orderNo ?? cleanOrderId),
+    refundRefNo: cleanRefNo,
+    docId: `${cleanOrderId}_${cleanRefNo}`,
+    amountSar: round2(Number(targetRec.amountSar) || 0),
+    amountLocal: round2(Number(targetRec.amountLocal) || 0),
+    currency: normalizeCurrencyKey(targetRec.currency ?? orderData.currency),
+    exchangeRate: Number(targetRec.exchangeRate ?? orderData.exchangeRate) || 1,
+    sanitizedBank: {
+      bankOrWalletName: bankCheck.bankOrWalletName,
+      payoutAccountNumber: bankCheck.payoutAccountNumber,
+      payoutAccountHolder: bankCheck.payoutAccountHolder,
+    },
+    updatedRefunds,
+    nowIso,
+  };
+}
+
+/**
+ * Pure server-side decision for POST /wallet-refund.
+ * Allowed ONLY for order owner or admin/manager/owner. Deterministic key: wallet_transactions/{orderId}_refund.
+ */
+export function evaluateWalletRefund({
+  orderId,
+  orderData,
+  callerUid,
+  callerRole,
+  callerRoles = [],
+  existingRefundTx = null,
+  nowIso = new Date().toISOString(),
+}) {
+  const cleanOrderId = String(orderId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanOrderId || !orderData || typeof orderData !== 'object') {
+    return { ok: false, status: 404, error: 'الطلب غير موجود.' };
+  }
+  const targetUid = String(orderData.userId ?? '').trim();
+  if (!targetUid || targetUid.startsWith('external_')) {
+    return { ok: false, status: 400, error: 'لا يمكن الاسترداد لمحفظة عميل خارجي.' };
+  }
+  const isOwner = Boolean(callerUid) && targetUid === String(callerUid).trim();
+  const isAdmin = isAdminOnlyRole(callerRole, callerRoles);
+  if (!isOwner && !isAdmin) {
+    return { ok: false, status: 403, error: 'غير مصرح لك بتنفيذ الاسترداد إلى المحفظة.' };
+  }
+  const txId = `${cleanOrderId}_refund`;
+  if (existingRefundTx) {
+    return {
+      ok: true,
+      idempotent: true,
+      creditedNow: false,
+      txId,
+      targetUid,
+      orderId: cleanOrderId,
+      orderNo: String(orderData.orderNo ?? cleanOrderId),
+      amountSar: round2(Number(existingRefundTx.amountSar) || 0),
+    };
+  }
+  const curRefundStatus = String(orderData.refundStatus ?? 'none').trim() || 'none';
+  if (curRefundStatus === 'completed' || curRefundStatus === 'ready_to_transfer') {
+    return {
+      ok: false,
+      status: 409,
+      error: 'هذا الطلب لديه استرداد مكتمل أو جاهز للتحويل بالفعل.',
+    };
+  }
+  const status = String(orderData.status ?? '').trim();
+  if (status !== 'cancelled' && !isAdmin) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'لا يمكن الاسترداد للمحفظة قبل إلغاء الطلب.',
+    };
+  }
+  const paidTotalLocal = round2(Math.max(0, Number(orderData.paidTotalLocal) || 0));
+  if (paidTotalLocal <= 0) {
+    return { ok: false, status: 400, error: 'لا يوجد مبلغ مدفوع قابل للاسترداد.' };
+  }
+  const conv = convertPaidLocalToSar({
+    paidTotalLocal,
+    currency: orderData.currency,
+    exchangeRate: orderData.exchangeRate,
+  });
+  if (!conv.ok) return conv;
+
+  return {
+    ok: true,
+    idempotent: false,
+    creditedNow: true,
+    txId,
+    targetUid,
+    orderId: cleanOrderId,
+    orderNo: String(orderData.orderNo ?? cleanOrderId),
+    amountSar: conv.amountSar,
+    amountLocal: conv.paidTotalLocal,
+    currency: conv.currency,
+    exchangeRateUsed: conv.exchangeRateUsed,
+    nowIso,
+  };
+}

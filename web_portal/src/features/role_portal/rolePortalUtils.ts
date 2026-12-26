@@ -19,6 +19,7 @@ export type RolePortalScreenKey =
   | 'receiptsApproval'
   | 'cashSettlements'
   | 'customerDebts'
+  | 'bankRefunds'
   | 'csWorkspace'
   | 'supportRequests'
   | 'historicalOrders'
@@ -115,6 +116,7 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'receiptsApproval':
     case 'cashSettlements':
     case 'customerDebts':
+    case 'bankRefunds':
       return 'accountant';
     case 'csWorkspace':
     case 'supportRequests':
@@ -256,4 +258,10 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   cash_settlement_settled: 'تأكيد تسوية نقدية',
   login_failed: 'محاولة دخول فاشلة',
   pin_reset: 'إعادة تعيين PIN',
+  order_cancelled: 'إلغاء طلب',
+  wallet_refund_completed: 'استرداد للمحفظة',
+  bank_payout_submitted: 'إرسال بيانات حساب بنكي للاسترداد',
+  bank_refund_ready: 'اعتماد استرداد بنكي للتحويل',
+  bank_refund_completed: 'إتمام تحويل استرداد بنكي',
+  bank_refund_rejected: 'رفض استرداد بنكي',
 };

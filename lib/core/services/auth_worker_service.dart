@@ -534,4 +534,63 @@ class AuthWorkerService {
         },
         requireAuth: true,
       );
+
+  // ── 7) إلغاء طلب processing ذاتياً خلال 24 ساعة من confirmedAt ────────────
+  Future<AuthWorkerResponse> cancelOrder({
+    required String orderId,
+    required String refundMethod,
+    required String reason,
+    String reasonNote = '',
+    String bankOrWalletName = '',
+    String payoutAccountNumber = '',
+    String payoutAccountHolder = '',
+  }) =>
+      _post(
+        '/cancel-order',
+        <String, dynamic>{
+          'orderId': orderId.trim(),
+          'refundMethod': refundMethod.trim(),
+          'reason': reason.trim(),
+          if (reasonNote.trim().isNotEmpty) 'reasonNote': reasonNote.trim(),
+          if (refundMethod.trim() == 'bank')
+            'bankDetails': <String, dynamic>{
+              'bankOrWalletName': bankOrWalletName.trim(),
+              'payoutAccountNumber': payoutAccountNumber.trim(),
+              'payoutAccountHolder': payoutAccountHolder.trim(),
+            },
+        },
+        requireAuth: true,
+      );
+
+  // ── 8) إرسال بيانات حساب الاسترداد البنكي إلى refund_requests المعزولة ────
+  Future<AuthWorkerResponse> setPayoutAccount({
+    required String orderId,
+    required String refundRefNo,
+    required String bankOrWalletName,
+    required String payoutAccountNumber,
+    required String payoutAccountHolder,
+  }) =>
+      _post(
+        '/set-payout-account',
+        <String, dynamic>{
+          'orderId': orderId.trim(),
+          'refundRefNo': refundRefNo.trim(),
+          'bankOrWalletName': bankOrWalletName.trim(),
+          'payoutAccountNumber': payoutAccountNumber.trim(),
+          'payoutAccountHolder': payoutAccountHolder.trim(),
+        },
+        requireAuth: true,
+      );
+
+  // ── 9) استرداد مبلغ طلب إلى المحفظة ذرياً ({orderId}_refund) ──────────────
+  Future<AuthWorkerResponse> walletRefund({
+    required String orderId,
+  }) =>
+      _post(
+        '/wallet-refund',
+        <String, dynamic>{
+          'orderId': orderId.trim(),
+        },
+        requireAuth: true,
+      );
 }

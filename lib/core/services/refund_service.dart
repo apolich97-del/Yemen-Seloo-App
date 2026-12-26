@@ -9,6 +9,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../models/order.dart';
 import '../models/refund.dart';
+import 'auth_worker_service.dart';
 
 /// استرداد الأموال: الإنشاء، بيانات الحساب، الإتمام، الإلغاء، وسند PDF.
 class RefundService extends GetxService {
@@ -133,32 +134,58 @@ class RefundService extends GetxService {
     return record;
   }
 
-  /// العميل يزوّد بيانات حسابه.
+  /// IMP-ORDER-V14.9.4B-1.2: إرسال بيانات حساب العميل حصراً عبر auth_worker (/set-payout-account)
+  /// لتُعزل البيانات البنكية داخل refund_requests/{orderId}_{refundRefNo} ولا تُكتب على orders.refunds[].
   Future<void> setPayoutAccount({
     required String orderId,
     required String refundId,
+    String refundRefNo = '',
     required String bank,
     required String accountNumber,
     required String holder,
   }) async {
-    final list = await _load(orderId);
-    final i = list.indexWhere((e) => e.id == refundId);
-    if (i < 0) return;
-    list[i] = list[i].copyWith(
+    String refNo = refundRefNo.trim();
+    if (refNo.isEmpty) {
+      final list = await _load(orderId);
+      final i = list.indexWhere((e) => e.id == refundId);
+      if (i < 0) throw 'سجل الاسترداد غير موجود';
+      refNo = list[i].refundRefNo.trim();
+    }
+    if (refNo.isEmpty) throw 'الرقم المرجعي للاسترداد غير متوفر';
+    final res = await AuthWorkerService().setPayoutAccount(
+      orderId: orderId,
+      refundRefNo: refNo,
       bankOrWalletName: bank,
       payoutAccountNumber: accountNumber,
       payoutAccountHolder: holder,
-      status: 'ready_to_transfer',
     );
-    await _save(orderId, list);
-    await _db.collection('staff_alerts').add({
-      'type': 'refund_ready',
-      'target': 'accounting',
-      'orderId': orderId,
-      'refundRefNo': list[i].refundRefNo,
-      'createdAt': FieldValue.serverTimestamp(),
-      'read': false,
+    if (!res.ok) {
+      throw res.error.isNotEmpty ? res.error : 'تعذر إرسال بيانات الحساب البنكي';
+    }
+  }
+
+  /// إعادة إرسال بيانات الحساب البنكي بعد الرفض عبر WriteBatch ذري يحدّث refund_requests وorders معاً.
+  Future<void> resubmitRejectedBankRefund({
+    required String orderId,
+    required String refundRefNo,
+    required String bank,
+    required String accountNumber,
+    required String holder,
+  }) async {
+    final docId = '${orderId.trim()}_${refundRefNo.trim()}';
+    final batch = _db.batch();
+    batch.update(_db.collection('refund_requests').doc(docId), <String, dynamic>{
+      'bankOrWalletName': bank.trim(),
+      'payoutAccountNumber': accountNumber.trim(),
+      'payoutAccountHolder': holder.trim(),
+      'status': 'pending_bank',
+      'updatedAt': FieldValue.serverTimestamp(),
     });
+    batch.update(_db.collection('orders').doc(orderId.trim()), <String, dynamic>{
+      'refundStatus': 'pending_bank',
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
   }
 
   /// إتمام الاسترداد بإثبات التحويل.
