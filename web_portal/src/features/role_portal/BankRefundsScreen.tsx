@@ -25,7 +25,7 @@ import {
 } from 'firebase/firestore';
 import { getSparkFirebase } from '../v3/firebaseSparkClient';
 import { uploadProofToR2 } from '../v3/r2UploadClient';
-import { fetchSheinBridgeConfigV3 } from '../v3/v3FirestoreSync';
+import { getSheinBridgeConfigCachedV3 } from '../v3/v3FirestoreSync';
 import {
   formatNumber,
   formatTimestampAr,
@@ -133,7 +133,7 @@ export const BankRefundsScreen: React.FC<BankRefundsScreenProps> = ({ profile })
   const [rejectReason, setRejectReason] = useState('');
 
   useEffect(() => {
-    void fetchSheinBridgeConfigV3()
+    void getSheinBridgeConfigCachedV3()
       .then((cfg) => {
         if (cfg?.r2WorkerUrl) setR2WorkerUrl(cfg.r2WorkerUrl);
       })
