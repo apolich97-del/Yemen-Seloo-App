@@ -12,6 +12,8 @@ import {
   evaluateSetPayoutAccount,
   evaluateWalletRefund,
   evaluateCreateCsStaff,
+  evaluateIssueWarning,
+  evaluateSendDirective,
   evaluateReassignTicket,
   evaluateToggleSuspendStaff,
   isAdminOnlyRole,
@@ -572,4 +574,36 @@ test('IMP-ORDER-V14.9.4B-1a: create-staff, toggle-suspend, reassign-ticket rules
   const unassign = evaluateReassignTicket({ callerUid: 'm1', callerDoc: csManager, collection: 'pricing_requests', ticketId: 'p1', ticketData: { status: 'in_review', claimedByUid: 'u1' }, targetUid: '' });
   assert.equal(unassign.ok, true);
   assert.equal(unassign.nextStatus, 'pending_review');
+});
+
+test('4B-1b: evaluateIssueWarning and evaluateSendDirective enforce roles and payloads', () => {
+  const admin = { role: 'admin', isActive: true, fullName: 'المدير' };
+  const csManager = { role: 'cs_manager', isActive: true, fullName: 'مشرف CS' };
+  const accountant = { role: 'accountant', isActive: true, fullName: 'المحاسب' };
+  const csUser = { role: 'cs', isActive: true, fullName: 'موظف CS' };
+  const suspendedCs = { role: 'cs', isActive: true, isTemporarilySuspended: true, fullName: 'موقوف' };
+
+  // cs_manager cannot warn self, admin, accountant, or another cs_manager
+  assert.equal(evaluateIssueWarning({ callerUid: 'm1', callerDoc: csManager, targetUid: 'm1', targetDoc: csManager, severity: 'warning', reason: 'سبب كافٍ للتجربة' }).status, 400);
+  assert.equal(evaluateIssueWarning({ callerUid: 'm1', callerDoc: csManager, targetUid: 'ad1', targetDoc: admin, severity: 'warning', reason: 'سبب كافٍ للتجربة' }).status, 403);
+  assert.equal(evaluateIssueWarning({ callerUid: 'm1', callerDoc: csManager, targetUid: 'ac1', targetDoc: accountant, severity: 'warning', reason: 'سبب كافٍ للتجربة' }).status, 403);
+  assert.equal(evaluateIssueWarning({ callerUid: 'm1', callerDoc: csManager, targetUid: 'm2', targetDoc: csManager, severity: 'warning', reason: 'سبب كافٍ للتجربة' }).status, 403);
+  assert.equal(evaluateIssueWarning({ callerUid: 'm1', callerDoc: csManager, targetUid: 'u1', targetDoc: csUser, severity: 'invalid', reason: 'سبب كافٍ للتجربة' }).status, 400);
+  assert.equal(evaluateIssueWarning({ callerUid: 'm1', callerDoc: csManager, targetUid: 'u1', targetDoc: csUser, severity: 'warning', reason: 'قص' }).status, 400);
+  const wOk = evaluateIssueWarning({ callerUid: 'm1', callerDoc: csManager, targetUid: 'u1', targetDoc: csUser, severity: 'final_warning', reason: 'تأخر متكرر في متابعة التذاكر', relatedEntityType: 'support_request', relatedEntityId: 'req_1' });
+  assert.equal(wOk.ok, true);
+  assert.equal(wOk.severity, 'final_warning');
+  assert.equal(wOk.relatedEntityType, 'support_request');
+
+  // directive validation
+  assert.equal(evaluateSendDirective({ callerUid: 'u1', callerDoc: csUser, title: 'تعميم مهم', body: 'نص تعميم إداري تجريبي', targetScope: 'all_cs' }).status, 403);
+  assert.equal(evaluateSendDirective({ callerUid: 'm1', callerDoc: csManager, title: 'تن', body: 'نص تعميم إداري تجريبي', targetScope: 'all_cs' }).status, 400);
+  assert.equal(evaluateSendDirective({ callerUid: 'm1', callerDoc: csManager, title: 'تعميم فردي', body: 'يرجى مراجعة التذكرة فوراً', targetScope: 'single', targetUid: 'u_s', targetDoc: suspendedCs }).status, 409);
+  const dAll = evaluateSendDirective({ callerUid: 'm1', callerDoc: csManager, title: 'تحديث آلية الرد', body: 'يرجى الالتزام بالرد خلال ساعة واحدة.', targetScope: 'all_cs', requiresAck: true });
+  assert.equal(dAll.ok, true);
+  assert.equal(dAll.targetScope, 'all_cs');
+  assert.equal(dAll.targetUid, null);
+  const dOne = evaluateSendDirective({ callerUid: 'm1', callerDoc: csManager, title: 'متابعة خاصة', body: 'يرجى إغلاق التذاكر المفتوحة اليوم.', targetScope: 'single', targetUid: 'u1', targetDoc: csUser, requiresAck: true });
+  assert.equal(dOne.ok, true);
+  assert.equal(dOne.targetUid, 'u1');
 });

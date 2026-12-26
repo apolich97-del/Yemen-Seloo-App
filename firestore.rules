@@ -97,6 +97,29 @@ service cloud.firestore {
     function isCsStaff() {
       return isSignedIn() && isActiveUser() && hasAnyRole(['cs', 'support', 'cs_manager']);
     }
+    function currentUserRole() {
+      return roleOf();
+    }
+    function isValidDirectiveRead() {
+      let oldReads = (resource.data.get('readByUids', []) == null ? [] : resource.data.get('readByUids', []));
+      let newReads = request.resource.data.readByUids;
+      return newReads is list
+        && !(request.auth.uid in oldReads)
+        && newReads.hasAll(oldReads)
+        && newReads.size() == oldReads.size() + 1
+        && (request.auth.uid in newReads);
+    }
+    function isValidStaffGuideWrite() {
+      let d = request.resource.data;
+      return d.title is string
+        && d.title.size() >= 1
+        && d.title.size() <= 120
+        && d.steps is list
+        && d.steps.size() >= 1
+        && d.steps.size() <= 30
+        && d.visibleForRoles is list
+        && d.visibleForRoles.size() >= 1;
+    }
     function isValidSupportTimeline() {
       let oldTimeline = (resource.data.get('timeline', []) == null ? [] : resource.data.get('timeline', []));
       let newTimeline = request.resource.data.timeline;
@@ -1070,6 +1093,87 @@ service cloud.firestore {
 
     match /price_match_quotas/{quotaDocId} {
       allow read, write: if false;
+    }
+
+    // IMP-ORDER-V14.9.4B-1b: الإنذارات الوظيفية (إنشاء عبر Worker فقط).
+    match /staff_warnings/{warningId} {
+      allow create: if false;
+      allow read: if isAdmin()
+        || (hasRole('cs_manager') && isActiveUser())
+        || (isActiveUser() && resource.data.targetUid == request.auth.uid);
+      allow update: if (
+          isActiveUser()
+          && resource.data.targetUid == request.auth.uid
+          && resource.data.get('acknowledgedAt', null) == null
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['acknowledgedAt', 'status', 'employeeReply', 'updatedAt'])
+          && request.resource.data.acknowledgedAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.status in ['acknowledged', 'appealed']
+          && (
+            (request.resource.data.status == 'appealed'
+              && request.resource.data.employeeReply is string
+              && request.resource.data.employeeReply.size() >= 3
+              && request.resource.data.employeeReply.size() <= 500)
+            || (request.resource.data.status == 'acknowledged'
+              && (!('employeeReply' in request.resource.data)
+                  || request.resource.data.employeeReply == null
+                  || (request.resource.data.employeeReply is string
+                      && request.resource.data.employeeReply.size() <= 500)))
+          )
+        ) || (
+          isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'revokedByUid', 'revokedAt', 'revokedReason', 'updatedAt'])
+          && request.resource.data.status == 'revoked_by_admin'
+          && request.resource.data.revokedByUid == request.auth.uid
+          && request.resource.data.revokedAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && (!('revokedReason' in request.resource.data)
+              || request.resource.data.revokedReason == null
+              || (request.resource.data.revokedReason is string
+                  && request.resource.data.revokedReason.size() <= 500))
+        );
+      allow delete: if false;
+    }
+
+    // IMP-ORDER-V14.9.4B-1b: التعاميم الإدارية (إنشاء عبر Worker فقط + تتبع قراءة ذري بدون readAt مشترك).
+    match /staff_directives/{directiveId} {
+      allow create: if false;
+      allow read: if isAdmin()
+        || (hasRole('cs_manager') && isActiveUser())
+        || (isActiveUser()
+            && isCsStaff()
+            && (resource.data.targetScope == 'all_cs'
+                || resource.data.targetUid == request.auth.uid));
+      allow update: if (
+          isActiveUser()
+          && isCsStaff()
+          && (resource.data.targetScope == 'all_cs'
+              || resource.data.targetUid == request.auth.uid)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['readByUids'])
+          && isValidDirectiveRead()
+        ) || (
+          (isAdmin() || (hasRole('cs_manager') && isActiveUser()))
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['isActive', 'expiresAt', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time
+        );
+      allow delete: if false;
+    }
+
+    // IMP-ORDER-V14.9.4B-1b: الدليل الإرشادي المصوّر (صور R2 فقط — محظور على العملاء والضيوف).
+    match /staff_guides/{guideId} {
+      allow read: if isAdmin()
+        || (hasRole('cs_manager') && isActiveUser())
+        || (isActiveUser()
+            && userDocExists()
+            && resource.data.isActive == true
+            && (currentUserRole() in resource.data.get('visibleForRoles', [])));
+      allow create, update: if (isAdmin() || (hasRole('cs_manager') && isActiveUser()))
+        && isValidStaffGuideWrite();
+      allow delete: if isAdmin();
     }
 
     match /{document=**} { allow read, write: if false; }

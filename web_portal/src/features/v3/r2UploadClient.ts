@@ -43,7 +43,7 @@ async function compressImageFileUnder150Kb(
 
 export async function uploadProofToR2(params: {
   workerBaseUrl: string;
-  folder: 'proof' | 'settlement' | 'master' | 'return' | 'refund';
+  folder: 'proof' | 'settlement' | 'master' | 'return' | 'refund' | 'guide';
   docId: string;
   file: File;
 }): Promise<R2ProofUploadResult> {

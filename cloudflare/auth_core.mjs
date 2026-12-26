@@ -1250,3 +1250,149 @@ export function evaluateReassignTicket({
     reason: String(reason ?? '').trim().slice(0, 300),
   };
 }
+
+export const WARNING_SEVERITIES = new Set(['notice', 'warning', 'final_warning']);
+export const WARNING_ENTITY_TYPES = new Set(['order', 'support_request', 'pricing_request']);
+export const DIRECTIVE_SCOPES = new Set(['all_cs', 'single']);
+export const DIRECTIVE_CS_TARGET_ROLES = new Set(['cs', 'support']);
+
+export function evaluateIssueWarning({
+  callerUid,
+  callerDoc,
+  targetUid,
+  targetDoc,
+  severity,
+  reason,
+  relatedEntityType = '',
+  relatedEntityId = '',
+}) {
+  if (!callerUid || !callerDoc || isCallerBlocked(callerDoc)) {
+    return { ok: false, status: 403, error: 'الحساب موقوف أو غير مصرح له.' };
+  }
+  if (!isCsManagerOrAdminRole(callerDoc.role, callerDoc.roles)) {
+    return { ok: false, status: 403, error: 'صلاحية مشرف خدمة العملاء أو الإدارة مطلوبة.' };
+  }
+  const cleanTarget = String(targetUid ?? '').trim();
+  if (!cleanTarget) {
+    return { ok: false, status: 400, error: 'يرجى تحديد الموظف المستهدف.' };
+  }
+  if (cleanTarget === String(callerUid).trim()) {
+    return { ok: false, status: 400, error: 'لا يمكن إصدار إنذار لنفسك.' };
+  }
+  if (!targetDoc || typeof targetDoc !== 'object') {
+    return { ok: false, status: 404, error: 'الموظف المستهدف غير موجود.' };
+  }
+  const callerIsAdmin = isAdminOnlyRole(callerDoc.role, callerDoc.roles);
+  const targetRoles = extractNormalizedRoles(targetDoc);
+  if (!callerIsAdmin) {
+    if (targetRoles.some((r) => PROTECTED_FROM_SUSPEND_ROLES.has(r))) {
+      return { ok: false, status: 403, error: 'لا يمكن لمشرف خدمة العملاء إنذار الإدارة أو المحاسبة أو مشرف آخر.' };
+    }
+    if (!targetRoles.some((r) => DIRECTIVE_CS_TARGET_ROLES.has(r))) {
+      return { ok: false, status: 403, error: 'يمكن لمشرف خدمة العملاء إنذار موظفي cs أو support فقط.' };
+    }
+  }
+  const cleanSeverity = String(severity ?? '').trim().toLowerCase();
+  if (!WARNING_SEVERITIES.has(cleanSeverity)) {
+    return { ok: false, status: 400, error: 'درجة الإنذار غير صالحة.' };
+  }
+  const cleanReason = String(reason ?? '').trim();
+  if (cleanReason.length < 5 || cleanReason.length > 500) {
+    return { ok: false, status: 400, error: 'سبب الإنذار يجب أن يكون بين 5 و500 حرف.' };
+  }
+  const cleanEntityType = String(relatedEntityType ?? '').trim().toLowerCase();
+  if (cleanEntityType && !WARNING_ENTITY_TYPES.has(cleanEntityType)) {
+    return { ok: false, status: 400, error: 'نوع المرجع المرتبط غير صالح.' };
+  }
+  const cleanEntityId = String(relatedEntityId ?? '').trim().slice(0, 120);
+  const targetName = String(
+    targetDoc.fullName || targetDoc.displayName || targetDoc.name || targetDoc.email || 'موظف',
+  ).trim();
+  const issuedByName = String(
+    callerDoc.fullName || callerDoc.displayName || callerDoc.name || callerDoc.email || 'مشرف',
+  ).trim();
+  return {
+    ok: true,
+    targetUid: cleanTarget,
+    targetName,
+    issuedByName,
+    severity: cleanSeverity,
+    reason: cleanReason,
+    relatedEntityType: cleanEntityType || null,
+    relatedEntityId: cleanEntityId || null,
+  };
+}
+
+export function evaluateSendDirective({
+  callerUid,
+  callerDoc,
+  title,
+  body,
+  targetScope,
+  targetUid = '',
+  targetDoc = null,
+  requiresAck = true,
+  expiresAt = null,
+}) {
+  if (!callerUid || !callerDoc || isCallerBlocked(callerDoc)) {
+    return { ok: false, status: 403, error: 'الحساب موقوف أو غير مصرح له.' };
+  }
+  if (!isCsManagerOrAdminRole(callerDoc.role, callerDoc.roles)) {
+    return { ok: false, status: 403, error: 'صلاحية مشرف خدمة العملاء أو الإدارة مطلوبة.' };
+  }
+  const cleanTitle = String(title ?? '').trim();
+  if (cleanTitle.length < 3 || cleanTitle.length > 120) {
+    return { ok: false, status: 400, error: 'عنوان التعميم يجب أن يكون بين 3 و120 حرفاً.' };
+  }
+  const cleanBody = String(body ?? '').trim();
+  if (cleanBody.length < 5 || cleanBody.length > 1000) {
+    return { ok: false, status: 400, error: 'نص التعميم يجب أن يكون بين 5 و1000 حرف.' };
+  }
+  const cleanScope = String(targetScope ?? '').trim().toLowerCase();
+  if (!DIRECTIVE_SCOPES.has(cleanScope)) {
+    return { ok: false, status: 400, error: 'نطاق التعميم غير صالح (all_cs أو single).' };
+  }
+  let cleanTargetUid = null;
+  let targetName = null;
+  if (cleanScope === 'single') {
+    cleanTargetUid = String(targetUid ?? '').trim();
+    if (!cleanTargetUid) {
+      return { ok: false, status: 400, error: 'يرجى تحديد الموظف المستهدف للتعميم الفردي.' };
+    }
+    if (!targetDoc || typeof targetDoc !== 'object') {
+      return { ok: false, status: 404, error: 'الموظف المستهدف غير موجود.' };
+    }
+    if (isCallerBlocked(targetDoc)) {
+      return { ok: false, status: 409, error: 'لا يمكن إرسال تعميم فردي لموظف موقوف أو معطّل.' };
+    }
+    const targetRoles = extractNormalizedRoles(targetDoc);
+    if (!targetRoles.some((r) => DIRECTIVE_CS_TARGET_ROLES.has(r))) {
+      return { ok: false, status: 400, error: 'التعميم الفردي مخصص لموظفي cs أو support فقط.' };
+    }
+    targetName = String(
+      targetDoc.fullName || targetDoc.displayName || targetDoc.name || targetDoc.email || 'موظف',
+    ).trim();
+  }
+  let cleanExpiresAt = null;
+  if (expiresAt !== null && expiresAt !== undefined && String(expiresAt).trim() !== '') {
+    const parsed = Date.parse(String(expiresAt));
+    if (Number.isNaN(parsed)) {
+      return { ok: false, status: 400, error: 'تاريخ انتهاء التعميم غير صالح.' };
+    }
+    cleanExpiresAt = new Date(parsed).toISOString();
+  }
+  const issuedByName = String(
+    callerDoc.fullName || callerDoc.displayName || callerDoc.name || callerDoc.email || 'مشرف',
+  ).trim();
+  return {
+    ok: true,
+    title: cleanTitle,
+    body: cleanBody,
+    targetScope: cleanScope,
+    targetUid: cleanTargetUid,
+    targetName,
+    requiresAck: Boolean(requiresAck),
+    expiresAt: cleanExpiresAt,
+    issuedByName,
+  };
+}

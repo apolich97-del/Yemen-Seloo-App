@@ -18,6 +18,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { getSparkFirebase } from '../v3/firebaseSparkClient';
+import { CsDirectivesTab, CsWarningsTab } from './CsWarningsDirectivesTabs';
+import { StaffGuideEditorSection } from './StaffGuideEditorSection';
 import {
   ROLE_LABELS_AR,
   TICKET_STATUS_LABELS,
@@ -31,6 +33,7 @@ type DashTab =
   | 'dispatch'
   | 'warnings'
   | 'announcements'
+  | 'guides'
   | 'orders_supervision'
   | 'performance';
 
@@ -390,8 +393,9 @@ export const CsManagerDashboard: React.FC<CsManagerDashboardProps> = ({ profile 
         {[
           { key: 'staff' as const, label: 'إدارة الموظفين' },
           { key: 'dispatch' as const, label: 'توزيع المهام' },
-          { key: 'warnings' as const, label: 'الإنذارات (قريباً)' },
-          { key: 'announcements' as const, label: 'التعاميم (قريباً)' },
+          { key: 'warnings' as const, label: 'الإنذارات' },
+          { key: 'announcements' as const, label: 'التعاميم' },
+          { key: 'guides' as const, label: 'الدليل المصوّر' },
           { key: 'orders_supervision' as const, label: 'الإشراف على الطلبات (قريباً)' },
           { key: 'performance' as const, label: 'الأداء (قريباً)' },
         ].map((t) => (
@@ -630,17 +634,34 @@ export const CsManagerDashboard: React.FC<CsManagerDashboardProps> = ({ profile 
         </div>
       )}
 
-      {(activeTab === 'warnings' ||
-        activeTab === 'announcements' ||
-        activeTab === 'orders_supervision' ||
-        activeTab === 'performance') && (
+      {activeTab === 'warnings' && (
+        <CsWarningsTab
+          profile={profile}
+          staff={staff}
+          onEnsureStaff={() => {
+            if (!staffLoaded) void loadStaff();
+          }}
+        />
+      )}
+
+      {activeTab === 'announcements' && (
+        <CsDirectivesTab
+          profile={profile}
+          staff={staff}
+          onEnsureStaff={() => {
+            if (!staffLoaded) void loadStaff();
+          }}
+        />
+      )}
+
+      {activeTab === 'guides' && <StaffGuideEditorSection profile={profile} />}
+
+      {(activeTab === 'orders_supervision' || activeTab === 'performance') && (
         <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-10 text-center space-y-2">
           <Clock className="h-8 w-8 mx-auto text-indigo-500" />
           <div className="text-sm font-black">قيد التفعيل في الدفعة القادمة</div>
           <p className="text-xs text-slate-500">
-            {activeTab === 'warnings' || activeTab === 'announcements'
-              ? 'سيتم تفعيل الإنذارات والتعاميم في الدفعة 4B-1b.'
-              : 'سيتم تفعيل الإشراف على الطلبات ومؤشرات الأداء في الدفعة 4B-1c.'}
+            سيتم تفعيل الإشراف على الطلبات ومؤشرات الأداء في الدفعة 4B-1c.
           </p>
         </div>
       )}

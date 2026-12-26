@@ -1,0 +1,38 @@
+name: Deploy Free Cloudflare R2 Upload Worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'cloudflare/r2_upload_worker.js'
+      - 'cloudflare/wrangler.toml'
+      - '.github/workflows/deploy-r2-worker.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  deploy_r2_worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Check r2_upload_worker syntax
+        working-directory: cloudflare
+        run: |
+          npm install --no-audit --no-fund
+          node --check r2_upload_worker.js
+      - name: Deploy R2 Upload Worker
+        working-directory: cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set +x
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN غير مضاف في GitHub Secrets."
+            exit 0
+          fi
+          npx wrangler deploy --config wrangler.toml

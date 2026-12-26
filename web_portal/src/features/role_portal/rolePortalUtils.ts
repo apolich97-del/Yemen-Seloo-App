@@ -22,6 +22,8 @@ export type RolePortalScreenKey =
   | 'bankRefunds'
   | 'csManagerDashboard'
   | 'csWorkspace'
+  | 'myWarnings'
+  | 'staffGuides'
   | 'supportRequests'
   | 'historicalOrders'
   | 'masterShipments'
@@ -129,8 +131,11 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'csManagerDashboard':
       return 'cs_manager';
     case 'csWorkspace':
+    case 'myWarnings':
     case 'supportRequests':
     case 'historicalOrders':
+      return 'cs';
+    case 'staffGuides':
       return 'cs';
     case 'masterShipments':
     case 'sortingAssignment':
@@ -146,6 +151,12 @@ export function canAccessScreen(
 ): boolean {
   if (!profile || !profile.isActive) return false;
   if (profile.isAdmin) return true;
+  if (screen === 'staffGuides') {
+    return profile.allowedPortals.length > 0;
+  }
+  if (screen === 'myWarnings') {
+    return profile.isCs;
+  }
   if (screen === 'phoneVerification' || screen === 'historicalOrders') {
     return profile.isCs;
   }
@@ -279,6 +290,21 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   staff_reactivated: 'إعادة تفعيل موظف',
   ticket_reassigned: 'إعادة إسناد تذكرة',
   ticket_unassigned: 'فك إسناد تذكرة',
+  staff_warning_issued: 'إصدار إنذار إداري لموظف',
+  staff_directive_sent: 'إرسال تعميم إداري',
+};
+
+export const WARNING_SEVERITY_LABELS: Record<string, string> = {
+  notice: 'تنبيه',
+  warning: 'إنذار',
+  final_warning: 'إنذار نهائي',
+};
+
+export const WARNING_STATUS_LABELS: Record<string, string> = {
+  active: 'نشط',
+  acknowledged: 'مُقرَّر به',
+  appealed: 'مُعترض عليه',
+  revoked_by_admin: 'مُلغى من الإدارة',
 };
 
 export const TICKET_STATUS_LABELS: Record<string, string> = {

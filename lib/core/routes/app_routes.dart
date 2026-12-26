@@ -33,6 +33,8 @@ import '../services/order_service.dart';
 import '../services/receipt_service.dart';
 import '../../features/support/data/support_service.dart';
 import '../../features/guide/interactive_guide.dart';
+import '../../features/guide/staff_guide_screen.dart';
+import '../../features/guide/my_warnings_directives_screen.dart';
 import '../theme/theme_controller.dart';
 import '../services/pricing_service.dart';
 import '../services/settings_service.dart';
@@ -55,6 +57,8 @@ class AppRoutes {
   static const login = '/login';
   static const myReceipts = '/my-receipts';
   static const admin = '/admin';
+  static const staffGuides = '/staff-guides';
+  static const myWarningsDirectives = '/my-warnings-directives';
   static const notifications = '/notifications';
   static const appPriceMatch = '/app-price-match';
   static const policies = '/policies';
@@ -125,6 +129,8 @@ class AppPages {
       page: () => const MyReceiptsScreen(),
     ),
     GetPage(name: AppRoutes.admin, page: () => const AdminShell()),
+    GetPage(name: AppRoutes.staffGuides, page: () => const StaffGuideScreen(standalone: true)),
+    GetPage(name: AppRoutes.myWarningsDirectives, page: () => const MyWarningsDirectivesScreen()),
     GetPage(name: AppRoutes.notifications, page: () => const NotificationsScreen()),
     GetPage(name: AppRoutes.appPriceMatch, page: () => const AppPriceMatchScreen()),
     GetPage(name: AppRoutes.policies, page: () => const PoliciesScreen()),

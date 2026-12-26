@@ -38,6 +38,8 @@ import {
   DEFAULT_CS_DAILY_STAFF_LIMIT,
   evaluateCancelOrder,
   evaluateCreateCsStaff,
+  evaluateIssueWarning,
+  evaluateSendDirective,
   evaluateOosWalletRefund,
   evaluateReassignTicket,
   evaluateToggleSuspendStaff,
@@ -2782,6 +2784,206 @@ export default {
           claimedByName: decision.targetName,
           status: decision.nextStatus,
         }, 200, origin);
+      }
+
+      // ── 20) POST /cs-manager/issue-warning ────────────────────────────────
+      if (pathname === '/cs-manager/issue-warning') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        if (!globalThis.__csMgrRateLimit) globalThis.__csMgrRateLimit = new Map();
+        const rlBucket = (globalThis.__csMgrRateLimit.get(caller.uid) || []).filter((t) => nowMs - t < 60_000);
+        if (rlBucket.length >= 20) {
+          return jsonResponse({ error: 'تم تجاوز حد الطلبات مؤقتاً — حاول بعد دقيقة.' }, 429, origin);
+        }
+        rlBucket.push(nowMs);
+        globalThis.__csMgrRateLimit.set(caller.uid, rlBucket);
+
+        const callerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const reqTargetUid = String(body?.targetUid || '').trim();
+        const targetDoc = reqTargetUid
+          ? await getFsDoc(projectId, accessToken, `users/${reqTargetUid}`)
+          : null;
+
+        const decision = evaluateIssueWarning({
+          callerUid: caller.uid,
+          callerDoc,
+          targetUid: reqTargetUid,
+          targetDoc,
+          severity: body?.severity,
+          reason: body?.reason,
+          relatedEntityType: body?.relatedEntityType,
+          relatedEntityId: body?.relatedEntityId,
+        });
+        if (!decision.ok) {
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const warningId = `warn_${nowMs}_${generateHexSecret(4)}`;
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const warningDoc = {
+          targetUid: decision.targetUid,
+          targetName: decision.targetName,
+          issuedByUid: caller.uid,
+          issuedByName: decision.issuedByName,
+          severity: decision.severity,
+          reason: decision.reason,
+          relatedEntityType: decision.relatedEntityType,
+          relatedEntityId: decision.relatedEntityId,
+          status: 'active',
+          acknowledgedAt: null,
+          employeeReply: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/staff_warnings/${warningId}`,
+              fields: toFsFields(warningDoc),
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_warn_${warningId}`,
+              fields: toFsFields({
+                type: 'staff_warning_issued',
+                actorUid: caller.uid,
+                targetUid: decision.targetUid,
+                warningId,
+                severity: decision.severity,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          throw new Error(`Issue warning commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        const sevLabel = decision.severity === 'final_warning'
+          ? 'إنذار نهائي'
+          : (decision.severity === 'warning' ? 'إنذار إداري' : 'تنبيه إداري');
+        await sendBestEffortFcmStaffAlert(env, callerToken, {
+          targetUid: decision.targetUid,
+          title: `لديك ${sevLabel} جديد`,
+          body: decision.reason.slice(0, 180),
+          data: { type: 'staff_warning_issued', warningId, severity: decision.severity },
+        });
+
+        return jsonResponse({ ok: true, warningId, severity: decision.severity }, 200, origin);
+      }
+
+      // ── 21) POST /cs-manager/send-directive ───────────────────────────────
+      if (pathname === '/cs-manager/send-directive') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        if (!globalThis.__csMgrRateLimit) globalThis.__csMgrRateLimit = new Map();
+        const rlBucket = (globalThis.__csMgrRateLimit.get(caller.uid) || []).filter((t) => nowMs - t < 60_000);
+        if (rlBucket.length >= 20) {
+          return jsonResponse({ error: 'تم تجاوز حد الطلبات مؤقتاً — حاول بعد دقيقة.' }, 429, origin);
+        }
+        rlBucket.push(nowMs);
+        globalThis.__csMgrRateLimit.set(caller.uid, rlBucket);
+
+        const callerToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        const reqScope = String(body?.targetScope || '').trim().toLowerCase();
+        const reqTargetUid = reqScope === 'single' ? String(body?.targetUid || '').trim() : '';
+        const targetDoc = reqTargetUid
+          ? await getFsDoc(projectId, accessToken, `users/${reqTargetUid}`)
+          : null;
+
+        const decision = evaluateSendDirective({
+          callerUid: caller.uid,
+          callerDoc,
+          title: body?.title,
+          body: body?.body,
+          targetScope: reqScope,
+          targetUid: reqTargetUid,
+          targetDoc,
+          requiresAck: body?.requiresAck !== false,
+          expiresAt: body?.expiresAt ?? null,
+        });
+        if (!decision.ok) {
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const directiveId = `dir_${nowMs}_${generateHexSecret(4)}`;
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const directiveDoc = {
+          title: decision.title,
+          body: decision.body,
+          targetScope: decision.targetScope,
+          targetUid: decision.targetUid,
+          targetName: decision.targetName,
+          requiresAck: decision.requiresAck,
+          isActive: true,
+          expiresAt: decision.expiresAt,
+          readByUids: [],
+          issuedByUid: caller.uid,
+          issuedByName: decision.issuedByName,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        const writes = [
+          {
+            update: {
+              name: `${dbPrefix}/staff_directives/${directiveId}`,
+              fields: toFsFields(directiveDoc),
+            },
+          },
+          {
+            update: {
+              name: `${dbPrefix}/security_logs/sec_dir_${directiveId}`,
+              fields: toFsFields({
+                type: 'staff_directive_sent',
+                actorUid: caller.uid,
+                directiveId,
+                targetScope: decision.targetScope,
+                targetUid: decision.targetUid,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          },
+        ];
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          throw new Error(`Send directive commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        if (decision.targetScope === 'single' && decision.targetUid) {
+          await sendBestEffortFcmStaffAlert(env, callerToken, {
+            targetUid: decision.targetUid,
+            title: `تعميم: ${decision.title}`.slice(0, 80),
+            body: decision.body.slice(0, 250),
+            data: { type: 'staff_directive_sent', directiveId },
+          });
+        } else {
+          await sendBestEffortFcmStaffAlert(env, callerToken, {
+            roles: ['cs', 'support'],
+            title: `تعميم لفريق CS: ${decision.title}`.slice(0, 80),
+            body: decision.body.slice(0, 250),
+            data: { type: 'staff_directive_sent', directiveId, targetScope: 'all_cs' },
+          });
+        }
+
+        return jsonResponse({ ok: true, directiveId, targetScope: decision.targetScope }, 200, origin);
       }
 
       return jsonResponse({ error: 'Not Found' }, 404, origin);

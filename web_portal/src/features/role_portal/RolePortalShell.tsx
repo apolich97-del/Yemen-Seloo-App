@@ -16,6 +16,8 @@ import { CashSettlementsScreen } from './CashSettlementsScreen';
 import { CollectorPortalScreen } from './CollectorPortalScreen';
 import { CsManagerDashboard } from './CsManagerDashboard';
 import { CsWorkspaceScreen } from './CsWorkspaceScreen';
+import { MyWarningsDirectivesScreen } from './MyWarningsDirectivesScreen';
+import { StaffGuideWebScreen } from './StaffGuideWebScreen';
 import { MasterShipmentsScreen } from './MasterShipmentsScreen';
 import { ReceiptsApprovalScreen } from './ReceiptsApprovalScreen';
 import { RoleProtectedRoute } from './RoleProtectedRoute';
@@ -105,6 +107,10 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
               return <CsManagerDashboard profile={profile} />;
             case 'csWorkspace':
               return <CsWorkspaceScreen profile={profile} onNavigate={navigate} />;
+            case 'myWarnings':
+              return <MyWarningsDirectivesScreen profile={profile} />;
+            case 'staffGuides':
+              return <StaffGuideWebScreen profile={profile} />;
             case 'supportRequests':
               return <SupportRequestsStaffScreen onBack={() => navigate('csWorkspace')} />;
             case 'historicalOrders':

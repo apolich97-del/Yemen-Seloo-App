@@ -19,6 +19,8 @@ import {
   MessageSquare,
   History,
   PhoneCall,
+  AlertTriangle,
+  BookOpen,
   UserPlus,
 } from 'lucide-react';
 import { getSparkFirebase } from '../v3/firebaseSparkClient';
@@ -59,6 +61,7 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
   onNavigate,
 }) => {
   const [tab, setTab] = useState<'pricing' | 'support' | 'external'>('pricing');
+  const [urgentFinalWarning, setUrgentFinalWarning] = useState<string>('');
   const [supportRows, setSupportRows] = useState<Array<{ id: string; customerId: string; name: string; phone: string; message: string; category: string; status: string; claimedByUid: string; claimedByName: string; updatedAt?: unknown }>>([]);
   const [pricingRows, setPricingRows] = useState<PricingRequestRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -306,6 +309,31 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
   };
 
   useEffect(() => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    void getDocs(
+      query(
+        collection(fb.db, 'staff_warnings'),
+        where('targetUid', '==', profile.uid),
+        orderBy('createdAt', 'desc'),
+        limit(10),
+      ),
+    )
+      .then((snap) => {
+        const urgent = snap.docs.find((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return (
+            data.status === 'active' &&
+            data.severity === 'final_warning' &&
+            !data.acknowledgedAt
+          );
+        });
+        setUrgentFinalWarning(urgent ? String(urgent.data().reason ?? '') : '');
+      })
+      .catch(() => {});
+  }, [profile.uid]);
+
+  useEffect(() => {
     if (tab === 'pricing') void loadPricing();
     else if (tab === 'support') void loadSupport();
   }, [tab, loadPricing, loadSupport]);
@@ -506,8 +534,43 @@ export const CsWorkspaceScreen: React.FC<CsWorkspaceScreenProps> = ({
             <PhoneCall className="h-3.5 w-3.5" />
             توثيق الهواتف
           </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('myWarnings')}
+            className="inline-flex items-center gap-1 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200 px-3 py-1.5 text-xs font-bold"
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            إنذاراتي وتعاميمي
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('staffGuides')}
+            className="inline-flex items-center gap-1 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-200 px-3 py-1.5 text-xs font-bold"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            الدليل المصوّر
+          </button>
         </div>
       </div>
+
+      {urgentFinalWarning && (
+        <div className="rounded-2xl border-2 border-rose-500 bg-rose-50 dark:bg-rose-950/40 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 text-sm font-black text-rose-800 dark:text-rose-200">
+              <AlertTriangle className="h-4 w-4" />
+              تنبيه حرج: لديك إنذار نهائي بانتظار الإقرار
+            </div>
+            <p className="text-xs text-rose-900 dark:text-rose-100">{urgentFinalWarning}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('myWarnings')}
+            className="rounded-xl bg-rose-700 text-white px-4 py-2 text-xs font-bold"
+          >
+            فتح والإقرار الآن
+          </button>
+        </div>
+      )}
 
       <div className="flex gap-2">
         <button

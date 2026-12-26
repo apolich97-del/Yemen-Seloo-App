@@ -11,8 +11,9 @@ const FIREBASE_JWKS = createRemoteJWKSet(
 );
 
 const MAX_BYTES = 150 * 1024;
-const ALLOWED_FOLDERS = new Set(['proof', 'settlement', 'master', 'return', 'refund']);
+const ALLOWED_FOLDERS = new Set(['proof', 'settlement', 'master', 'return', 'refund', 'guide']);
 const REFUND_ALLOWED_ROLES = new Set(['admin', 'manager', 'owner', 'accountant', 'accounting']);
+const GUIDE_ALLOWED_ROLES = new Set(['admin', 'manager', 'owner', 'cs_manager']);
 const ALLOWED_MIME = new Map([
   ['image/webp', 'webp'],
   ['image/jpeg', 'jpg'],
@@ -65,7 +66,7 @@ export default {
     }
 
     if (segments.length !== 2 || !ALLOWED_FOLDERS.has(segments[0])) {
-      return jsonResponse({ error: 'Invalid path. Expected /{proof|settlement|master|return|refund}/{id}' }, 400, origin);
+      return jsonResponse({ error: 'Invalid path. Expected /{proof|settlement|master|return|refund|guide}/{id}' }, 400, origin);
     }
 
     const folder = segments[0];
@@ -95,8 +96,9 @@ export default {
       return jsonResponse({ error: 'Unauthorized Firebase token', detail: String(err) }, 401, origin);
     }
 
-    // Strict fail-closed role check for bank refund transfer proofs: admin/manager/owner/accountant/accounting only.
-    if (folder === 'refund') {
+    // Strict fail-closed role checks for sensitive R2 folders (reject inactive or temporarily suspended users).
+    if (folder === 'refund' || folder === 'guide') {
+      const allowedSet = folder === 'guide' ? GUIDE_ALLOWED_ROLES : REFUND_ALLOWED_ROLES;
       const uid = String(verifiedPayload.sub);
       let isAllowed = false;
       try {
@@ -108,18 +110,22 @@ export default {
           const fsDoc = await fsRes.json();
           const fields = fsDoc?.fields || {};
           const active = fields.isActive?.booleanValue !== false;
+          const suspended = fields.isTemporarilySuspended?.booleanValue === true;
           const primaryRole = String(fields.role?.stringValue || '').trim().toLowerCase();
           const roleValues = Array.isArray(fields.roles?.arrayValue?.values)
             ? fields.roles.arrayValue.values.map((v) => String(v?.stringValue || '').trim().toLowerCase())
             : [];
-          const hasRole = REFUND_ALLOWED_ROLES.has(primaryRole) || roleValues.some((r) => REFUND_ALLOWED_ROLES.has(r));
-          isAllowed = active && hasRole;
+          const hasRole = allowedSet.has(primaryRole) || roleValues.some((r) => allowedSet.has(r));
+          isAllowed = active && !suspended && hasRole;
         }
       } catch {
         isAllowed = false;
       }
       if (!isAllowed) {
-        return jsonResponse({ error: 'Forbidden — only admin or accountant can upload refund proofs' }, 403, origin);
+        const msg = folder === 'guide'
+          ? 'Forbidden — only admin or cs_manager can upload staff guide images'
+          : 'Forbidden — only admin or accountant can upload refund proofs';
+        return jsonResponse({ error: msg }, 403, origin);
       }
     }
 

@@ -1,6 +1,8 @@
 import React from 'react';
 import {
+  AlertTriangle,
   BarChart3,
+  BookOpen,
   Users,
   DollarSign,
   Sliders,
@@ -77,6 +79,7 @@ const SECTIONS: SidebarSection[] = [
     badgeColor: 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200',
     items: [
       { key: 'csWorkspace', label: 'مساحة خدمة العملاء', icon: <Headphones className="h-4 w-4" /> },
+      { key: 'myWarnings', label: 'إنذاراتي وتعاميمي', icon: <AlertTriangle className="h-4 w-4" /> },
       { key: 'supportRequests', label: 'طلبات التواصل', icon: <MessageSquare className="h-4 w-4" /> },
       { key: 'historicalOrders', label: 'الطلبات السابقة', icon: <History className="h-4 w-4" /> },
       { key: 'phoneVerification', label: 'توثيق الهواتف', icon: <PhoneCall className="h-4 w-4" /> },
@@ -161,6 +164,25 @@ export const RoleSidebar: React.FC<RoleSidebarProps> = ({
             })}
           </div>
         ))}
+        {profile.allowedPortals.length > 0 && (
+          <div className="space-y-1 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                onSelect('staffGuides');
+                onCloseMobile?.();
+              }}
+              className={`w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                activeScreen === 'staffGuides'
+                  ? 'bg-violet-700 text-white shadow-sm'
+                  : 'text-indigo-700 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/30'
+              }`}
+            >
+              <BookOpen className="h-4 w-4" />
+              <span className="truncate">الدليل المصوّر</span>
+            </button>
+          </div>
+        )}
       </nav>
 
       <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
