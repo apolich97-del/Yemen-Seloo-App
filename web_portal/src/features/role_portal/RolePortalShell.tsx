@@ -13,7 +13,12 @@ import {
 import { AdminStatsScreen } from './AdminStatsScreen';
 import { BankRefundsScreen } from './BankRefundsScreen';
 import { CashSettlementsScreen } from './CashSettlementsScreen';
+import { CatalogApprovalScreen } from './CatalogApprovalScreen';
 import { CollectorPortalScreen } from './CollectorPortalScreen';
+import { CouponerWorkspaceScreen } from './CouponerWorkspaceScreen';
+import { MarketerWorkspaceScreen } from './MarketerWorkspaceScreen';
+import { SplitterWorkspaceScreen } from './SplitterWorkspaceScreen';
+import { UploaderWorkspaceScreen } from './UploaderWorkspaceScreen';
 import { CsManagerDashboard } from './CsManagerDashboard';
 import { CsWorkspaceScreen } from './CsWorkspaceScreen';
 import { MyWarningsDirectivesScreen } from './MyWarningsDirectivesScreen';
@@ -25,6 +30,7 @@ import { MasterShipmentsScreen } from './MasterShipmentsScreen';
 import { ReceiptsApprovalScreen } from './ReceiptsApprovalScreen';
 import { RoleProtectedRoute } from './RoleProtectedRoute';
 import {
+  ROLE_LABELS_AR,
   canAccessScreen,
   defaultScreenForPortal,
   type RolePortalScreenKey,
@@ -150,6 +156,16 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
               return <SortingAssignmentScreen />;
             case 'collectorPortal':
               return <CollectorPortalScreen profile={profile} />;
+            case 'couponerWorkspace':
+              return <CouponerWorkspaceScreen profile={profile} />;
+            case 'splitterWorkspace':
+              return <SplitterWorkspaceScreen profile={profile} />;
+            case 'uploaderWorkspace':
+              return <UploaderWorkspaceScreen profile={profile} />;
+            case 'marketerWorkspace':
+              return <MarketerWorkspaceScreen profile={profile} />;
+            case 'catalogApproval':
+              return <CatalogApprovalScreen profile={profile} />;
             case 'v3ops':
               return (
                 <V3OperationsHub
@@ -185,7 +201,7 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
                 >
                   <Menu className="h-4 w-4" />
                 </button>
-                <span className="text-sm font-black">بوابة الأدوار — {profile.role}</span>
+                <span className="text-sm font-black">بوابة الأدوار — {ROLE_LABELS_AR[profile.role] || profile.role}</span>
                 <button
                   type="button"
                   onClick={onExit}

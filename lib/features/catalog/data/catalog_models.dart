@@ -19,6 +19,11 @@ class CatalogItem {
     required this.active,
     this.nonRefundable = false,
     this.nonRefundableReason = '',
+    this.marketerUid = '',
+    this.marketerProfitSar = 0,
+    this.approvedByAdmin = false,
+    this.approvedByUid = '',
+    this.approvedAt,
     this.createdAt,
   });
 
@@ -45,6 +50,11 @@ class CatalogItem {
   final bool active;
   final bool nonRefundable;
   final String nonRefundableReason;
+  final String marketerUid;
+  final double marketerProfitSar;
+  final bool approvedByAdmin;
+  final String approvedByUid;
+  final DateTime? approvedAt;
   final DateTime? createdAt;
 
   double get priceSar => basePriceSar + marginSar;
@@ -99,6 +109,11 @@ class CatalogItem {
         'active': active,
         'nonRefundable': nonRefundable,
         'nonRefundableReason': nonRefundableReason,
+        if (marketerUid.isNotEmpty) 'marketerUid': marketerUid,
+        'marketerProfitSar': marketerProfitSar,
+        'approvedByAdmin': approvedByAdmin,
+        if (approvedByUid.isNotEmpty) 'approvedByUid': approvedByUid,
+        if (approvedAt != null) 'approvedAt': Timestamp.fromDate(approvedAt!),
         'createdAt': createdAt == null
             ? Timestamp.now()
             : Timestamp.fromDate(createdAt!),
@@ -120,6 +135,13 @@ class CatalogItem {
         active: (m['active'] ?? true) as bool,
         nonRefundable: (m['nonRefundable'] ?? false) as bool,
         nonRefundableReason: (m['nonRefundableReason'] ?? '') as String,
+        marketerUid: (m['marketerUid'] ?? '').toString().trim(),
+        marketerProfitSar: ((m['marketerProfitSar'] as num?) ?? 0).toDouble(),
+        approvedByAdmin: (m['approvedByAdmin'] ?? false) == true,
+        approvedByUid: (m['approvedByUid'] ?? '').toString().trim(),
+        approvedAt: (m['approvedAt'] is Timestamp)
+            ? (m['approvedAt'] as Timestamp).toDate()
+            : null,
         createdAt: (m['createdAt'] is Timestamp)
             ? (m['createdAt'] as Timestamp).toDate()
             : null,
@@ -138,6 +160,11 @@ class CatalogItem {
     String? imageUrl,
     bool? nonRefundable,
     String? nonRefundableReason,
+    String? marketerUid,
+    double? marketerProfitSar,
+    bool? approvedByAdmin,
+    String? approvedByUid,
+    DateTime? approvedAt,
   }) =>
       CatalogItem(
         id: id,
@@ -155,6 +182,11 @@ class CatalogItem {
         active: active ?? this.active,
         nonRefundable: nonRefundable ?? this.nonRefundable,
         nonRefundableReason: nonRefundableReason ?? this.nonRefundableReason,
+        marketerUid: marketerUid ?? this.marketerUid,
+        marketerProfitSar: marketerProfitSar ?? this.marketerProfitSar,
+        approvedByAdmin: approvedByAdmin ?? this.approvedByAdmin,
+        approvedByUid: approvedByUid ?? this.approvedByUid,
+        approvedAt: approvedAt ?? this.approvedAt,
         createdAt: createdAt,
       );
 

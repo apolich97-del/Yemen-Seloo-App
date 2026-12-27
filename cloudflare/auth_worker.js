@@ -41,6 +41,9 @@ import {
   evaluateIssueWarning,
   evaluateAssignOrderCorrection,
   evaluateEditOrderItems,
+  extractMarketerItemsFromOrder,
+  evaluateSyncPendingMarketerCommissions,
+  evaluateClaimMarketerCommissions,
   evaluateSendDirective,
   evaluateSoftDeleteOrder,
   evaluateOosWalletRefund,
@@ -320,6 +323,83 @@ async function sendBestEffortFcmStaffAlert(env, idToken, payload) {
       body: JSON.stringify(payload),
     });
   } catch {}
+}
+
+async function queryMarketerCommissionsByOrderId(projectId, accessToken, orderId) {
+  const url = `${fsBase(projectId)}:runQuery`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'marketer_commissions' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'orderId' },
+            op: 'EQUAL',
+            value: { stringValue: orderId },
+          },
+        },
+        limit: 50,
+      },
+    }),
+  });
+  if (!res.ok) return [];
+  const rows = await res.json();
+  const ids = [];
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const name = row?.document?.name || '';
+      const id = name.split('/').pop() || '';
+      if (id) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+async function queryPendingMarketerCommissionsByUid(projectId, accessToken, marketerUid) {
+  const url = `${fsBase(projectId)}:runQuery`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'marketer_commissions' }],
+        where: {
+          compositeFilter: {
+            op: 'AND',
+            filters: [
+              { fieldFilter: { field: { fieldPath: 'marketerUid' }, op: 'EQUAL', value: { stringValue: marketerUid } } },
+              { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: 'pending_24h' } } },
+            ],
+          },
+        },
+        limit: 50,
+      },
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to query marketer_commissions (${res.status})`);
+  }
+  const rows = await res.json();
+  const docs = [];
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const parsed = fromFsDoc(row?.document);
+      if (parsed) {
+        const name = row?.document?.name || '';
+        const id = name.split('/').pop() || '';
+        docs.push({ id, ...parsed });
+      }
+    }
+  }
+  return docs;
 }
 
 async function queryBuyingBatchesByOrderId(projectId, accessToken, orderId) {
@@ -1877,6 +1957,7 @@ export default {
         // Firestore runQuery cannot execute inside a transaction — run BEFORE beginTransaction.
         const buyingBatchIdsFound = await queryBuyingBatchesByOrderId(projectId, accessToken, orderId);
         const pendingReceiptIds = await queryPendingReceiptIds(projectId, accessToken, orderId);
+        const marketerCommIds = await queryMarketerCommissionsByOrderId(projectId, accessToken, orderId);
 
         const base = fsBase(projectId);
         const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
@@ -2134,6 +2215,24 @@ export default {
               }),
             },
           });
+        }
+
+        for (const commId of marketerCommIds) {
+          const commDoc = await readFsDocInTx(base, accessToken, `marketer_commissions/${commId}`, transaction);
+          if (commDoc && String(commDoc.status || '') === 'pending_24h') {
+            writes.push({
+              update: {
+                name: `${dbPrefix}/marketer_commissions/${commId}`,
+                fields: toFsFields({
+                  status: 'cancelled',
+                  cancelledAt: nowIsoLocal,
+                  cancelReason: 'order_cancelled',
+                  updatedAt: nowIsoLocal,
+                }),
+              },
+              updateMask: { fieldPaths: ['status', 'cancelledAt', 'cancelReason', 'updatedAt'] },
+            });
+          }
         }
 
         writes.push({
@@ -3044,9 +3143,10 @@ export default {
         if (!orderId) return jsonResponse({ error: 'معرّف الطلب غير صالح.' }, 400, origin);
 
         // runQuery MUST execute BEFORE beginTransaction in Firestore REST API
-        const [buyingBatchIdsFound, activeReceiptIds] = await Promise.all([
+        const [buyingBatchIdsFound, activeReceiptIds, marketerCommIds] = await Promise.all([
           queryBuyingBatchesByOrderId(projectId, accessToken, orderId),
           queryBlockingReceiptIds(projectId, accessToken, orderId),
+          queryMarketerCommissionsByOrderId(projectId, accessToken, orderId),
         ]);
 
         const base = fsBase(projectId);
@@ -3109,6 +3209,23 @@ export default {
             },
           },
         ];
+        for (const commId of marketerCommIds) {
+          const commDoc = await readFsDocInTx(base, accessToken, `marketer_commissions/${commId}`, transaction);
+          if (commDoc && String(commDoc.status || '') === 'pending_24h') {
+            writes.push({
+              update: {
+                name: `${dbPrefix}/marketer_commissions/${commId}`,
+                fields: toFsFields({
+                  status: 'cancelled',
+                  cancelledAt: nowIso,
+                  cancelReason: 'cs_manager_soft_delete',
+                  updatedAt: nowIso,
+                }),
+              },
+              updateMask: { fieldPaths: ['status', 'cancelledAt', 'cancelReason', 'updatedAt'] },
+            });
+          }
+        }
         const commitRes = await fetch(`${base}:commit`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
@@ -3342,6 +3459,285 @@ export default {
           recalc: decision.recalc,
           editLockVersion: decision.nextEditLockVersion,
           diff: decision.diff,
+        }, 200, origin);
+      }
+
+
+      // ── 24) POST /marketer/sync-pending (IMP-ORDER-V14.9.4B-2b) ───────────
+      if (pathname === '/marketer/sync-pending') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isCallerActive(callerDoc)) {
+          return jsonResponse({ error: 'هذا الحساب موقوف حالياً.' }, 403, origin);
+        }
+
+        const orderId = String(body?.orderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!orderId) return jsonResponse({ error: 'معرّف الطلب مطلوب.' }, 400, origin);
+
+        const orderData = await getFsDoc(projectId, accessToken, `orders/${orderId}`);
+        if (!orderData) return jsonResponse({ error: 'الطلب غير موجود.' }, 404, origin);
+
+        const callerRole = String(callerDoc?.role || '').trim().toLowerCase();
+        const callerRoles = Array.isArray(callerDoc?.roles)
+          ? callerDoc.roles.map((r) => String(r || '').trim().toLowerCase())
+          : [];
+        const isStaffOrAdmin = ['admin', 'manager', 'owner', 'accountant', 'accounting', 'cs_manager', 'cs', 'support'].some(
+          (roleVal) => callerRole === roleVal || callerRoles.includes(roleVal),
+        );
+        const marketerItems = extractMarketerItemsFromOrder(orderData);
+        const isReferencedMarketer = marketerItems.some((m) => m.marketerUid === caller.uid);
+        const isOwner = String(orderData.userId || '') === caller.uid;
+        if (!isOwner && !isStaffOrAdmin && !isReferencedMarketer) {
+          return jsonResponse({ error: 'غير مصرح بمزامنة عمولة هذا الطلب.' }, 403, origin);
+        }
+
+        const uniqueCatalogIds = Array.from(new Set(marketerItems.map((m) => m.catalogId)));
+        const catalogById = {};
+        await Promise.all(uniqueCatalogIds.map(async (cid) => {
+          const doc = await getFsDoc(projectId, accessToken, `catalog/${cid}`);
+          if (doc) catalogById[cid] = doc;
+        }));
+
+        const nowIso = new Date().toISOString();
+        const decision = evaluateSyncPendingMarketerCommissions({
+          orderId,
+          orderData,
+          catalogById,
+          nowMs: Date.now(),
+        });
+        if (!decision.ok) {
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+        if (decision.entries.length === 0) {
+          return jsonResponse({ ok: true, created: 0, orderId }, 200, origin);
+        }
+
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+        const writes = [];
+        for (const entry of decision.entries) {
+          const existing = await readFsDocInTx(base, accessToken, `marketer_commissions/${entry.commId}`, transaction);
+          if (existing) continue;
+          writes.push({
+            update: {
+              name: `${dbPrefix}/marketer_commissions/${entry.commId}`,
+              fields: toFsFields({
+                orderId: entry.orderId,
+                orderNo: entry.orderNo,
+                marketerUid: entry.marketerUid,
+                amountSar: entry.amountSar,
+                totalQty: entry.totalQty,
+                catalogIds: entry.catalogIds,
+                status: 'pending_24h',
+                eligibleAt: entry.eligibleAtIso,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              }),
+            },
+            currentDocument: { exists: false },
+          });
+        }
+        if (writes.length === 0) {
+          await rollback();
+          return jsonResponse({ ok: true, created: 0, idempotent: true, orderId }, 200, origin);
+        }
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          if (commitRes.status === 400 || commitRes.status === 409 || errText.includes('ALREADY_EXISTS')) {
+            return jsonResponse({ ok: true, created: 0, idempotent: true, orderId }, 200, origin);
+          }
+          throw new Error(`Marketer sync commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+        return jsonResponse({ ok: true, created: writes.length, orderId }, 200, origin);
+      }
+
+      // ── 25) POST /marketer/claim-commissions (IMP-ORDER-V14.9.4B-2b) ──────
+      if (pathname === '/marketer/claim-commissions') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isCallerActive(callerDoc)) {
+          return jsonResponse({ error: 'هذا الحساب موقوف حالياً.' }, 403, origin);
+        }
+
+        // Firestore REST runQuery MUST happen BEFORE beginTransaction.
+        const pendingComms = await queryPendingMarketerCommissionsByUid(projectId, accessToken, caller.uid);
+        if (pendingComms.length === 0) {
+          return jsonResponse({ ok: true, claimedCount: 0, totalCreditedSar: 0, cancelledCount: 0, skippedCount: 0 }, 200, origin);
+        }
+
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+
+        const uniqueOrderIds = Array.from(new Set(pendingComms.map((c) => String(c.orderId || '')).filter(Boolean)));
+        const ordersById = {};
+        const freshComms = [];
+        for (const oid of uniqueOrderIds) {
+          const oDoc = await readFsDocInTx(base, accessToken, `orders/${oid}`, transaction);
+          if (oDoc) ordersById[oid] = oDoc;
+        }
+        for (const pc of pendingComms) {
+          const fDoc = await readFsDocInTx(base, accessToken, `marketer_commissions/${pc.id}`, transaction);
+          if (fDoc) freshComms.push({ id: pc.id, ...fDoc });
+        }
+
+        const decision = evaluateClaimMarketerCommissions({
+          callerUid: caller.uid,
+          callerDoc,
+          commissions: freshComms,
+          ordersById,
+          nowMs: Date.now(),
+        });
+        if (!decision.ok) {
+          await rollback();
+          return jsonResponse({ error: decision.error }, decision.status || 403, origin);
+        }
+
+        const walletDoc = await readFsDocInTx(base, accessToken, `wallets/${caller.uid}`, transaction);
+        let runningBalanceSar = Math.round((Number(walletDoc?.balanceSar) || 0) * 100) / 100;
+        const nowIso = new Date().toISOString();
+        const writes = [];
+        let totalCreditedSar = 0;
+        let claimedCount = 0;
+
+        for (const cancelItem of decision.toCancel) {
+          writes.push({
+            update: {
+              name: `${dbPrefix}/marketer_commissions/${cancelItem.commId}`,
+              fields: toFsFields({
+                status: 'cancelled',
+                cancelledAt: nowIso,
+                cancelReason: cancelItem.reason,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: { fieldPaths: ['status', 'cancelledAt', 'cancelReason', 'updatedAt'] },
+          });
+        }
+
+        for (const creditItem of decision.toCredit) {
+          const existingTx = await readFsDocInTx(base, accessToken, `wallet_transactions/${creditItem.txId}`, transaction);
+          if (existingTx) continue;
+          const beforeSar = runningBalanceSar;
+          const afterSar = Math.round((beforeSar + creditItem.amountSar) * 100) / 100;
+          runningBalanceSar = afterSar;
+          totalCreditedSar = Math.round((totalCreditedSar + creditItem.amountSar) * 100) / 100;
+          claimedCount += 1;
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/wallet_transactions/${creditItem.txId}`,
+              fields: toFsFields({
+                userId: caller.uid,
+                uid: caller.uid,
+                type: 'credit',
+                amountSar: creditItem.amountSar,
+                balanceBeforeSar: beforeSar,
+                balanceAfterSar: afterSar,
+                orderId: creditItem.orderId,
+                orderNo: creditItem.orderNo,
+                reasonAr: `ربح مسوّق عن طلب #${creditItem.orderNo}`,
+                note: `عمولة مسوّق معتمدة بعد انقضاء مهلة الـ 24 ساعة — طلب ${creditItem.orderNo}`,
+                actorUid: caller.uid,
+                createdAt: nowIso,
+              }),
+            },
+            currentDocument: { exists: false },
+          });
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/marketer_commissions/${creditItem.commId}`,
+              fields: toFsFields({
+                status: 'credited',
+                txId: creditItem.txId,
+                creditedAt: nowIso,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: { fieldPaths: ['status', 'txId', 'creditedAt', 'updatedAt'] },
+          });
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/security_logs/sec_mkt_${creditItem.commId}`,
+              fields: toFsFields({
+                type: 'marketer_commission_claimed',
+                actorUid: caller.uid,
+                uid: caller.uid,
+                orderId: creditItem.orderId,
+                orderNo: creditItem.orderNo,
+                amountSar: creditItem.amountSar,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          });
+        }
+
+        if (claimedCount > 0) {
+          writes.push({
+            update: {
+              name: `${dbPrefix}/wallets/${caller.uid}`,
+              fields: toFsFields({
+                userId: caller.uid,
+                uid: caller.uid,
+                balanceSar: runningBalanceSar,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: { fieldPaths: ['userId', 'uid', 'balanceSar', 'updatedAt'] },
+          });
+        }
+
+        if (writes.length === 0) {
+          await rollback();
+          return jsonResponse({
+            ok: true,
+            claimedCount: 0,
+            totalCreditedSar: 0,
+            cancelledCount: decision.toCancel.length,
+            skippedCount: decision.skipped.length,
+          }, 200, origin);
+        }
+
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          if (commitRes.status === 400 || commitRes.status === 409 || errText.includes('ALREADY_EXISTS') || errText.includes('ABORTED')) {
+            return jsonResponse({
+              ok: true,
+              idempotent: true,
+              claimedCount: 0,
+              totalCreditedSar: 0,
+              cancelledCount: decision.toCancel.length,
+              skippedCount: decision.skipped.length,
+            }, 200, origin);
+          }
+          throw new Error(`Claim commissions commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+
+        return jsonResponse({
+          ok: true,
+          claimedCount,
+          totalCreditedSar,
+          walletBalanceAfterSar: runningBalanceSar,
+          cancelledCount: decision.toCancel.length,
+          skippedCount: decision.skipped.length,
         }, 200, origin);
       }
 

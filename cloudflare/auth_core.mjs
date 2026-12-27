@@ -1722,3 +1722,194 @@ export function evaluateEditOrderItems({
     callerIsAdmin,
   };
 }
+
+
+// ── IMP-ORDER-V14.9.4B-2b: Marketer Commissions & 24h Window Protection ────────
+function parseTsMsSafe(value) {
+  if (!value) return 0;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof value === 'object' && typeof value.seconds === 'number') {
+    return value.seconds * 1000;
+  }
+  return 0;
+}
+
+function roundMoney2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function safeDocIdSegment(raw) {
+  return String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+export function extractMarketerItemsFromOrder(orderData) {
+  const rawItems = Array.isArray(orderData?.items) ? orderData.items : [];
+  const out = [];
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    const marketerUid = safeDocIdSegment(item.marketerUid);
+    if (!marketerUid) continue;
+    const catalogId = safeDocIdSegment(item.catalogId || item.goodsId);
+    const qty = Math.max(0, Math.floor(Number(item.qty ?? item.quantity ?? 0) || 0));
+    if (qty <= 0 || !catalogId) continue;
+    out.push({ marketerUid, catalogId, qty });
+  }
+  return out;
+}
+
+export function evaluateSyncPendingMarketerCommissions({
+  orderId,
+  orderData,
+  catalogById = {},
+  nowMs = Date.now(),
+}) {
+  const cleanOrderId = safeDocIdSegment(orderId);
+  if (!cleanOrderId || !orderData) {
+    return { ok: false, status: 404, error: 'الطلب غير موجود.' };
+  }
+  const orderStatus = String(orderData.status || '').trim().toLowerCase();
+  if (orderStatus === 'cancelled') {
+    return { ok: false, status: 409, error: 'الطلب ملغى ولا يمكن تسجيل عمولة مسوّق عليه.' };
+  }
+
+  const confirmedAtMs = parseTsMsSafe(orderData.confirmedAt) || nowMs;
+  const canCancelMs = parseTsMsSafe(orderData.canCancelUntil) || (confirmedAtMs + CANCEL_WINDOW_MS);
+  const eligibleAtIso = new Date(canCancelMs).toISOString();
+
+  const marketerItems = extractMarketerItemsFromOrder(orderData);
+  const grouped = new Map();
+  for (const line of marketerItems) {
+    const cat = catalogById[line.catalogId];
+    if (!cat) continue;
+    const catOwner = safeDocIdSegment(cat.marketerUid);
+    if (!catOwner || catOwner !== line.marketerUid) continue;
+    if (cat.approvedByAdmin !== true && cat.active !== true) continue;
+    const unitProfit = roundMoney2(Number(cat.marketerProfitSar) || 0);
+    if (unitProfit <= 0) continue;
+    const lineProfit = roundMoney2(unitProfit * line.qty);
+    const prev = grouped.get(line.marketerUid) || { amountSar: 0, catalogIds: new Set(), totalQty: 0 };
+    prev.amountSar = roundMoney2(prev.amountSar + lineProfit);
+    prev.catalogIds.add(line.catalogId);
+    prev.totalQty += line.qty;
+    grouped.set(line.marketerUid, prev);
+  }
+
+  const entries = [];
+  for (const [marketerUid, info] of grouped.entries()) {
+    if (info.amountSar <= 0) continue;
+    entries.push({
+      commId: `${cleanOrderId}_${marketerUid}`,
+      orderId: cleanOrderId,
+      orderNo: String(orderData.orderNo || cleanOrderId),
+      marketerUid,
+      amountSar: info.amountSar,
+      totalQty: info.totalQty,
+      catalogIds: Array.from(info.catalogIds),
+      eligibleAtIso,
+      status: 'pending_24h',
+    });
+  }
+
+  return {
+    ok: true,
+    orderId: cleanOrderId,
+    orderNo: String(orderData.orderNo || cleanOrderId),
+    eligibleAtIso,
+    entries,
+  };
+}
+
+export function evaluateClaimMarketerCommissions({
+  callerUid,
+  callerDoc,
+  commissions = [],
+  ordersById = {},
+  nowMs = Date.now(),
+}) {
+  const cleanUid = safeDocIdSegment(callerUid);
+  if (!cleanUid || !callerDoc) {
+    return { ok: false, status: 403, error: 'حساب المسوّق غير موجود.' };
+  }
+  if (callerDoc.isActive === false || callerDoc.isTemporarilySuspended === true) {
+    return { ok: false, status: 403, error: 'الحساب موقوف حالياً.' };
+  }
+  const primaryRole = String(callerDoc.role || '').trim().toLowerCase();
+  const roles = Array.isArray(callerDoc.roles)
+    ? callerDoc.roles.map((r) => String(r || '').trim().toLowerCase())
+    : [];
+  const isMarketerOrAdmin =
+    primaryRole === 'marketer' ||
+    primaryRole === 'admin' ||
+    primaryRole === 'manager' ||
+    primaryRole === 'owner' ||
+    roles.includes('marketer') ||
+    roles.includes('admin') ||
+    roles.includes('manager') ||
+    roles.includes('owner');
+  if (!isMarketerOrAdmin) {
+    return { ok: false, status: 403, error: 'هذه العملية محصورة بدور المسوّق أو الإدارة.' };
+  }
+
+  const toCredit = [];
+  const toCancel = [];
+  const skipped = [];
+
+  for (const comm of commissions) {
+    const commId = safeDocIdSegment(comm?.id || comm?.commId);
+    const commOwner = safeDocIdSegment(comm?.marketerUid);
+    const orderId = safeDocIdSegment(comm?.orderId);
+    const status = String(comm?.status || '').trim().toLowerCase();
+    const amountSar = roundMoney2(Number(comm?.amountSar) || 0);
+
+    if (!commId || !orderId || commOwner !== cleanUid) {
+      skipped.push({ commId, reason: 'not_owner' });
+      continue;
+    }
+    if (status !== 'pending_24h') {
+      skipped.push({ commId, reason: 'not_pending' });
+      continue;
+    }
+    if (amountSar <= 0) {
+      skipped.push({ commId, reason: 'zero_amount' });
+      continue;
+    }
+
+    const order = ordersById[orderId];
+    if (!order) {
+      skipped.push({ commId, reason: 'order_missing' });
+      continue;
+    }
+    const orderStatus = String(order.status || '').trim().toLowerCase();
+    if (orderStatus === 'cancelled') {
+      toCancel.push({ commId, orderId, orderNo: String(order.orderNo || orderId), reason: 'order_cancelled' });
+      continue;
+    }
+
+    const windowEndMs = parseTsMsSafe(order.canCancelUntil) || parseTsMsSafe(comm.eligibleAt);
+    if (!windowEndMs || nowMs <= windowEndMs) {
+      skipped.push({
+        commId,
+        orderId,
+        reason: 'window_active',
+        remainingMs: Math.max(0, windowEndMs - nowMs),
+      });
+      continue;
+    }
+
+    toCredit.push({
+      commId,
+      txId: `${orderId}_${cleanUid}_mkt`,
+      orderId,
+      orderNo: String(order.orderNo || comm.orderNo || orderId),
+      marketerUid: cleanUid,
+      amountSar,
+    });
+  }
+
+  return { ok: true, toCredit, toCancel, skipped };
+}

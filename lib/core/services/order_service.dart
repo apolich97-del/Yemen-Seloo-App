@@ -243,6 +243,8 @@ class OrderService extends GetxService {
             'isFlashOrExcluded': l.isFlashOrExcluded,
             'isPreorder': l.isPreorder,
             'sellerType': l.sellerType,
+            if (l.marketerUid.trim().isNotEmpty) 'marketerUid': l.marketerUid.trim(),
+            if (l.catalogId.trim().isNotEmpty) 'catalogId': l.catalogId.trim(),
           }).toList(),
       'shippingMode': shipping['mode'] ?? 'home',
       'shippingGovernorate': shipping['governorate'] ?? '',

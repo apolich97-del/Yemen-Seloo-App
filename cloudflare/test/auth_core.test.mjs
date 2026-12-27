@@ -14,6 +14,9 @@ import {
   evaluateAssignOrderCorrection,
   evaluateCreateCsStaff,
   evaluateEditOrderItems,
+  extractMarketerItemsFromOrder,
+  evaluateSyncPendingMarketerCommissions,
+  evaluateClaimMarketerCommissions,
   evaluateSoftDeleteOrder,
   evaluateIssueWarning,
   evaluateSendDirective,
@@ -669,4 +672,87 @@ test('4B-1c: soft-delete, assign-order-correction, and edit-order-items rules', 
   assert.equal(edOk.diff.addedCount, 1);
   assert.equal(edOk.recalc.totalSar, 225); // (190+20) + 5 service + 10 delivery
   assert.equal(edOk.recalc.upfrontDueLocal, 15750); // 50% of 31500
+});
+
+
+test('IMP-ORDER-V14.9.4B-2b: marketer commission attribution, 24h window & cancellation guards', () => {
+  const nowMs = Date.parse('2026-12-26T12:00:00.000Z');
+  const futureCancelUntil = new Date(nowMs + 12 * 3600 * 1000).toISOString();
+  const pastCancelUntil = new Date(nowMs - 2 * 3600 * 1000).toISOString();
+
+  const orderActive = {
+    orderNo: 'YS-9001',
+    status: 'processing',
+    canCancelUntil: futureCancelUntil,
+    items: [
+      { goodsId: 'G1', catalogId: 'cat_1', marketerUid: 'mkt_1', qty: 2, marketerProfitSar: 999 },
+      { goodsId: 'G2', catalogId: 'cat_2', marketerUid: 'mkt_1', qty: 1 },
+      { goodsId: 'G3', catalogId: 'cat_3', marketerUid: 'mkt_2', qty: 3 },
+      { goodsId: 'G4', qty: 1 }, // regular non-marketer item
+    ],
+  };
+
+  assert.equal(extractMarketerItemsFromOrder(orderActive).length, 3);
+
+  // Sync uses server catalog doc ONLY (ignores client-supplied marketerProfitSar: 999)
+  const syncRes = evaluateSyncPendingMarketerCommissions({
+    orderId: 'ord_9001',
+    orderData: orderActive,
+    catalogById: {
+      cat_1: { marketerUid: 'mkt_1', marketerProfitSar: 15, approvedByAdmin: true, active: true },
+      cat_2: { marketerUid: 'mkt_1', marketerProfitSar: 10, approvedByAdmin: false, active: false }, // unapproved ignored
+      cat_3: { marketerUid: 'other_mkt', marketerProfitSar: 50, approvedByAdmin: true, active: true }, // mismatched owner ignored
+    },
+    nowMs,
+  });
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.entries.length, 1);
+  assert.equal(syncRes.entries[0].commId, 'ord_9001_mkt_1');
+  assert.equal(syncRes.entries[0].amountSar, 30); // 15 * 2 ONLY
+  assert.equal(syncRes.entries[0].status, 'pending_24h');
+
+  // Cancelled order cannot sync commission
+  assert.equal(
+    evaluateSyncPendingMarketerCommissions({
+      orderId: 'ord_9001',
+      orderData: { ...orderActive, status: 'cancelled' },
+      catalogById: {},
+      nowMs,
+    }).status,
+    409,
+  );
+
+  const marketerDoc = { role: 'marketer', isActive: true, isTemporarilySuspended: false };
+  const suspendedDoc = { role: 'marketer', isActive: true, isTemporarilySuspended: true };
+  const customerDoc = { role: 'customer', isActive: true };
+
+  // Suspended or non-marketer blocked (403)
+  assert.equal(evaluateClaimMarketerCommissions({ callerUid: 'mkt_1', callerDoc: suspendedDoc, commissions: [], ordersById: {}, nowMs }).status, 403);
+  assert.equal(evaluateClaimMarketerCommissions({ callerUid: 'mkt_1', callerDoc: customerDoc, commissions: [], ordersById: {}, nowMs }).status, 403);
+
+  // Mixed claim: 1 active 24h window (skip), 1 past 24h (credit), 1 cancelled order (cancel), 1 other marketer (skip)
+  const claimRes = evaluateClaimMarketerCommissions({
+    callerUid: 'mkt_1',
+    callerDoc: marketerDoc,
+    commissions: [
+      { id: 'ord_wait_mkt_1', orderId: 'ord_wait', orderNo: 'YS-1', marketerUid: 'mkt_1', status: 'pending_24h', amountSar: 20, eligibleAt: futureCancelUntil },
+      { id: 'ord_ready_mkt_1', orderId: 'ord_ready', orderNo: 'YS-2', marketerUid: 'mkt_1', status: 'pending_24h', amountSar: 35.5, eligibleAt: pastCancelUntil },
+      { id: 'ord_canc_mkt_1', orderId: 'ord_canc', orderNo: 'YS-3', marketerUid: 'mkt_1', status: 'pending_24h', amountSar: 15, eligibleAt: pastCancelUntil },
+      { id: 'ord_other_mkt_2', orderId: 'ord_ready', orderNo: 'YS-2', marketerUid: 'mkt_2', status: 'pending_24h', amountSar: 99, eligibleAt: pastCancelUntil },
+    ],
+    ordersById: {
+      ord_wait: { orderNo: 'YS-1', status: 'processing', canCancelUntil: futureCancelUntil },
+      ord_ready: { orderNo: 'YS-2', status: 'processing', canCancelUntil: pastCancelUntil },
+      ord_canc: { orderNo: 'YS-3', status: 'cancelled', canCancelUntil: pastCancelUntil },
+    },
+    nowMs,
+  });
+
+  assert.equal(claimRes.ok, true);
+  assert.equal(claimRes.toCredit.length, 1);
+  assert.equal(claimRes.toCredit[0].txId, 'ord_ready_mkt_1_mkt');
+  assert.equal(claimRes.toCredit[0].amountSar, 35.5);
+  assert.equal(claimRes.toCancel.length, 1);
+  assert.equal(claimRes.toCancel[0].commId, 'ord_canc_mkt_1');
+  assert.equal(claimRes.skipped.length, 2);
 });

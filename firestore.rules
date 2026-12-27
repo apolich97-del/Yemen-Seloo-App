@@ -148,8 +148,12 @@ service cloud.firestore {
     function isCollector() {
       return isActiveUser() && hasAnyRole(['collector', 'consolidator']);
     }
-    function isSplitter() {
-      return isActiveUser() && hasAnyRole(['splitter', 'divider', 'couponer', 'uploader']);
+    // IMP-ORDER-V14.9.4B-2b: تفكيك صلاحيات الشراء لعزل الكوبونات والتقسيم والرفع (الحفاظ على divider).
+    function isBuyingSplitter() {
+      return isActiveUser() && hasAnyRole(['splitter', 'divider']);
+    }
+    function isOrderBuyingStaff() {
+      return isActiveUser() && hasAnyRole(['splitter', 'divider', 'uploader']);
     }
     function isDriver() {
       return isActiveUser() && hasAnyRole(['driver', 'courier']);
@@ -481,13 +485,13 @@ service cloud.firestore {
         && (resource.data.get('manualTotalLocalOverride', false) != true
             || request.resource.data.get('totalLocal', 0) == resource.data.get('totalLocal', 0));
 
-      // V3.1 المقسّم (splitter / divider / couponer / uploader): لا يُعدّل الأسعار أو مبالغ التحصيل
-      allow update: if isSplitter()
+      // IMP-ORDER-V14.9.4B-2b: عزل couponer كلياً عن orders ومنع splitter/divider/uploader من تعديل items/الأسعار/status المالي
+      allow update: if (isAdmin() || isOrderBuyingStaff())
         && request.resource.data.get('subtotalSar', 0) == resource.data.get('subtotalSar', 0)
         && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
         && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['items', 'shipmentIds', 'gshNumbers', 'buyingBatchId', 'status',
+             .hasOnly(['shipmentIds', 'gshNumbers', 'buyingBatchId',
                        'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
                        'trackingNo', 'trackingUrl', 'trackingImageUrl', 'urgentItemIndexes',
                        'timeline', 'updatedAt']);
@@ -590,9 +594,26 @@ service cloud.firestore {
     }
 
     match /products/{g} { allow read: if true; allow write: if staff(); }
+    // IMP-ORDER-V14.9.4B-2b: عزل تسعير واعتماد الكتالوج للمدير فقط؛ المسوّق يرفع مسودّات معطّلة بصفر هامش.
     match /catalog/{c} {
       allow read: if true;
-      allow create, update: if auth() && (isManager() || hasRole('marketer'));
+      allow create: if isAdmin()
+        || (hasRole('marketer') && isActiveUser()
+            && request.resource.data.marketerUid == request.auth.uid
+            && request.resource.data.active == false
+            && request.resource.data.get('marginSar', 0) == 0
+            && request.resource.data.get('marketerProfitSar', 0) == 0
+            && request.resource.data.get('approvedByAdmin', false) == false);
+      allow update: if isAdmin()
+        || (hasRole('marketer') && isActiveUser()
+            && resource.data.marketerUid == request.auth.uid
+            && !request.resource.data.diff(resource.data).affectedKeys()
+                 .hasAny(['marginSar', 'marketerProfitSar', 'active',
+                          'approvedByAdmin', 'approvedByUid', 'approvedAt', 'marketerUid'])
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['title', 'goodsId', 'sourceUrl', 'imageUrl', 'category',
+                           'colors', 'sizes', 'basePriceSar', 'region', 'badge',
+                           'nonRefundable', 'nonRefundableReason', 'updatedAt']));
       allow delete: if isManager();
     }
     match /coupons/{c} {
@@ -735,10 +756,11 @@ service cloud.firestore {
     match /manager_card_tx/{t} {
       allow read, write: if isManager();
     }
+    // IMP-ORDER-V14.9.4B-2b: إدارة الكوبونات محصورة بـ couponer والإدارة؛ القراءة فقط للمقسّم.
     match /shein_account_coupons/{c} {
-      allow read: if staff();
-      allow create, update: if hasAnyRole(['manager', 'couponer', 'divider', 'uploader']);
-      allow delete: if isManager() || hasRole('couponer');
+      allow read: if isAdmin()
+        || (isActiveUser() && hasAnyRole(['couponer', 'splitter', 'divider']));
+      allow create, update, delete: if isAdmin() || (hasRole('couponer') && isActiveUser());
     }
     match /sorting_records/{r} {
       allow read, create, update: if staff();
@@ -830,11 +852,11 @@ service cloud.firestore {
 
     match /shipments/{shipmentId} {
       allow read: if isActiveUser() && (
-        isAdmin() || isDispatchManager() || isCollector() || isSplitter()
+        isAdmin() || isDispatchManager() || isCollector() || isOrderBuyingStaff()
         || (isSorter() && resource.data.get('assignedSorterId', '') == me())
         || (isDriver() && resource.data.get('assignedDriverId', '') == me())
       );
-      allow create: if isDispatchManager() || isSplitter() || isAdmin();
+      allow create: if isDispatchManager() || isOrderBuyingStaff() || isAdmin();
       allow update: if isDispatchManager() || isCollector() || isAdmin();
       allow update: if isSorter()
         && resource.data.get('assignedSorterId', '') == me()
@@ -844,14 +866,43 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // IMP-ORDER-V14.9.4B-2b: عزل virtual_coupons (تعديل/حذف لـ couponer والإدارة فقط).
     match /virtual_coupons/{couponId} {
-      allow read: if isActiveUser() && (isAdmin() || isSplitter() || isAccountant() || isCollector() || isDispatchManager());
-      allow write: if isAdmin() || isSplitter() || isAccountant();
+      allow read: if isAdmin()
+        || (isActiveUser() && hasAnyRole(['couponer', 'splitter', 'divider']));
+      allow create, update, delete: if isAdmin() || (hasRole('couponer') && isActiveUser());
     }
 
+    // IMP-ORDER-V14.9.4B-2b: دفعات الشراء مع حماية الاستلام متعدد المقسّمين ومسار uploader الصارم.
     match /buying_batches/{batchId} {
-      allow read: if isActiveUser() && staff();
-      allow write: if isAdmin() || isSplitter() || isDispatchManager() || isAccountant();
+      allow read: if isAdmin()
+        || (isActiveUser() && hasAnyRole(['splitter', 'divider', 'uploader', 'shipping', 'dispatch_manager', 'cs_manager', 'cs', 'support']));
+      allow create: if isAdmin()
+        || (isBuyingSplitter()
+            && request.resource.data.claimedByUid == request.auth.uid
+            && request.resource.data.status == 'planned');
+      allow update: if isAdmin()
+        || (isBuyingSplitter()
+            && resource.data.status == 'planned'
+            && request.resource.data.status == 'planned'
+            && (resource.data.get('claimedByUid', '') == ''
+                || resource.data.get('claimedByUid', null) == null
+                || resource.data.get('claimedByUid', '') == request.auth.uid)
+            && (request.resource.data.get('claimedByUid', '') == ''
+                || request.resource.data.get('claimedByUid', '') == request.auth.uid)
+            && !request.resource.data.diff(resource.data).affectedKeys()
+                 .hasAny(['gshNumber', 'invoiceImageUrl', 'uploadedByUid', 'uploadedAt']))
+        || (hasRole('uploader') && isActiveUser()
+            && resource.data.status == 'planned'
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['status', 'gshNumber', 'sheinOrderNo', 'invoiceImageUrl',
+                           'uploadAccountCode', 'orderedQty', 'orderedDateLabel',
+                           'uploadedByUid', 'uploadedAt', 'updatedAt'])
+            && request.resource.data.status == 'ordered'
+            && request.resource.data.uploadedByUid == request.auth.uid
+            && request.resource.data.uploadedAt == request.time
+            && request.resource.data.updatedAt == request.time);
+      allow delete: if isAdmin();
     }
 
     match /master_shipments/{masterId} {
@@ -872,7 +923,7 @@ service cloud.firestore {
     match /public_tracking/{trackingToken} {
       allow get: if true;
       allow list: if false;
-      allow create, update: if isActiveUser() && (isAdmin() || isDispatchManager() || isCollector() || isSplitter() || isDriver() || hasAnyRole(['cs', 'support']));
+      allow create, update: if isActiveUser() && (isAdmin() || isDispatchManager() || isCollector() || isOrderBuyingStaff() || isDriver() || hasAnyRole(['cs', 'support']));
       allow delete: if isAdmin();
     }
 
@@ -1216,6 +1267,13 @@ service cloud.firestore {
       allow create, update: if (isAdmin() || (hasRole('cs_manager') && isActiveUser()))
         && isValidStaffGuideWrite();
       allow delete: if isAdmin();
+    }
+
+    // IMP-ORDER-V14.9.4B-2b: عمولات المسوّقين — الكتابة حصرياً عبر auth_worker (Service Account).
+    match /marketer_commissions/{commId} {
+      allow read: if isAdmin()
+        || (hasRole('marketer') && isActiveUser() && resource.data.marketerUid == request.auth.uid);
+      allow create, update, delete: if false;
     }
 
     match /{document=**} { allow read, write: if false; }

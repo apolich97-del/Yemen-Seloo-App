@@ -11,9 +11,13 @@ const FIREBASE_JWKS = createRemoteJWKSet(
 );
 
 const MAX_BYTES = 150 * 1024;
-const ALLOWED_FOLDERS = new Set(['proof', 'settlement', 'master', 'return', 'refund', 'guide']);
-const REFUND_ALLOWED_ROLES = new Set(['admin', 'manager', 'owner', 'accountant', 'accounting']);
-const GUIDE_ALLOWED_ROLES = new Set(['admin', 'manager', 'owner', 'cs_manager']);
+const ALLOWED_FOLDERS = new Set(['proof', 'settlement', 'master', 'return', 'refund', 'guide', 'invoice', 'catalog']);
+const FOLDER_ROLE_GUARDS = new Map([
+  ['refund', { roles: new Set(['admin', 'manager', 'owner', 'accountant', 'accounting']), msg: 'Forbidden — only admin or accountant can upload refund proofs' }],
+  ['guide', { roles: new Set(['admin', 'manager', 'owner', 'cs_manager']), msg: 'Forbidden — only admin or cs_manager can upload staff guide images' }],
+  ['invoice', { roles: new Set(['admin', 'manager', 'owner', 'uploader']), msg: 'Forbidden — only admin or uploader can upload buying batch invoices' }],
+  ['catalog', { roles: new Set(['admin', 'manager', 'owner', 'marketer']), msg: 'Forbidden — only admin or marketer can upload catalog product images' }],
+]);
 const ALLOWED_MIME = new Map([
   ['image/webp', 'webp'],
   ['image/jpeg', 'jpg'],
@@ -66,7 +70,7 @@ export default {
     }
 
     if (segments.length !== 2 || !ALLOWED_FOLDERS.has(segments[0])) {
-      return jsonResponse({ error: 'Invalid path. Expected /{proof|settlement|master|return|refund|guide}/{id}' }, 400, origin);
+      return jsonResponse({ error: 'Invalid path. Expected /{proof|settlement|master|return|refund|guide|invoice|catalog}/{id}' }, 400, origin);
     }
 
     const folder = segments[0];
@@ -97,8 +101,9 @@ export default {
     }
 
     // Strict fail-closed role checks for sensitive R2 folders (reject inactive or temporarily suspended users).
-    if (folder === 'refund' || folder === 'guide') {
-      const allowedSet = folder === 'guide' ? GUIDE_ALLOWED_ROLES : REFUND_ALLOWED_ROLES;
+    const folderGuard = FOLDER_ROLE_GUARDS.get(folder);
+    if (folderGuard) {
+      const allowedSet = folderGuard.roles;
       const uid = String(verifiedPayload.sub);
       let isAllowed = false;
       try {
@@ -115,17 +120,14 @@ export default {
           const roleValues = Array.isArray(fields.roles?.arrayValue?.values)
             ? fields.roles.arrayValue.values.map((v) => String(v?.stringValue || '').trim().toLowerCase())
             : [];
-          const hasRole = allowedSet.has(primaryRole) || roleValues.some((r) => allowedSet.has(r));
+          const hasRole = allowedSet.has(primaryRole) || roleValues.some((roleVal) => allowedSet.has(roleVal));
           isAllowed = active && !suspended && hasRole;
         }
       } catch {
         isAllowed = false;
       }
       if (!isAllowed) {
-        const msg = folder === 'guide'
-          ? 'Forbidden — only admin or cs_manager can upload staff guide images'
-          : 'Forbidden — only admin or accountant can upload refund proofs';
-        return jsonResponse({ error: msg }, 403, origin);
+        return jsonResponse({ error: folderGuard.msg }, 403, origin);
       }
     }
 

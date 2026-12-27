@@ -7,7 +7,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 
-export type PortalKey = 'admin' | 'accountant' | 'cs_manager' | 'cs' | 'ops';
+export type PortalKey = 'admin' | 'accountant' | 'cs_manager' | 'cs' | 'ops' | 'couponer' | 'splitter' | 'uploader' | 'marketer';
 
 export type RolePortalScreenKey =
   | 'adminStats'
@@ -32,6 +32,11 @@ export type RolePortalScreenKey =
   | 'masterShipments'
   | 'sortingAssignment'
   | 'collectorPortal'
+  | 'couponerWorkspace'
+  | 'splitterWorkspace'
+  | 'uploaderWorkspace'
+  | 'marketerWorkspace'
+  | 'catalogApproval'
   | 'v3ops';
 
 export interface VerifiedStaffProfile {
@@ -47,6 +52,10 @@ export interface VerifiedStaffProfile {
   isCsManager: boolean;
   isCs: boolean;
   isOps: boolean;
+  isCouponer: boolean;
+  isSplitter: boolean;
+  isUploader: boolean;
+  isMarketer: boolean;
 }
 
 export const DEFAULT_AUTH_WORKER_URL = 'https://yemen-seloo-auth.yemen-seloo.workers.dev';
@@ -55,7 +64,11 @@ const ADMIN_ROLES = new Set(['admin', 'manager', 'owner']);
 const ACCOUNTANT_ROLES = new Set(['accountant', 'accounting']);
 const CS_MANAGER_ROLES = new Set(['cs_manager']);
 const CS_ROLES = new Set(['cs', 'support', 'cs_manager']);
-const OPS_ROLES = new Set(['dispatch_manager', 'shipping', 'collector', 'splitter']);
+const OPS_ROLES = new Set(['dispatch_manager', 'shipping', 'collector']);
+const COUPONER_ROLES = new Set(['couponer']);
+const SPLITTER_ROLES = new Set(['splitter', 'divider']);
+const UPLOADER_ROLES = new Set(['uploader']);
+const MARKETER_ROLES = new Set(['marketer']);
 
 export function resolveStaffProfile(
   uid: string,
@@ -75,15 +88,23 @@ export function resolveStaffProfile(
   const isCsManager = isActive && (isAdmin || roles.some((r) => CS_MANAGER_ROLES.has(r)));
   const isCs = isActive && (isAdmin || roles.some((r) => CS_ROLES.has(r)));
   const isOps = isActive && (isAdmin || roles.some((r) => OPS_ROLES.has(r)));
+  const isCouponer = isActive && (isAdmin || roles.some((r) => COUPONER_ROLES.has(r)));
+  const isSplitter = isActive && (isAdmin || roles.some((r) => SPLITTER_ROLES.has(r)));
+  const isUploader = isActive && (isAdmin || roles.some((r) => UPLOADER_ROLES.has(r)));
+  const isMarketer = isActive && (isAdmin || roles.some((r) => MARKETER_ROLES.has(r)));
 
   const allowedPortals: PortalKey[] = [];
   if (isAdmin) {
-    allowedPortals.push('admin', 'accountant', 'cs_manager', 'cs', 'ops');
+    allowedPortals.push('admin', 'accountant', 'cs_manager', 'cs', 'ops', 'couponer', 'splitter', 'uploader', 'marketer');
   } else {
     if (isAccountant) allowedPortals.push('accountant');
     if (isCsManager) allowedPortals.push('cs_manager');
     if (isCs) allowedPortals.push('cs');
     if (isOps) allowedPortals.push('ops');
+    if (isCouponer) allowedPortals.push('couponer');
+    if (isSplitter) allowedPortals.push('splitter');
+    if (isUploader) allowedPortals.push('uploader');
+    if (isMarketer) allowedPortals.push('marketer');
   }
 
   return {
@@ -99,6 +120,10 @@ export function resolveStaffProfile(
     isCsManager,
     isCs,
     isOps,
+    isCouponer,
+    isSplitter,
+    isUploader,
+    isMarketer,
   };
 }
 
@@ -114,6 +139,14 @@ export function defaultScreenForPortal(portal: PortalKey): RolePortalScreenKey {
       return 'csWorkspace';
     case 'ops':
       return 'masterShipments';
+    case 'couponer':
+      return 'couponerWorkspace';
+    case 'splitter':
+      return 'splitterWorkspace';
+    case 'uploader':
+      return 'uploaderWorkspace';
+    case 'marketer':
+      return 'marketerWorkspace';
   }
 }
 
@@ -126,6 +159,7 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'notificationSettings':
     case 'phoneVerification':
     case 'orderProfitability':
+    case 'catalogApproval':
     case 'v3ops':
       return 'admin';
     case 'receiptsApproval':
@@ -148,6 +182,14 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'sortingAssignment':
     case 'collectorPortal':
       return 'ops';
+    case 'couponerWorkspace':
+      return 'couponer';
+    case 'splitterWorkspace':
+      return 'splitter';
+    case 'uploaderWorkspace':
+      return 'uploader';
+    case 'marketerWorkspace':
+      return 'marketer';
   }
 }
 
@@ -157,7 +199,7 @@ export function canAccessScreen(
 ): boolean {
   if (!profile || !profile.isActive) return false;
   if (profile.isAdmin) return true;
-  if (screen === 'orderProfitability' || screen === 'v3ops') {
+  if (screen === 'orderProfitability' || screen === 'catalogApproval' || screen === 'v3ops') {
     return false;
   }
   if (screen === 'staffGuides') {
@@ -310,6 +352,13 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   accounting_expense_created: 'إضافة مصروف محاسبي',
   accounting_expense_updated: 'تعديل مصروف محاسبي',
   bike_ownership_updated: 'تحديث ملكية دراجة المندوب',
+  coupon_updated: 'تحديث كوبون افتراضي',
+  account_coupon_updated: 'تحديث كوبون حساب شي إن',
+  batch_claimed: 'استلام دفعة شراء من المقسّم',
+  batch_ready_for_upload: 'تحويل دفعة شراء إلى جاهز للرفع',
+  batch_ordered: 'رفع دفعة شراء وإدخال GSH',
+  catalog_approved: 'اعتماد منتج في الكتالوج وتحديد الهامش',
+  marketer_commission_claimed: 'تحويل أرباح مسوّق للمحفظة بعد 24 ساعة',
 };
 
 export const CANCELLATION_CHANNEL_LABELS: Record<string, string> = {
@@ -374,7 +423,11 @@ export const ROLE_LABELS_AR: Record<string, string> = {
   dispatch_manager: 'مدير الشحن',
   shipping: 'الشحن',
   collector: 'المجمّع',
+  couponer: 'موظف الكوبونات',
   splitter: 'المقسّم',
+  divider: 'المقسّم',
+  uploader: 'رافع الطلبات',
+  marketer: 'المسوّق ومدير الكتالوج',
   driver: 'مندوب توصيل',
   customer: 'عميل',
 };

@@ -412,6 +412,8 @@ class _StoreTabState extends State<StoreTab> {
       sourceStore: 'يمن سيلو',
       nonRefundable: it.isNonRefundable,
       nonRefundableReason: it.effectiveNonRefundableReason,
+      marketerUid: it.marketerUid,
+      catalogId: it.id,
     ));
     await _cart.saveItems(items);
     if (Get.isRegistered<CartCounter>()) {

@@ -18,13 +18,18 @@ import {
   ScanBarcode,
   ShoppingBag,
   Layers,
+  Tag,
+  Scissors,
+  FileUp,
+  CheckCircle2,
   LogOut,
   ArrowRight,
 } from 'lucide-react';
-import type {
-  PortalKey,
-  RolePortalScreenKey,
-  VerifiedStaffProfile,
+import {
+  ROLE_LABELS_AR,
+  type PortalKey,
+  type RolePortalScreenKey,
+  type VerifiedStaffProfile,
 } from './rolePortalUtils';
 
 interface SidebarItem {
@@ -53,6 +58,7 @@ const SECTIONS: SidebarSection[] = [
       { key: 'notificationSettings', label: 'إعدادات الإشعارات', icon: <Bell className="h-4 w-4" /> },
       { key: 'phoneVerification', label: 'توثيق الهواتف', icon: <PhoneCall className="h-4 w-4" /> },
       { key: 'orderProfitability', label: 'ربحية الشحنات والطلبات', icon: <DollarSign className="h-4 w-4" /> },
+      { key: 'catalogApproval', label: 'اعتماد الكتالوج', icon: <CheckCircle2 className="h-4 w-4" /> },
       { key: 'v3ops', label: 'مركز V3.1 (إدارة)', icon: <Layers className="h-4 w-4" /> },
     ],
   },
@@ -99,6 +105,38 @@ const SECTIONS: SidebarSection[] = [
       { key: 'collectorPortal', label: 'بوابة المجمّع', icon: <ShoppingBag className="h-4 w-4" /> },
     ],
   },
+  {
+    portal: 'couponer',
+    title: 'موظف الكوبونات',
+    badgeColor: 'bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-900/40 dark:text-fuchsia-200',
+    items: [
+      { key: 'couponerWorkspace', label: 'إدارة الكوبونات', icon: <Tag className="h-4 w-4" /> },
+    ],
+  },
+  {
+    portal: 'splitter',
+    title: 'المقسّم',
+    badgeColor: 'bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200',
+    items: [
+      { key: 'splitterWorkspace', label: 'مساحة التقسيم الذكي', icon: <Scissors className="h-4 w-4" /> },
+    ],
+  },
+  {
+    portal: 'uploader',
+    title: 'رافع الطلبات',
+    badgeColor: 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900/40 dark:text-cyan-200',
+    items: [
+      { key: 'uploaderWorkspace', label: 'رفع دفعات الشراء', icon: <FileUp className="h-4 w-4" /> },
+    ],
+  },
+  {
+    portal: 'marketer',
+    title: 'المسوّق والكتالوج',
+    badgeColor: 'bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-200',
+    items: [
+      { key: 'marketerWorkspace', label: 'كتالوجي وأرباحي', icon: <ShoppingBag className="h-4 w-4" /> },
+    ],
+  },
 ];
 
 interface RoleSidebarProps {
@@ -134,7 +172,7 @@ export const RoleSidebar: React.FC<RoleSidebarProps> = ({
           {profile.displayName || profile.email}
         </div>
         <div className="mt-1.5 inline-flex items-center rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-bold text-slate-700 dark:text-slate-200">
-          الدور: {profile.role}
+          الدور: {ROLE_LABELS_AR[profile.role] || profile.role}
         </div>
       </div>
 

@@ -23,6 +23,8 @@ class CartItem {
     this.nonRefundable = false,
     this.nonRefundableReason = '',
     this.retailPriceSar = 0,
+    this.marketerUid = '',
+    this.catalogId = '',
     double? webPrice,
   }) : webPrice = (webPrice != null && webPrice > 0) ? webPrice : sourcePrice;
 
@@ -44,6 +46,8 @@ class CartItem {
   final String variantId;
   final bool nonRefundable;
   final String nonRefundableReason;
+  final String marketerUid;
+  final String catalogId;
 
   bool get isNonRefundable =>
       nonRefundable || SelooRefundPolicy.detectNonRefundable(title);
@@ -118,6 +122,8 @@ class CartItem {
     bool? nonRefundable,
     String? nonRefundableReason,
     double? retailPriceSar,
+    String? marketerUid,
+    String? catalogId,
     double? webPrice,
   }) {
     return CartItem(
@@ -140,6 +146,8 @@ class CartItem {
       nonRefundable: nonRefundable ?? this.nonRefundable,
       nonRefundableReason: nonRefundableReason ?? this.nonRefundableReason,
       retailPriceSar: retailPriceSar ?? this.retailPriceSar,
+      marketerUid: marketerUid ?? this.marketerUid,
+      catalogId: catalogId ?? this.catalogId,
       webPrice: webPrice ?? this.webPrice,
     );
   }
@@ -165,6 +173,8 @@ class CartItem {
       'nonRefundable': nonRefundable,
       'nonRefundableReason': nonRefundableReason,
       'retailPriceSar': retailPriceSar,
+      if (marketerUid.isNotEmpty) 'marketerUid': marketerUid,
+      if (catalogId.isNotEmpty) 'catalogId': catalogId,
       'web_price': effectiveWebPrice,
     };
   }
@@ -194,6 +204,8 @@ class CartItem {
       nonRefundable: (map['nonRefundable'] as bool?) ?? false,
       nonRefundableReason: map['nonRefundableReason'] as String? ?? '',
       retailPriceSar: (map['retailPriceSar'] as num?)?.toDouble() ?? 0.0,
+      marketerUid: (map['marketerUid'] ?? '').toString().trim(),
+      catalogId: (map['catalogId'] ?? '').toString().trim(),
       webPrice: ((map['web_price'] ?? map['webPriceSar']) as num?)?.toDouble(),
     );
   }

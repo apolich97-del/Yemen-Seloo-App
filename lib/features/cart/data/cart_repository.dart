@@ -30,6 +30,8 @@ class CartLine {
     this.priceMatchDecision = '',
     this.priceMatchReason = '',
     this.priceMatchNote = '',
+    this.marketerUid = '',
+    this.catalogId = '',
   });
 
   final String goodsId;
@@ -52,6 +54,8 @@ class CartLine {
   final String priceMatchDecision;
   final String priceMatchReason;
   final String priceMatchNote;
+  final String marketerUid;
+  final String catalogId;
 
   double get effectiveWebPrice => webPrice > 0 ? webPrice : unitPriceSar;
 
@@ -169,6 +173,8 @@ class CartRepository {
           priceMatchDecision: item.priceMatchDecision,
           priceMatchReason: item.priceMatchReason,
           priceMatchNote: item.priceMatchNote,
+          marketerUid: item.marketerUid.trim(),
+          catalogId: item.catalogId.trim(),
         );
         continue;
       }
@@ -188,6 +194,12 @@ class CartRepository {
       if (isFlash) existing.isFlashOrExcluded = true;
       if (isPre) existing.isPreorder = true;
       if (existing.sellerType.isEmpty && sType.isNotEmpty) existing.sellerType = sType;
+      if (existing.marketerUid.isEmpty && item.marketerUid.trim().isNotEmpty) {
+        existing.marketerUid = item.marketerUid.trim();
+      }
+      if (existing.catalogId.isEmpty && item.catalogId.trim().isNotEmpty) {
+        existing.catalogId = item.catalogId.trim();
+      }
       if (existing.nonRefundableReason.isEmpty && nrReason.isNotEmpty) {
         existing.nonRefundableReason = nrReason;
       }
@@ -217,6 +229,8 @@ class CartRepository {
             priceMatchDecision: a.priceMatchDecision,
             priceMatchReason: a.priceMatchReason,
             priceMatchNote: a.priceMatchNote,
+            marketerUid: a.marketerUid,
+            catalogId: a.catalogId,
           ),
         )
         .toList(growable: false);
@@ -314,6 +328,8 @@ class _Acc {
     this.priceMatchDecision = '',
     this.priceMatchReason = '',
     this.priceMatchNote = '',
+    this.marketerUid = '',
+    this.catalogId = '',
   });
 
   final String goodsId;
@@ -336,4 +352,6 @@ class _Acc {
   String priceMatchDecision;
   String priceMatchReason;
   String priceMatchNote;
+  String marketerUid;
+  String catalogId;
 }
