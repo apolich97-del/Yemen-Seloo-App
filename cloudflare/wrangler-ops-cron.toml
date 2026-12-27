@@ -1,0 +1,9 @@
+name = "yemen-seloo-ops-cron"
+main = "ops_cron_worker.js"
+compatibility_date = "2024-11-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "yemen-seloo-app"
+
+[triggers]
+crons = ["0 * * * *", "0 17 * * *"]
