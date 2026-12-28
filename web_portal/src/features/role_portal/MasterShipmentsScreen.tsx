@@ -176,7 +176,7 @@ export const MasterShipmentsScreen: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-lg font-black">الشحنات الموحدة (master_shipments)</h1>
-          <p className="text-xs text-slate-500">ربط عدة أرقام GSH وطلبات تحت رقم تتبع شحن موحد مع قالب واتساب جاهز.</p>
+          <p className="text-xs text-slate-500">ربط عدة أرقام GSH وطلبات (🖇 شحنات مشتركة + عقل الشحنة المعيقة isBlocking) تحت رقم تتبع شحن موحد مع قالب واتساب جاهز.</p>
         </div>
         <div className="flex items-center gap-2">
           <select

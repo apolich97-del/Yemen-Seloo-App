@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../../core/services/shipping_enrichment_service.dart';
 import 'package:hive/hive.dart';
 
 class PublicTrackingService {
@@ -113,7 +114,7 @@ class PublicTrackingService {
   }) async {
     final token = (existingToken != null && existingToken.trim().isNotEmpty)
         ? existingToken.trim()
-        : 'YS-${orderId.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toUpperCase()}-${DateTime.now().millisecondsSinceEpoch % 10000}';
+        : ShippingEnrichmentService().generateSecureTrackingToken(byteLength: 18);
 
     final sanitized = buildSanitizedPayload(
       trackingToken: token,

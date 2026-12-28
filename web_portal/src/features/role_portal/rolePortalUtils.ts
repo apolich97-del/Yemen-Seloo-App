@@ -42,6 +42,7 @@ export type RolePortalScreenKey =
   | 'dispatchControl'
   | 'sortingGamification'
   | 'adminAlerts'
+  | 'shippingEnrichment'
   | 'v3ops';
 
 export interface VerifiedStaffProfile {
@@ -190,6 +191,7 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'deliveryTasksTabs':
     case 'dispatchControl':
     case 'sortingGamification':
+    case 'shippingEnrichment':
       return 'ops';
     case 'adminAlerts':
       return 'cs';
@@ -218,6 +220,10 @@ export function canAccessScreen(
   }
   if (screen === 'myWarnings' || screen === 'orderJourney') {
     return profile.isCs || profile.isCsManager;
+  }
+  if (screen === 'shippingEnrichment') {
+    const allowed = ['dispatch_manager', 'shipping', 'gov_shipping', 'collector', 'consolidator', 'cs_manager', 'cs', 'support', 'admin', 'manager', 'owner'];
+    return allowed.includes(profile.role) || profile.roles.some((r) => allowed.includes(r));
   }
   if (screen === 'sortingGamification') {
     const allowed = ['sorter', 'collector', 'consolidator', 'shipping', 'dispatch_manager', 'admin', 'manager', 'owner'];

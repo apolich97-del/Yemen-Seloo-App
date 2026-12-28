@@ -279,6 +279,19 @@ export const OrderJourneyScreen: React.FC<OrderJourneyScreenProps> = ({
                     ? `${String(batchData.id)} (${String(batchData.status ?? '—')})`
                     : String(orderData.buyingBatchId || 'غير مرتبط بدفعة شراء')}
                 </div>
+                {batchData && (
+                  <div className="text-[11px] text-slate-500 mt-1 space-y-0.5">
+                    <div>
+                      الوسم: <span className="font-mono font-bold">{String(batchData.accountTag ?? batchData.accountAlias ?? batchData.uploadAccountCode ?? 'Y.S. —')}</span>
+                      {Array.isArray(batchData.orderIds) && batchData.orderIds.length > 1 ? ` · 🖇 شحنة مشتركة (${batchData.orderIds.length})` : ''}
+                    </div>
+                    {Array.isArray(batchData.sheinOrderRefs) && batchData.sheinOrderRefs.length > 0 && (
+                      <div className="font-mono">
+                        sheinOrderRefs: {(batchData.sheinOrderRefs as unknown[]).map(String).join(' · ')}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </section>

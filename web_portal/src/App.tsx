@@ -132,6 +132,8 @@ const AppShell: React.FC = () => {
       const searchParams = new URLSearchParams(window.location.search);
       const q = searchParams.get('track')?.trim();
       if (q) return q;
+      const pathMatch = window.location.pathname.match(/^\/track\/([^/?#]+)/);
+      if (pathMatch) return decodeURIComponent(pathMatch[1]);
       const hashMatch = window.location.hash.match(/^#\/track\/([^/?#]+)/);
       return hashMatch ? decodeURIComponent(hashMatch[1]) : '';
     } catch {

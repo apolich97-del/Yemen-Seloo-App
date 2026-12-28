@@ -20,6 +20,7 @@ import { DeliveryTasksTabsScreen } from './DeliveryTasksTabsScreen';
 import { DispatchControlScreen } from './DispatchControlScreen';
 import { SortingGamificationScreen } from './SortingGamificationScreen';
 import { AdminAlertsScreen } from './AdminAlertsScreen';
+import { ShippingTrackingEnrichmentScreen } from './ShippingTrackingEnrichmentScreen';
 import { CouponerWorkspaceScreen } from './CouponerWorkspaceScreen';
 import { MarketerWorkspaceScreen } from './MarketerWorkspaceScreen';
 import { SplitterWorkspaceScreen } from './SplitterWorkspaceScreen';
@@ -167,6 +168,8 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
               return <SortingGamificationScreen currentStaffId={profile.uid} />;
             case 'adminAlerts':
               return <AdminAlertsScreen profile={profile} />;
+            case 'shippingEnrichment':
+              return <ShippingTrackingEnrichmentScreen />;
             case 'deliveryTasksTabs':
               return <DeliveryTasksTabsScreen />;
             case 'driverFeesSettings':

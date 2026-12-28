@@ -120,6 +120,18 @@ export const PublicTrackingView: React.FC<PublicTrackingViewProps> = ({
                 </div>
               </dl>
 
+              {record.city && (
+                <div className="pt-1">
+                  <a
+                    href={`https://www.openstreetmap.org/search?query=${encodeURIComponent(record.city + ' اليمن')}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 px-2.5 py-1 text-xs font-bold text-sky-800 dark:text-sky-200"
+                  >
+                    عرض موقع {record.city} على خريطة OpenStreetMap المجانية
+                  </a>
+                </div>
+              )}
               <p className="border-t border-slate-100 dark:border-slate-800 pt-3 text-xs text-slate-500 dark:text-slate-400">
                 هذه الصفحة محمية ولا تعرض أي بيانات شخصية حساسة أو مبالغ مالية.
               </p>

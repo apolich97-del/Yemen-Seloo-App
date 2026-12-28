@@ -1,3 +1,4 @@
+import { generateSecureTrackingToken, normalizeMilestoneKey, UNIFIED_SHIPPING_MILESTONES } from '../../services/shippingEnrichment';
 import {
   collection,
   deleteDoc,
@@ -509,7 +510,7 @@ export async function publishSanitizedPublicTrackingV3(params: {
     .filter(Boolean)
     .map((g) => (g.length > 4 ? g.slice(-4) : g));
 
-  const token = `YS-${params.orderId.replace(/[^A-Za-z0-9]/g, '').toUpperCase() || 'TRK'}-${Date.now() % 10000}`;
+  const token = generateSecureTrackingToken(18);
   const statusLabels: Record<string, string> = {
     pending_buy: 'قيد الشراء من شي إن',
     ordered_shein: 'تم الشراء والرفع في شي إن',
@@ -526,7 +527,7 @@ export async function publishSanitizedPublicTrackingV3(params: {
     customerFirstName: firstName,
     city: params.city.trim(),
     status: params.status,
-    statusLabelAr: statusLabels[params.status] || 'قيد المتابعة التشغيلية',
+    statusLabelAr: statusLabels[params.status] || UNIFIED_SHIPPING_MILESTONES.find((m) => m.key === normalizeMilestoneKey(params.status))?.labelAr || 'قيد المتابعة التشغيلية',
     gshLast4,
     totalItemsCount: params.totalItemsCount,
     updatedAtIso: new Date().toISOString(),

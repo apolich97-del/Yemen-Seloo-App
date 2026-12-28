@@ -853,24 +853,49 @@ service cloud.firestore {
         || (isActiveUser() && hasAnyRole(['couponer', 'splitter', 'divider']));
       allow create, update, delete: if isAdmin() || (hasRole('couponer') && isActiveUser());
     }
+    // IMP-ORDER-V14.9.4C: تشديد قواعد الشحن والفرز حسب الدور الدقيق (حجب marketer وcs من الكتابة).
     match /sorting_records/{r} {
-      allow read, create, update: if staff();
-      allow delete: if isManager()
-        || (hasRole('sorter') && resource.data.get('status', '') == 'sorted')
-        || (hasRole('consolidator') && resource.data.get('status', '') in ['sorted', 'consolidated'])
-        || (hasRole('shipping') && resource.data.get('status', '') == 'assigned');
+      allow read: if isAdmin()
+        || isDispatchManager()
+        || isCsStaff()
+        || (isActiveUser() && hasAnyRole(['sorter', 'collector', 'consolidator']));
+      allow create, update: if isAdmin()
+        || isDispatchManager()
+        || (isActiveUser() && hasAnyRole(['sorter', 'collector', 'consolidator']));
+      allow delete: if isAdmin();
     }
     match /delivery_notes/{n} {
-      allow read, create, update: if staff();
-      allow delete: if isManager();
+      allow read: if isAdmin()
+        || isDispatchManager()
+        || isAccountant()
+        || isCsStaff()
+        || (isActiveUser() && hasAnyRole(['driver', 'courier', 'collector']));
+      allow create, update: if isAdmin()
+        || isDispatchManager()
+        || (isActiveUser() && hasAnyRole(['driver', 'courier', 'collector']));
+      allow delete: if isAdmin();
     }
     match /delivery_collections/{d} {
-      allow read, create, update: if staff();
-      allow delete: if isManager()
-        || (hasAnyRole(['courier', 'gov_shipping']) && resource.data.get('accountingApproved', false) == false);
+      allow read: if isAdmin()
+        || isAccountant()
+        || isDispatchManager()
+        || (isActiveUser() && hasAnyRole(['driver', 'courier'])
+            && resource.data.get('driverId', resource.data.get('courierId', request.auth.uid)) == request.auth.uid);
+      allow create: if isAdmin()
+        || isAccountant()
+        || isDispatchManager()
+        || (isActiveUser() && hasAnyRole(['driver', 'courier']));
+      allow update: if isAdmin() || isAccountant() || isDispatchManager();
+      allow delete: if false;
     }
     match /shein_shipments/{s} {
-      allow read, create, update: if staff();
+      allow read: if isAdmin()
+        || isDispatchManager()
+        || isCsStaff()
+        || (isActiveUser() && hasAnyRole(['splitter', 'divider', 'couponer', 'uploader', 'sorter', 'collector', 'consolidator']));
+      allow create, update: if isAdmin()
+        || isDispatchManager()
+        || (isActiveUser() && hasAnyRole(['splitter', 'divider', 'uploader']));
       allow delete: if isManager()
         || (hasRole('divider') && resource.data.get('statusStage', '') == 'division_prep')
         || (hasRole('uploader') && resource.data.get('statusStage', '') == 'ordered');
