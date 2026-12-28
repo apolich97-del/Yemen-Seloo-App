@@ -158,6 +158,15 @@ service cloud.firestore {
     function isDriver() {
       return isActiveUser() && hasAnyRole(['driver', 'courier']);
     }
+    // IMP-ORDER-V14.9.4D.1a: سجل التأجيل append-only لمنع مسح السوابق.
+    function isValidDeferralHistoryAppend() {
+      let oldList = resource.data.get('deferralHistory', []);
+      let newList = request.resource.data.get('deferralHistory', []);
+      return newList is list
+        && oldList is list
+        && newList.size() >= oldList.size()
+        && newList.size() <= oldList.size() + 3;
+    }
     function isAccountant() {
       return isActiveUser() && hasAnyRole(['accountant', 'accounting']);
     }
@@ -245,7 +254,8 @@ service cloud.firestore {
           'customerTier', 'totalPurchasedSar', 'isScannerUnlocked', 'delegateBadgeApprovedBy',
           'trialStartedAt', 'goldenTrialUsesLeft', 'hasPaidOrder',
           'phoneVerified', 'verifyCode', 'walletBalance', 'pinHash', 'hasPin', 'biometricEnabled',
-          'bikeOwnership', 'bikeOwnershipUpdatedAt', 'bikeOwnershipUpdatedBy'
+          'bikeOwnership', 'bikeOwnershipUpdatedAt', 'bikeOwnershipUpdatedBy',
+          'bikePlateNumber', 'bikePlateNumberUpdatedAt', 'bikePlateNumberUpdatedBy'
         ]) && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['deviceTokens'])
           || (request.resource.data.deviceTokens is list && request.resource.data.deviceTokens.size() <= 5)
@@ -506,16 +516,80 @@ service cloud.firestore {
                        'trackingNo', 'trackingUrl', 'trackingImageUrl', 'courierPhone', 'urgentItemIndexes',
                        'timeline', 'updatedAt']);
 
-      // V3.1 المندوب (driver / courier): تسليم الطلب وإثبات الكاميرا فقط بلا تعديل مالي
+      // IMP-ORDER-V14.9.4D.1a: المندوب — تسليم من outForDelivery/shipped فقط (ممنوع verifying)، مع توقيت الخادم لـ NPS وبوليصة مكتب الشحن.
       allow update: if isDriver()
+        && resource.data.get('assignedDriverId', '') == request.auth.uid
+        && resource.data.status in ['outForDelivery', 'shipped']
         && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
         && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
+        && request.resource.data.get('driverDeliveryFeePaid', false) == false
+        && (request.resource.data.get('driverDeliveryFeeLocal', 0) >= 0
+            && request.resource.data.get('driverDeliveryFeeLocal', 0) <= 5000)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['waybillApprovalStatus'])
+            || request.resource.data.waybillApprovalStatus == 'pending_waybill_approval')
+        && (request.resource.data.get('status', '') != 'delivered'
+            || request.resource.data.deliveredAt == request.time)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['remainingLocal'])
+            || (request.resource.data.get('lostFreeDelivery', false) == true
+                && resource.data.get('deliveryFeeSar', 0) == 0
+                && request.resource.data.get('remainingLocal', 0) <= resource.data.get('remainingLocal', 0) + 5000))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['deferralHistory'])
+            || isValidDeferralHistoryAppend())
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['status', 'proofImageUrl', 'hasDeliveryProof', 'cashReconciled',
                        'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
                        'shippingWaybill', 'deliveryWaybill', 'trackingNo', 'trackingUrl', 'trackingImageUrl',
                        'courierName', 'courierPhone', 'customerSignatureUrl', 'signedAt', 'signedByUid',
-                       'signedByName', 'deliverySigned', 'deliveryPinVerified', 'timeline', 'updatedAt']);
+                       'signedByName', 'deliverySigned', 'deliveryPinVerified', 'timeline', 'updatedAt',
+                       'deliveredAt', 'npsPending', 'driverDeliveryFeeLocal', 'driverBikeOwnership',
+                       'driverDeliveryFeeReason', 'driverDeliveryFeePaid', 'lostFreeDelivery',
+                       'driverNoShowAt', 'driverDepartedAt', 'remainingLocal', 'deferralHistory',
+                       'govDropoffWaybillFeeYer', 'waybillProofUrl', 'shippingOffice',
+                       'waybillPaidFromCustody', 'waybillApprovalStatus']);
+
+      // IMP-ORDER-V14.9.4D.1a: المندوب — تأكيد استلام الطرد للخروج (outForDelivery).
+      allow update: if isDriver()
+        && resource.data.get('assignedDriverId', '') == request.auth.uid
+        && resource.data.status in ['shipped', 'processing', 'outForDelivery']
+        && request.resource.data.status == 'outForDelivery'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'ready_notified_at', 'driverDepartedAt', 'updatedAt']);
+
+      // IMP-ORDER-V14.9.4D.1a: العميل — تأكيد «جاهز لاستلام الطلب».
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && resource.data.status == 'outForDelivery'
+        && request.resource.data.customer_ready == true
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['customer_ready', 'customerReadyAt', 'updatedAt']);
+
+      // IMP-ORDER-V14.9.4D.1a: العميل — التأجيل الذكي (مجاني بحد ذاته، وقد يفعّل lostFreeDelivery بعد خروج المندوب).
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && resource.data.status in ['shipped', 'outForDelivery']
+        && request.resource.data.isDeferred == true
+        && request.resource.data.deferralFee == 0
+        && request.resource.data.deferralCount == resource.data.get('deferralCount', 0) + 1
+        && request.resource.data.deferredUntil is timestamp
+        && request.resource.data.deferredUntil > request.time
+        && isValidDeferralHistoryAppend()
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['remainingLocal'])
+            || (request.resource.data.get('lostFreeDelivery', false) == true
+                && resource.data.get('deliveryFeeSar', 0) == 0
+                && request.resource.data.get('remainingLocal', 0) <= resource.data.get('remainingLocal', 0) + 5000))
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['isDeferred', 'deferredUntil', 'deferralCount', 'deferralFee',
+                       'deferralReason', 'deferralBy', 'deferralByName', 'deferralChannel',
+                       'deferralHistory', 'customerPostponedAt', 'lostFreeDelivery',
+                       'remainingLocal', 'updatedAt']);
+
+      // IMP-ORDER-V14.9.4D.1a: العميل — إغلاق شارة تقييم NPS بعد الإرسال.
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && resource.data.get('npsPending', false) == true
+        && request.resource.data.npsPending == false
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['npsPending', 'npsSubmittedAt', 'updatedAt']);
 
       // أدوار العمليات (فرز، شحن حكومي): مزامنة مرحلة الشحن بلا أي حقل مالي
       allow update: if hasAnyRole(['sorter', 'gov_shipping'])
@@ -1274,6 +1348,24 @@ service cloud.firestore {
       allow read: if isAdmin()
         || (hasRole('marketer') && isActiveUser() && resource.data.marketerUid == request.auth.uid);
       allow create, update, delete: if false;
+    }
+
+    // IMP-ORDER-V14.9.4D.1a: تقييمات NPS للطلبات (إضافة فقط — غير قابلة للتعديل أو الحذف).
+    match /order_reviews/{reviewId} {
+      allow create: if isSignedIn()
+        && request.auth.uid == request.resource.data.userId
+        && request.resource.data.stars is int
+        && request.resource.data.stars >= 1
+        && request.resource.data.stars <= 5;
+      allow read: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isAdmin() || isCsStaff());
+      allow update, delete: if false;
+    }
+
+    // IMP-ORDER-V14.9.4D.1a: سجلات الإشعارات والبريد والتسوية اليومية — كتابة Workers فقط.
+    match /notification_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     match /{document=**} { allow read, write: if false; }

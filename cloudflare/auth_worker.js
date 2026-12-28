@@ -44,6 +44,8 @@ import {
   extractMarketerItemsFromOrder,
   evaluateSyncPendingMarketerCommissions,
   evaluateClaimMarketerCommissions,
+  evaluateApproveWaybill,
+  computeDriverSettlement,
   evaluateSendDirective,
   evaluateSoftDeleteOrder,
   evaluateOosWalletRefund,
@@ -662,6 +664,112 @@ async function sendWhatsAppOtpTemplate(env, phoneDigits, otpCode) {
     throw new Error(`WhatsApp Cloud API failed (${res.status}): ${err.slice(0, 200)}`);
   }
   return res.json();
+}
+
+
+async function runHourlyNoResponseCheck(projectId, accessToken) {
+  const cutoffIso = new Date(Date.now() - 12 * 3600 * 1000).toISOString();
+  const res = await fetch(`${fsBase(projectId)}:runQuery`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'orders' }],
+        where: {
+          compositeFilter: {
+            op: 'AND',
+            filters: [
+              { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: 'outForDelivery' } } },
+              { fieldFilter: { field: { fieldPath: 'customer_ready' }, op: 'EQUAL', value: { booleanValue: false } } },
+              { fieldFilter: { field: { fieldPath: 'isDeferred' }, op: 'EQUAL', value: { booleanValue: false } } },
+              { fieldFilter: { field: { fieldPath: 'ready_notified_at' }, op: 'LESS_THAN_OR_EQUAL', value: { timestampValue: cutoffIso } } },
+            ],
+          },
+        },
+        limit: 50,
+      },
+    }),
+  });
+  if (!res.ok) return { checked: 0, escalated: 0 };
+  const rows = await res.json();
+  let escalated = 0;
+  const nowIso = new Date().toISOString();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const docData = fromFsDoc(row?.document);
+    if (!docData) continue;
+    const oid = (row?.document?.name || '').split('/').pop();
+    if (!oid) continue;
+    const attempts = Array.isArray(docData.contactAttempts) ? docData.contactAttempts : [];
+    const alreadyEscalated = attempts.some((a) => a && a.type === 'auto_no_response');
+    if (alreadyEscalated) continue;
+    await patchFsDoc(projectId, accessToken, `orders/${oid}`, {
+      contactAttempts: [...attempts, { type: 'auto_no_response', at: nowIso, note: 'تجاوز 12 ساعة بلا رد بعد إشعار الخروج' }],
+      updatedAt: nowIso,
+    }, ['contactAttempts', 'updatedAt']).catch(() => {});
+    escalated += 1;
+  }
+  return { checked: Array.isArray(rows) ? rows.length : 0, escalated };
+}
+
+async function runDailyDriverSettlement(projectId, accessToken, forceManual = false) {
+  const dateKey = new Date().toISOString().slice(0, 10);
+  const logId = `daily_settlement_${dateKey}`;
+  if (!forceManual) {
+    const existingLog = await getFsDoc(projectId, accessToken, `notification_logs/${logId}`);
+    if (existingLog) return { skipped: true, reason: 'already_ran_today', dateKey };
+  }
+  const dayStartIso = `${dateKey}T00:00:00.000Z`;
+  const res = await fetch(`${fsBase(projectId)}:runQuery`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'orders' }],
+        where: {
+          compositeFilter: {
+            op: 'AND',
+            filters: [
+              { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: 'delivered' } } },
+              { fieldFilter: { field: { fieldPath: 'deliveredAt' }, op: 'GREATER_THAN_OR_EQUAL', value: { timestampValue: dayStartIso } } },
+            ],
+          },
+        },
+        limit: 50,
+      },
+    }),
+  });
+  const rows = res.ok ? await res.json() : [];
+  const byDriver = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const d = fromFsDoc(row?.document);
+    if (!d) continue;
+    const driverId = String(d.assignedDriverId || '').trim();
+    if (!driverId) continue;
+    const oid = (row?.document?.name || '').split('/').pop() || '';
+    const acc = byDriver.get(driverId) || { collected: 0, fees: 0, outlay: 0, orderIds: [] };
+    acc.collected += Number(d.remainingLocal || d.codAmountYer || 0);
+    acc.fees += Number(d.driverDeliveryFeeLocal || 0);
+    acc.outlay += d.waybillApprovalStatus === 'approved' ? Number(d.verifiedWaybillOutlayYer || 0) : 0;
+    if (oid) acc.orderIds.push(oid);
+    byDriver.set(driverId, acc);
+  }
+  const summaries = [];
+  for (const [driverId, acc] of byDriver.entries()) {
+    const calc = computeDriverSettlement({
+      collectedLocal: acc.collected,
+      driverDeliveryFeesTotal: acc.fees,
+      verifiedWaybillOutlayYer: acc.outlay,
+    });
+    summaries.push({ driverId, orderCount: acc.orderIds.length, ...calc });
+  }
+  await patchFsDoc(projectId, accessToken, `notification_logs/${logId}`, {
+    type: 'daily_settlement',
+    dateKey,
+    driverCount: summaries.length,
+    orderCount: summaries.reduce((s, x) => s + x.orderCount, 0),
+    createdAt: new Date().toISOString(),
+  }).catch(() => {});
+  return { skipped: false, dateKey, driverCount: summaries.length, summaries };
 }
 
 export default {
@@ -3741,12 +3849,198 @@ export default {
         }, 200, origin);
       }
 
+
+      // ── 26) POST /settlements/approve-waybill (IMP-ORDER-V14.9.4D.1a) ─────
+      if (pathname === '/settlements/approve-waybill') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isCallerActive(callerDoc)) {
+          return jsonResponse({ error: 'هذا الحساب موقوف حالياً.' }, 403, origin);
+        }
+
+        const orderId = String(body?.orderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!orderId) return jsonResponse({ error: 'معرّف الطلب مطلوب.' }, 400, origin);
+
+        const base = fsBase(projectId);
+        const dbPrefix = `projects/${projectId}/databases/(default)/documents`;
+        const { transaction, rollback } = await beginFsTx(base, accessToken);
+        const orderData = await readFsDocInTx(base, accessToken, `orders/${orderId}`, transaction);
+
+        const decision = evaluateApproveWaybill({
+          callerUid: caller.uid,
+          callerDoc,
+          orderId,
+          orderData,
+          action: body?.action || 'approve',
+          approvedFeeYer: body?.approvedFeeYer,
+          rejectReason: body?.rejectReason,
+        });
+        if (!decision.ok) {
+          await rollback();
+          return jsonResponse({ error: decision.error }, decision.status || 400, origin);
+        }
+
+        const nowIso = new Date().toISOString();
+        const writes = [];
+        if (decision.action === 'reject') {
+          writes.push({
+            update: {
+              name: `${dbPrefix}/orders/${decision.orderId}`,
+              fields: toFsFields({
+                waybillApprovalStatus: 'rejected',
+                waybillRejectReason: decision.rejectReason,
+                waybillReviewedByUid: caller.uid,
+                waybillReviewedAt: nowIso,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: {
+              fieldPaths: ['waybillApprovalStatus', 'waybillRejectReason', 'waybillReviewedByUid', 'waybillReviewedAt', 'updatedAt'],
+            },
+          });
+          writes.push({
+            update: {
+              name: `${dbPrefix}/security_logs/sec_wbrej_${decision.orderId}_${Date.now()}`,
+              fields: toFsFields({
+                type: 'waybill_rejected',
+                actorUid: caller.uid,
+                orderId: decision.orderId,
+                orderNo: decision.orderNo,
+                reason: decision.rejectReason,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          });
+        } else {
+          // Atomic deduction inside order_financials (remains hidden from accountant in firestore.rules!)
+          const finDoc = await readFsDocInTx(base, accessToken, `order_financials/${decision.orderId}`, transaction);
+          const prevGovCostYer = Number(finDoc?.govShippingCostYer || 0);
+          const prevNetProfitYer = Number(finDoc?.netProfitYer || 0);
+          const newGovCostYer = Math.round((prevGovCostYer + decision.approvedFeeYer) * 100) / 100;
+          const newNetProfitYer = Math.round((prevNetProfitYer - decision.approvedFeeYer) * 100) / 100;
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/orders/${decision.orderId}`,
+              fields: toFsFields({
+                waybillApprovalStatus: 'approved',
+                verifiedWaybillOutlayYer: decision.verifiedWaybillOutlayYer,
+                govDropoffWaybillFeeYer: decision.approvedFeeYer,
+                waybillReviewedByUid: caller.uid,
+                waybillReviewedAt: nowIso,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: {
+              fieldPaths: ['waybillApprovalStatus', 'verifiedWaybillOutlayYer', 'govDropoffWaybillFeeYer', 'waybillReviewedByUid', 'waybillReviewedAt', 'updatedAt'],
+            },
+          });
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/accounting_expenses/wb_${decision.orderId}`,
+              fields: toFsFields({
+                category: 'gov_shipping',
+                amountYer: decision.approvedFeeYer,
+                orderId: decision.orderId,
+                orderNo: decision.orderNo,
+                shippingOffice: decision.shippingOffice,
+                shippingWaybill: decision.shippingWaybill,
+                proofImageUrl: decision.proofUrl,
+                paidFromCustody: decision.paidFromCustody,
+                note: `اعتماد بوليصة مكتب شحن للطلب #${decision.orderNo} (${decision.shippingOffice})`,
+                createdByUid: caller.uid,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              }),
+            },
+          });
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/order_financials/${decision.orderId}`,
+              fields: toFsFields({
+                orderId: decision.orderId,
+                orderNo: decision.orderNo,
+                govShippingCostYer: newGovCostYer,
+                netProfitYer: newNetProfitYer,
+                updatedAt: nowIso,
+              }),
+            },
+            updateMask: {
+              fieldPaths: ['orderId', 'orderNo', 'govShippingCostYer', 'netProfitYer', 'updatedAt'],
+            },
+          });
+
+          writes.push({
+            update: {
+              name: `${dbPrefix}/security_logs/sec_wbapp_${decision.orderId}`,
+              fields: toFsFields({
+                type: 'waybill_approved',
+                actorUid: caller.uid,
+                orderId: decision.orderId,
+                orderNo: decision.orderNo,
+                approvedFeeYer: decision.approvedFeeYer,
+                verifiedWaybillOutlayYer: decision.verifiedWaybillOutlayYer,
+                status: 'success',
+                createdAt: nowIso,
+              }),
+            },
+          });
+        }
+
+        const commitRes = await fetch(`${base}:commit`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transaction, writes }),
+        });
+        if (!commitRes.ok) {
+          const errText = await commitRes.text();
+          throw new Error(`Waybill approval commit failed (${commitRes.status}): ${errText.slice(0, 200)}`);
+        }
+        return jsonResponse({ ok: true, ...decision }, 200, origin);
+      }
+
+      // ── 27) POST /settlements/run-daily (manual trigger for Cron job) ─────
+      if (pathname === '/settlements/run-daily') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isCallerActive(callerDoc)) return jsonResponse({ error: 'الحساب موقوف.' }, 403, origin);
+        const pRole = String(callerDoc?.role || '').trim().toLowerCase();
+        const roles = Array.isArray(callerDoc?.roles) ? callerDoc.roles.map((r) => String(r || '').trim().toLowerCase()) : [];
+        if (!['admin', 'manager', 'owner', 'accountant', 'accounting'].some((rv) => pRole === rv || roles.includes(rv))) {
+          return jsonResponse({ error: 'غير مصرح بتشغيل التسوية اليومية.' }, 403, origin);
+        }
+        const summary = await runDailyDriverSettlement(projectId, accessToken, true);
+        return jsonResponse({ ok: true, ...summary }, 200, origin);
+      }
+
       return jsonResponse({ error: 'Not Found' }, 404, origin);
     } catch (err) {
       return jsonResponse({
         error: 'حدث خطأ داخلي في خدمة المصادقة.',
         detail: String(err?.message || err).slice(0, 200),
       }, 500, origin);
+    }
+  },
+
+  async scheduled(event, env, ctx) {
+    const projectId = env.FIREBASE_PROJECT_ID || 'yemen-seloo-app';
+    let accessToken;
+    try {
+      accessToken = await getGoogleAccessToken(env);
+    } catch {
+      return;
+    }
+    const cronExpr = String(event?.cron || '');
+    if (cronExpr === '0 20 * * *') {
+      ctx.waitUntil(runDailyDriverSettlement(projectId, accessToken, false).catch(() => {}));
+    } else {
+      ctx.waitUntil(runHourlyNoResponseCheck(projectId, accessToken).catch(() => {}));
     }
   },
 };

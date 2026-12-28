@@ -7,6 +7,7 @@ import { HistoricalOrderForm } from '../historical_orders/HistoricalOrderForm';
 import { V3OperationsHub } from '../v3/V3OperationsHub';
 import {
   CurrencyRatesAdminScreen,
+  DriverFeesSettingsScreen,
   PhoneVerificationAdminScreen,
   SystemLimitsAdminScreen,
 } from './AdminConfigScreens';
@@ -15,6 +16,7 @@ import { BankRefundsScreen } from './BankRefundsScreen';
 import { CashSettlementsScreen } from './CashSettlementsScreen';
 import { CatalogApprovalScreen } from './CatalogApprovalScreen';
 import { CollectorPortalScreen } from './CollectorPortalScreen';
+import { DeliveryTasksTabsScreen } from './DeliveryTasksTabsScreen';
 import { CouponerWorkspaceScreen } from './CouponerWorkspaceScreen';
 import { MarketerWorkspaceScreen } from './MarketerWorkspaceScreen';
 import { SplitterWorkspaceScreen } from './SplitterWorkspaceScreen';
@@ -156,6 +158,10 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
               return <SortingAssignmentScreen />;
             case 'collectorPortal':
               return <CollectorPortalScreen profile={profile} />;
+            case 'deliveryTasksTabs':
+              return <DeliveryTasksTabsScreen />;
+            case 'driverFeesSettings':
+              return <DriverFeesSettingsScreen />;
             case 'couponerWorkspace':
               return <CouponerWorkspaceScreen profile={profile} />;
             case 'splitterWorkspace':

@@ -59,6 +59,7 @@ const SECTIONS: SidebarSection[] = [
       { key: 'phoneVerification', label: 'توثيق الهواتف', icon: <PhoneCall className="h-4 w-4" /> },
       { key: 'orderProfitability', label: 'ربحية الشحنات والطلبات', icon: <DollarSign className="h-4 w-4" /> },
       { key: 'catalogApproval', label: 'اعتماد الكتالوج', icon: <CheckCircle2 className="h-4 w-4" /> },
+      { key: 'driverFeesSettings', label: 'سياسة التوصيل وNPS', icon: <Sliders className="h-4 w-4" /> },
       { key: 'v3ops', label: 'مركز V3.1 (إدارة)', icon: <Layers className="h-4 w-4" /> },
     ],
   },
@@ -103,6 +104,7 @@ const SECTIONS: SidebarSection[] = [
       { key: 'masterShipments', label: 'الشحنات الموحدة', icon: <Package className="h-4 w-4" /> },
       { key: 'sortingAssignment', label: 'إسناد الفرز', icon: <ScanBarcode className="h-4 w-4" /> },
       { key: 'collectorPortal', label: 'بوابة المجمّع', icon: <ShoppingBag className="h-4 w-4" /> },
+      { key: 'deliveryTasksTabs', label: 'توصيل محلي / محافظات', icon: <Package className="h-4 w-4" /> },
     ],
   },
   {

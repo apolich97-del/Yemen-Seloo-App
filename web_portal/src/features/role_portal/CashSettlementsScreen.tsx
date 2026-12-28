@@ -12,11 +12,12 @@ import {
   where,
 } from 'firebase/firestore';
 import { CheckCircle2, RefreshCw, CreditCard } from 'lucide-react';
-import { getSparkFirebase } from '../v3/firebaseSparkClient';
+import { getCurrentFirebaseIdToken, getSparkFirebase } from '../v3/firebaseSparkClient';
 import {
   formatNumber,
   formatTimestampAr,
   isSafeProofImageUrl,
+  resolveAuthWorkerUrl,
   writeSecurityLog,
   type VerifiedStaffProfile,
 } from './rolePortalUtils';
@@ -26,9 +27,20 @@ interface SettlementRow {
   driverId: string;
   orderIds: string[];
   totalCollectedYer: number;
+  netHandoverAmount?: number;
   receiptImageUrl: string;
   status: string;
   createdAt?: unknown;
+}
+
+interface PendingWaybillRow {
+  id: string;
+  orderNo: string;
+  shippingOffice: string;
+  shippingWaybill: string;
+  govDropoffWaybillFeeYer: number;
+  waybillProofUrl: string;
+  waybillPaidFromCustody: boolean;
 }
 
 interface CashSettlementsScreenProps {
@@ -41,6 +53,8 @@ export const CashSettlementsScreen: React.FC<CashSettlementsScreenProps> = ({
   onOpenDebts,
 }) => {
   const [rows, setRows] = useState<SettlementRow[]>([]);
+  const [pendingWaybills, setPendingWaybills] = useState<PendingWaybillRow[]>([]);
+  const [wbMsg, setWbMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
@@ -177,8 +191,147 @@ export const CashSettlementsScreen: React.FC<CashSettlementsScreenProps> = ({
     }
   };
 
+
+  const loadPendingWaybills = useCallback(async () => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    try {
+      const snap = await getDocs(
+        query(
+          collection(fb.db, 'orders'),
+          where('waybillApprovalStatus', '==', 'pending_waybill_approval'),
+          limit(25),
+        ),
+      );
+      setPendingWaybills(
+        snap.docs.map((d) => {
+          const x = d.data();
+          return {
+            id: d.id,
+            orderNo: String(x.orderNo || d.id),
+            shippingOffice: String(x.shippingOffice || ''),
+            shippingWaybill: String(x.shippingWaybill || ''),
+            govDropoffWaybillFeeYer: Number(x.govDropoffWaybillFeeYer ?? 0),
+            waybillProofUrl: String(x.waybillProofUrl || x.proofImageUrl || ''),
+            waybillPaidFromCustody: x.waybillPaidFromCustody === true,
+          };
+        }),
+      );
+    } catch {
+      // Ignore if index or empty
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPendingWaybills();
+  }, [loadPendingWaybills]);
+
+  const handleWaybillDecision = async (wb: PendingWaybillRow, action: 'approve' | 'reject') => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    const token = await getCurrentFirebaseIdToken();
+    if (!token) return;
+    setBusyId(wb.id);
+    setWbMsg('');
+    try {
+      const workerUrl = await resolveAuthWorkerUrl(fb.db);
+      const res = await fetch(`${workerUrl}/settlements/approve-waybill`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: wb.id,
+          action,
+          approvedFeeYer: wb.govDropoffWaybillFeeYer,
+          rejectReason: action === 'reject' ? 'صورة البوليصة أو المبلغ غير مطابق' : '',
+        }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(payload.error || `فشل الإجراء (${res.status})`);
+      setWbMsg(action === 'approve' ? `تم اعتماد بوليصة #${wb.orderNo} وخصمها من الأرباح.` : `تم رفض بوليصة #${wb.orderNo}.`);
+      await loadPendingWaybills();
+    } catch (e) {
+      setWbMsg(String((e as Error)?.message || 'تعذّر تنفيذ القرار'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRunDailySettlement = async () => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    const token = await getCurrentFirebaseIdToken();
+    if (!token) return;
+    setBusyId('__daily__');
+    setWbMsg('');
+    try {
+      const workerUrl = await resolveAuthWorkerUrl(fb.db);
+      const res = await fetch(`${workerUrl}/settlements/run-daily`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const payload = (await res.json().catch(() => ({}))) as { driverCount?: number; error?: string };
+      if (!res.ok) throw new Error(payload.error || `فشل التشغيل (${res.status})`);
+      setWbMsg(`تم تشغيل التسوية اليومية (${payload.driverCount ?? 0} مندوب).`);
+    } catch (e) {
+      setWbMsg(String((e as Error)?.message || 'تعذّر تشغيل التسوية اليومية'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/20 p-3">
+        <div className="text-xs font-black text-amber-900 dark:text-amber-200">
+          بوالص مكاتب الشحن بانتظار الاعتماد: {pendingWaybills.length}
+        </div>
+        <button
+          type="button"
+          disabled={busyId === '__daily__'}
+          onClick={() => void handleRunDailySettlement()}
+          className="rounded-xl bg-amber-700 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+        >
+          {busyId === '__daily__' ? 'جارٍ التشغيل...' : 'تشغيل التسوية اليومية الآن'}
+        </button>
+      </div>
+      {wbMsg && (
+        <div className="rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs font-bold">{wbMsg}</div>
+      )}
+      {pendingWaybills.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {pendingWaybills.map((wb) => (
+            <div key={wb.id} className="rounded-2xl border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 p-3 space-y-2 text-xs">
+              <div className="font-black">طلب #{wb.orderNo} — {wb.shippingOffice || 'مكتب شحن'}</div>
+              <div className="text-[11px] text-slate-500">
+                البوليصة: <span className="font-mono">{wb.shippingWaybill || '—'}</span> · المبلغ: <strong>{formatNumber(wb.govDropoffWaybillFeeYer, 0)} ر.ي</strong>
+                {wb.waybillPaidFromCustody ? ' (من عهدة المندوب)' : ''}
+              </div>
+              {isSafeProofImageUrl(wb.waybillProofUrl) && (
+                <img src={wb.waybillProofUrl} alt="بوليصة الشحن" className="w-full h-32 object-contain rounded-xl border border-slate-200" />
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={busyId === wb.id}
+                  onClick={() => void handleWaybillDecision(wb, 'approve')}
+                  className="flex-1 rounded-lg bg-emerald-600 text-white py-1.5 font-bold disabled:opacity-50"
+                >
+                  اعتماد وخصم من الأرباح
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === wb.id}
+                  onClick={() => void handleWaybillDecision(wb, 'reject')}
+                  className="flex-1 rounded-lg border border-rose-300 text-rose-700 py-1.5 font-bold disabled:opacity-50"
+                >
+                  رفض
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-lg font-black">التسويات النقدية للمناديب</h1>
@@ -239,6 +392,11 @@ export const CashSettlementsScreen: React.FC<CashSettlementsScreenProps> = ({
                   {formatNumber(row.totalCollectedYer, 0)} YER
                 </div>
               </div>
+              {typeof row.netHandoverAmount === 'number' && row.netHandoverAmount < 0 && (
+                <div className="rounded-xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 px-3 py-1.5 text-[11px] font-black text-teal-800 dark:text-teal-200">
+                  مستحق للمندوب من الشركة: {formatNumber(Math.abs(row.netHandoverAmount), 0)} ر.ي
+                </div>
+              )}
               {isSafeProofImageUrl(row.receiptImageUrl) && (
                 <img
                   src={row.receiptImageUrl}

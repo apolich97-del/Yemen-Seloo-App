@@ -1,0 +1,54 @@
+name: Deploy Free Cloudflare Email Worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'cloudflare/email_core.mjs'
+      - 'cloudflare/email_worker.js'
+      - 'cloudflare/wrangler-email.toml'
+      - 'cloudflare/test/email_worker.test.mjs'
+      - '.github/workflows/deploy-email-worker.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  deploy_email_worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install dependencies & run email_worker tests
+        working-directory: cloudflare
+        run: |
+          npm install --no-audit --no-fund
+          node --check email_worker.js
+          node --check email_core.mjs
+          node --test test/email_worker.test.mjs
+      - name: Deploy Email Worker (Brevo)
+        working-directory: cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+          NPS_HMAC_SECRET: ${{ secrets.NPS_HMAC_SECRET }}
+        run: |
+          set +x
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN غير مضاف في GitHub Secrets — تم تخطي نشر email_worker."
+            exit 0
+          fi
+          npx wrangler deploy --config wrangler-email.toml
+          if [ -n "${BREVO_API_KEY:-}" ]; then
+            printf '%s' "$BREVO_API_KEY" | npx wrangler secret put BREVO_API_KEY --config wrangler-email.toml
+          else
+            echo "::warning::BREVO_API_KEY غير مضاف في GitHub Secrets — سيعمل email_worker بوضع التخطي الصامت (brevo_not_configured)."
+          fi
+          if [ -n "${NPS_HMAC_SECRET:-}" ]; then
+            printf '%s' "$NPS_HMAC_SECRET" | npx wrangler secret put NPS_HMAC_SECRET --config wrangler-email.toml
+          else
+            echo "::warning::NPS_HMAC_SECRET غير مضاف في GitHub Secrets."
+          fi

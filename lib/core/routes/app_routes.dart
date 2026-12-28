@@ -35,6 +35,8 @@ import '../../features/support/data/support_service.dart';
 import '../../features/guide/interactive_guide.dart';
 import '../../features/guide/staff_guide_screen.dart';
 import '../../features/guide/my_warnings_directives_screen.dart';
+import '../../features/orders/driver_earnings_screen.dart';
+import '../../features/admin/driver_fees_settings_screen.dart';
 import '../theme/theme_controller.dart';
 import '../services/pricing_service.dart';
 import '../services/settings_service.dart';
@@ -59,6 +61,8 @@ class AppRoutes {
   static const admin = '/admin';
   static const staffGuides = '/staff-guides';
   static const myWarningsDirectives = '/my-warnings-directives';
+  static const driverEarnings = '/driver-earnings';
+  static const driverFeesSettings = '/driver-fees-settings';
   static const notifications = '/notifications';
   static const appPriceMatch = '/app-price-match';
   static const policies = '/policies';
@@ -131,6 +135,8 @@ class AppPages {
     GetPage(name: AppRoutes.admin, page: () => const AdminShell()),
     GetPage(name: AppRoutes.staffGuides, page: () => const StaffGuideScreen(standalone: true)),
     GetPage(name: AppRoutes.myWarningsDirectives, page: () => const MyWarningsDirectivesScreen()),
+    GetPage(name: AppRoutes.driverEarnings, page: () => const DriverEarningsScreen()),
+    GetPage(name: AppRoutes.driverFeesSettings, page: () => const DriverFeesSettingsScreen()),
     GetPage(name: AppRoutes.notifications, page: () => const NotificationsScreen()),
     GetPage(name: AppRoutes.appPriceMatch, page: () => const AppPriceMatchScreen()),
     GetPage(name: AppRoutes.policies, page: () => const PoliciesScreen()),

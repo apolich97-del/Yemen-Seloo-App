@@ -1,0 +1,11 @@
+name = "yemen-seloo-email"
+main = "email_worker.js"
+compatibility_date = "2024-11-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "yemen-seloo-app"
+SENDER_EMAIL = "noreply@yemenseloo.com"
+SENDER_NAME = "يمن سيلو"
+
+[triggers]
+crons = ["0 20 * * *"]

@@ -17,6 +17,10 @@ import {
   extractMarketerItemsFromOrder,
   evaluateSyncPendingMarketerCommissions,
   evaluateClaimMarketerCommissions,
+  evaluateDeliveryFeePolicy,
+  computeDriverSettlement,
+  evaluateLostFreeDeliveryPenalty,
+  evaluateApproveWaybill,
   evaluateSoftDeleteOrder,
   evaluateIssueWarning,
   evaluateSendDirective,
@@ -755,4 +759,68 @@ test('IMP-ORDER-V14.9.4B-2b: marketer commission attribution, 24h window & cance
   assert.equal(claimRes.toCancel.length, 1);
   assert.equal(claimRes.toCancel[0].commId, 'ord_canc_mkt_1');
   assert.equal(claimRes.skipped.length, 2);
+});
+
+
+test('IMP-ORDER-V14.9.4D.1a: delivery policy (no 4 SAR/piece), lostFreeDelivery, waybill approval & settlement', () => {
+  // 1) Local >= 300 SAR => auto free delivery; own bike = 1000, company bike = 0
+  const localFreeOwn = evaluateDeliveryFeePolicy({ shippingMode: 'local', subtotalSar: 320, bikeOwnership: 'own' });
+  assert.equal(localFreeOwn.customerFreeDelivery, true);
+  assert.equal(localFreeOwn.driverDeliveryFeeLocal, 1000);
+
+  const localFreeCompany = evaluateDeliveryFeePolicy({ shippingMode: 'gov_courier', subtotalSar: 320, bikeOwnership: 'company' });
+  assert.equal(localFreeCompany.customerFreeDelivery, true);
+  assert.equal(localFreeCompany.driverDeliveryFeeLocal, 0);
+
+  // 2) gov_office NEVER gets automatic free delivery!
+  const officeNoAuto = evaluateDeliveryFeePolicy({ shippingMode: 'gov_office', subtotalSar: 900, bikeOwnership: 'own' });
+  assert.equal(officeNoAuto.customerFreeDelivery, false);
+  assert.equal(officeNoAuto.driverDeliveryFeeLocal, 1000);
+
+  // 3) cs_manager cannot waive gov_office fee; admin can
+  assert.equal(
+    evaluateDeliveryFeePolicy({ shippingMode: 'gov_office', manualFreeByRole: 'cs_manager', freeDeliveryReason: 'عميل مميز جداً' }).status,
+    403,
+  );
+  assert.equal(
+    evaluateDeliveryFeePolicy({ shippingMode: 'gov_office', manualFreeByRole: 'admin', freeDeliveryReason: 'طلب كبير بقرار الإدارة' }).customerFreeDelivery,
+    true,
+  );
+
+  // 4) Office drop-off by driver = 0 Yer ALWAYS
+  const dropoff = evaluateDeliveryFeePolicy({ shippingMode: 'gov_office', isDriverOfficeDropoff: true, bikeOwnership: 'own' });
+  assert.equal(dropoff.driverDeliveryFeeLocal, 0);
+  assert.equal(dropoff.driverDeliveryFeeReason, 'shipping_office_dropoff_free');
+
+  // 5) lostFreeDelivery on 100% paid free order adds 1000 Yer immediately to remainingLocal
+  const pen = evaluateLostFreeDeliveryPenalty({
+    orderData: { shippingMode: 'local', deliveryFeeSar: 0, remainingLocal: 0, lostFreeDelivery: false, deferralHistory: [] },
+    reason: 'postponed_after_departure',
+    nowIso: '2026-12-27T18:00:00.000Z',
+  });
+  assert.equal(pen.applies, true);
+  assert.equal(pen.lostFreeDelivery, true);
+  assert.equal(pen.newRemainingLocal, 1000);
+  assert.equal(pen.deferralHistory.length, 1);
+
+  // 6) Negative netHandoverAmount clearly reports companyOwesDriver
+  const stl = computeDriverSettlement({ collectedLocal: 500, driverDeliveryFeesTotal: 2000, verifiedWaybillOutlayYer: 1500 });
+  assert.equal(stl.netHandoverAmount, -3000);
+  assert.equal(stl.companyOwesDriver, true);
+  assert.equal(stl.companyOwesAmountYer, 3000);
+
+  // 7) Waybill approval: driver/cs blocked (403), accountant allowed
+  const pendingOrder = {
+    orderNo: 'YS-777',
+    waybillApprovalStatus: 'pending_waybill_approval',
+    govDropoffWaybillFeeYer: 1500,
+    waybillPaidFromCustody: true,
+    shippingOffice: 'البركة',
+    shippingWaybill: 'WB-123',
+    waybillProofUrl: 'https://proofs.example/wb.webp',
+  };
+  assert.equal(evaluateApproveWaybill({ callerUid: 'd1', callerDoc: { role: 'driver', isActive: true }, orderId: 'o1', orderData: pendingOrder }).status, 403);
+  const okWb = evaluateApproveWaybill({ callerUid: 'acc1', callerDoc: { role: 'accountant', isActive: true }, orderId: 'o1', orderData: pendingOrder, action: 'approve', approvedFeeYer: 1500 });
+  assert.equal(okWb.ok, true);
+  assert.equal(okWb.verifiedWaybillOutlayYer, 1500);
 });

@@ -292,3 +292,128 @@ export const PhoneVerificationAdminScreen: React.FC<{ profile: VerifiedStaffProf
     </div>
   );
 };
+
+
+export const DriverFeesSettingsScreen: React.FC = () => {
+  const [baseDeliveryFeeLocal, setBaseDeliveryFeeLocal] = useState('1000');
+  const [freeOwnBikeLocal, setFreeOwnBikeLocal] = useState('1000');
+  const [freeCompanyBikeLocal, setFreeCompanyBikeLocal] = useState('0');
+  const [maxCsDeliveryIncreaseYer, setMaxCsDeliveryIncreaseYer] = useState('3000');
+  const [freeDeliveryThresholdSar, setFreeDeliveryThresholdSar] = useState('300');
+  const [enableFreeDeliveryThreshold, setEnableFreeDeliveryThreshold] = useState(true);
+  const [delayMinutes, setDelayMinutes] = useState('60');
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    void (async () => {
+      try {
+        const [drvSnap, npsSnap] = await Promise.all([
+          getDoc(doc(fb.db, 'app_config', 'driver_settings')),
+          getDoc(doc(fb.db, 'app_config', 'nps_settings')),
+        ]);
+        const fees = (drvSnap.data()?.deliveryFees ?? {}) as Record<string, unknown>;
+        if (fees.baseDeliveryFeeLocal != null) setBaseDeliveryFeeLocal(String(fees.baseDeliveryFeeLocal));
+        if (fees.freeOwnBikeLocal != null) setFreeOwnBikeLocal(String(fees.freeOwnBikeLocal));
+        if (fees.freeCompanyBikeLocal != null) setFreeCompanyBikeLocal(String(fees.freeCompanyBikeLocal));
+        if (fees.maxCsDeliveryIncreaseYer != null) setMaxCsDeliveryIncreaseYer(String(fees.maxCsDeliveryIncreaseYer));
+        if (fees.freeDeliveryThresholdSar != null) setFreeDeliveryThresholdSar(String(fees.freeDeliveryThresholdSar));
+        setEnableFreeDeliveryThreshold(fees.enableFreeDeliveryThreshold !== false);
+        if (npsSnap.data()?.delayMinutes != null) setDelayMinutes(String(npsSnap.data()?.delayMinutes));
+      } catch {
+        // Keep defaults
+      }
+    })();
+  }, []);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    setSaving(true);
+    setMsg('');
+    setErr('');
+    try {
+      await Promise.all([
+        setDoc(
+          doc(fb.db, 'app_config', 'driver_settings'),
+          {
+            deliveryFees: {
+              baseDeliveryFeeLocal: Number(baseDeliveryFeeLocal) || 1000,
+              freeOwnBikeLocal: Number(freeOwnBikeLocal) || 1000,
+              freeCompanyBikeLocal: Number(freeCompanyBikeLocal) || 0,
+              maxCsDeliveryIncreaseYer: Number(maxCsDeliveryIncreaseYer) || 3000,
+              freeDeliveryThresholdSar: Number(freeDeliveryThresholdSar) || 300,
+              enableFreeDeliveryThreshold,
+            },
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+        setDoc(
+          doc(fb.db, 'app_config', 'nps_settings'),
+          {
+            delayMinutes: Math.max(0, Number(delayMinutes) || 60),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      ]);
+      setMsg('تم حفظ سياسة التوصيل ومهلة تقييم NPS بنجاح.');
+    } catch (e2) {
+      setErr(String((e2 as Error)?.message || 'تعذّر الحفظ'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSave} className="space-y-4 max-w-2xl">
+      <div>
+        <h1 className="text-lg font-black">سياسة التوصيل وNPS (الإدارة العليا)</h1>
+        <p className="text-xs text-slate-500 mt-0.5">
+          سياسة موحّدة بالريال اليمني للشمال والجنوب — التوصيل المجاني التلقائي لا يشمل مكاتب الشحن (gov_office).
+        </p>
+      </div>
+      {err && <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700">{err}</div>}
+      {msg && <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-bold text-emerald-700">{msg}</div>}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-xs">
+        <label className="space-y-1 font-bold">
+          <span>رسوم التوصيل الأساسية الموحدة (ر.ي)</span>
+          <input type="number" className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2" value={baseDeliveryFeeLocal} onChange={(e) => setBaseDeliveryFeeLocal(e.target.value)} />
+        </label>
+        <label className="space-y-1 font-bold">
+          <span>أجر المندوب للمجاني — دراجة خاصة (ر.ي)</span>
+          <input type="number" className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2" value={freeOwnBikeLocal} onChange={(e) => setFreeOwnBikeLocal(e.target.value)} />
+        </label>
+        <label className="space-y-1 font-bold">
+          <span>أجر المندوب للمجاني — دراجة الشركة (ر.ي)</span>
+          <input type="number" className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2" value={freeCompanyBikeLocal} onChange={(e) => setFreeCompanyBikeLocal(e.target.value)} />
+        </label>
+        <label className="space-y-1 font-bold">
+          <span>الحد الأقصى لزيادة خدمة العملاء (ر.ي)</span>
+          <input type="number" className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2" value={maxCsDeliveryIncreaseYer} onChange={(e) => setMaxCsDeliveryIncreaseYer(e.target.value)} />
+        </label>
+        <label className="space-y-1 font-bold">
+          <span>حد التوصيل المجاني التلقائي (ر.س)</span>
+          <input type="number" className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2" value={freeDeliveryThresholdSar} onChange={(e) => setFreeDeliveryThresholdSar(e.target.value)} />
+        </label>
+        <label className="space-y-1 font-bold">
+          <span>مهلة ظهور تقييم NPS بعد التسليم (دقيقة)</span>
+          <input type="number" className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2" value={delayMinutes} onChange={(e) => setDelayMinutes(e.target.value)} />
+        </label>
+        <label className="sm:col-span-2 flex items-center gap-2 font-bold pt-1">
+          <input type="checkbox" checked={enableFreeDeliveryThreshold} onChange={(e) => setEnableFreeDeliveryThreshold(e.target.checked)} />
+          تفعيل التوصيل المجاني التلقائي لـ local وgov_courier فقط
+        </label>
+      </div>
+      <button type="submit" disabled={saving} className="inline-flex items-center gap-1.5 rounded-xl bg-violet-700 text-white px-5 py-2 text-xs font-black disabled:opacity-60">
+        <Save className="h-4 w-4" />
+        {saving ? 'جارٍ الحفظ...' : 'حفظ الإعدادات'}
+      </button>
+    </form>
+  );
+};

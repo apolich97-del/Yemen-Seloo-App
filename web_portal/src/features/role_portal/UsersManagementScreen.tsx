@@ -48,6 +48,7 @@ interface UserRow {
   role: string;
   roles: string[];
   bikeOwnership: 'own' | 'company' | '';
+  bikePlateNumber: string;
   customerTier: string;
   isScannerUnlocked: boolean;
   totalPurchasedSar: number;
@@ -76,6 +77,7 @@ function mapUserDoc(uid: string, d: Record<string, unknown>): UserRow {
       d.bikeOwnership === 'own' || d.bikeOwnership === 'company'
         ? d.bikeOwnership
         : '',
+    bikePlateNumber: String(d.bikePlateNumber ?? ''),
     customerTier: String(d.customerTier ?? 'regular'),
     isScannerUnlocked: d.isScannerUnlocked === true,
     totalPurchasedSar: Number(d.totalPurchasedSar ?? 0),
@@ -100,6 +102,7 @@ export const UsersManagementScreen: React.FC<UsersManagementScreenProps> = ({
   const [tempPins, setTempPins] = useState<Record<string, { pin: string; phone: string; expiresInSec: number }>>({});
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [bikeFilter, setBikeFilter] = useState<'all' | 'own' | 'company' | 'unset'>('all');
+  const [plateDrafts, setPlateDrafts] = useState<Record<string, string>>({});
 
   const canSeeVerifyCode = profile.isAdmin || profile.isCs;
 
@@ -335,6 +338,46 @@ export const UsersManagementScreen: React.FC<UsersManagementScreenProps> = ({
     }
   };
 
+  const handleUpdateBikePlate = async (row: UserRow) => {
+    if (!profile.isAdmin) return;
+    const fb = getSparkFirebase();
+    if (!fb) return;
+    const nextPlate = (plateDrafts[row.uid] ?? row.bikePlateNumber).trim();
+    setBusyUid(row.uid);
+    setError('');
+    setMessage('');
+    try {
+      await updateDoc(doc(fb.db, 'users', row.uid), {
+        bikePlateNumber: nextPlate,
+        bikePlateNumberUpdatedAt: serverTimestamp(),
+        bikePlateNumberUpdatedBy: profile.uid,
+        updatedAt: serverTimestamp(),
+      });
+      await writeSecurityLog(fb.db, {
+        type: 'bike_plate_updated',
+        actorUid: profile.uid,
+        uid: row.uid,
+        details: {
+          previousValue: row.bikePlateNumber || null,
+          bikePlateNumber: nextPlate || null,
+          role: row.role,
+        },
+      });
+      setRows((prev) =>
+        prev.map((r) => (r.uid === row.uid ? { ...r, bikePlateNumber: nextPlate } : r)),
+      );
+      setMessage(
+        nextPlate
+          ? `تم تحديث رقم لوحة دراجة ${row.name}: ${nextPlate}.`
+          : `تم مسح رقم لوحة دراجة ${row.name}.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحديث رقم لوحة الدراجة');
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
   const isCourierOrDriver = (r: UserRow) =>
     r.role === 'courier' ||
     r.role === 'driver' ||
@@ -531,6 +574,25 @@ export const UsersManagementScreen: React.FC<UsersManagementScreenProps> = ({
                       <option value="own">دراجة خاصة بالمندوب (own)</option>
                       <option value="company">دراجة تابعة للشركة (company)</option>
                     </select>
+                    <span className="font-bold mr-2">رقم اللوحة:</span>
+                    <input
+                      type="text"
+                      value={plateDrafts[row.uid] ?? row.bikePlateNumber}
+                      disabled={busyUid === row.uid}
+                      onChange={(e) =>
+                        setPlateDrafts((prev) => ({ ...prev, [row.uid]: e.target.value }))
+                      }
+                      placeholder="مثال: 12345 أ ب"
+                      className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-mono w-32"
+                    />
+                    <button
+                      type="button"
+                      disabled={busyUid === row.uid}
+                      onClick={() => void handleUpdateBikePlate(row)}
+                      className="rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-2.5 py-1 text-[11px] font-bold disabled:opacity-50"
+                    >
+                      حفظ اللوحة
+                    </button>
                   </div>
                 )}
               </div>

@@ -161,6 +161,20 @@ class ProfileScreen extends StatelessWidget {
                       icon: const Icon(Icons.warning_amber_outlined),
                       label: const Text('إنذاراتي وتعاميمي'),
                     ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () => Get.toNamed(AppRoutes.driverEarnings),
+                      icon: const Icon(Icons.account_balance_wallet_outlined),
+                      label: const Text('مستحقاتي (المندوب)'),
+                    ),
+                    if (auth.isManager) ...[
+                      const SizedBox(height: 6),
+                      OutlinedButton.icon(
+                        onPressed: () => Get.toNamed(AppRoutes.driverFeesSettings),
+                        icon: const Icon(Icons.local_shipping_outlined),
+                        label: const Text('سياسة التوصيل وNPS'),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -280,6 +294,20 @@ class ProfileScreen extends StatelessWidget {
                       icon: const Icon(Icons.warning_amber_outlined),
                       label: const Text('إنذاراتي وتعاميمي'),
                     ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () => Get.toNamed(AppRoutes.driverEarnings),
+                      icon: const Icon(Icons.account_balance_wallet_outlined),
+                      label: const Text('مستحقاتي (المندوب)'),
+                    ),
+                    if (auth.isManager) ...[
+                      const SizedBox(height: 6),
+                      OutlinedButton.icon(
+                        onPressed: () => Get.toNamed(AppRoutes.driverFeesSettings),
+                        icon: const Icon(Icons.local_shipping_outlined),
+                        label: const Text('سياسة التوصيل وNPS'),
+                      ),
+                    ],
                   ],
                 ),
               ),

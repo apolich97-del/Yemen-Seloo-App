@@ -37,6 +37,8 @@ export type RolePortalScreenKey =
   | 'uploaderWorkspace'
   | 'marketerWorkspace'
   | 'catalogApproval'
+  | 'driverFeesSettings'
+  | 'deliveryTasksTabs'
   | 'v3ops';
 
 export interface VerifiedStaffProfile {
@@ -160,6 +162,7 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'phoneVerification':
     case 'orderProfitability':
     case 'catalogApproval':
+    case 'driverFeesSettings':
     case 'v3ops':
       return 'admin';
     case 'receiptsApproval':
@@ -181,6 +184,7 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'masterShipments':
     case 'sortingAssignment':
     case 'collectorPortal':
+    case 'deliveryTasksTabs':
       return 'ops';
     case 'couponerWorkspace':
       return 'couponer';
@@ -199,7 +203,7 @@ export function canAccessScreen(
 ): boolean {
   if (!profile || !profile.isActive) return false;
   if (profile.isAdmin) return true;
-  if (screen === 'orderProfitability' || screen === 'catalogApproval' || screen === 'v3ops') {
+  if (screen === 'orderProfitability' || screen === 'catalogApproval' || screen === 'driverFeesSettings' || screen === 'v3ops') {
     return false;
   }
   if (screen === 'staffGuides') {
@@ -352,6 +356,7 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   accounting_expense_created: 'إضافة مصروف محاسبي',
   accounting_expense_updated: 'تعديل مصروف محاسبي',
   bike_ownership_updated: 'تحديث ملكية دراجة المندوب',
+  bike_plate_updated: 'تحديث رقم لوحة دراجة المندوب',
   coupon_updated: 'تحديث كوبون افتراضي',
   account_coupon_updated: 'تحديث كوبون حساب شي إن',
   batch_claimed: 'استلام دفعة شراء من المقسّم',
@@ -359,6 +364,10 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   batch_ordered: 'رفع دفعة شراء وإدخال GSH',
   catalog_approved: 'اعتماد منتج في الكتالوج وتحديد الهامش',
   marketer_commission_claimed: 'تحويل أرباح مسوّق للمحفظة بعد 24 ساعة',
+  waybill_approved: 'اعتماد بوليصة مكتب شحن وخصمها من الأرباح',
+  waybill_rejected: 'رفض بوليصة مكتب شحن',
+  free_delivery_override: 'منح توصيل مجاني استثنائي',
+  nps_auto_complaint: 'شكوى تلقائية من تقييم NPS منخفض',
 };
 
 export const CANCELLATION_CHANNEL_LABELS: Record<string, string> = {

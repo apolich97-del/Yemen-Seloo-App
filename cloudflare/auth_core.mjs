@@ -1913,3 +1913,198 @@ export function evaluateClaimMarketerCommissions({
 
   return { ok: true, toCredit, toCancel, skipped };
 }
+
+
+// ── IMP-ORDER-V14.9.4D.1a: Delivery Policy, Waybill Approval & Settlement ─────
+export const DEFAULT_DRIVER_SETTINGS = {
+  baseDeliveryFeeLocal: 1000,
+  freeOwnBikeLocal: 1000,
+  freeCompanyBikeLocal: 0,
+  maxCsDeliveryIncreaseYer: 3000,
+  freeDeliveryThresholdSar: 300,
+  enableFreeDeliveryThreshold: true,
+};
+
+export function evaluateDeliveryFeePolicy({
+  shippingMode = 'local',
+  subtotalSar = 0,
+  isDriverOfficeDropoff = false,
+  bikeOwnership = 'own',
+  driverSettings = DEFAULT_DRIVER_SETTINGS,
+  manualFreeByRole = '',
+  freeDeliveryReason = '',
+}) {
+  const cfg = { ...DEFAULT_DRIVER_SETTINGS, ...(driverSettings || {}) };
+  const mode = String(shippingMode || 'local').trim().toLowerCase();
+  const normalizedMode = mode === 'home' ? 'local' : mode;
+  const isOffice = normalizedMode === 'gov_office';
+
+  // Option A locked: NO 4 SAR/piece commission for driver ever!
+  // Office drop-off by city driver = 0 Yer.
+  if (isDriverOfficeDropoff) {
+    return {
+      ok: true,
+      customerFreeDelivery: false,
+      driverDeliveryFeeLocal: 0,
+      driverDeliveryFeeReason: 'shipping_office_dropoff_free',
+    };
+  }
+
+  let customerFreeDelivery = false;
+  let driverDeliveryFeeReason = 'base_delivery_fee';
+
+  const thresholdMet =
+    cfg.enableFreeDeliveryThreshold !== false &&
+    Number(subtotalSar) >= Number(cfg.freeDeliveryThresholdSar || 300);
+
+  if (thresholdMet && !isOffice) {
+    customerFreeDelivery = true;
+    driverDeliveryFeeReason = 'auto_free_threshold';
+  }
+
+  const mRole = String(manualFreeByRole || '').trim().toLowerCase();
+  if (mRole) {
+    const cleanReason = String(freeDeliveryReason || '').trim();
+    if (cleanReason.length < 5 || cleanReason.length > 500) {
+      return { ok: false, status: 400, error: 'سبب التوصيل المجاني الاستثنائي مطلوب (5–500 حرف).' };
+    }
+    if (isOffice && !['admin', 'manager', 'owner'].includes(mRole)) {
+      return { ok: false, status: 403, error: 'إعفاء مكاتب الشحن محصور بالمدير الأعلى فقط.' };
+    }
+    if (!isOffice && !['admin', 'manager', 'owner', 'cs_manager'].includes(mRole)) {
+      return { ok: false, status: 403, error: 'التوصيل المجاني اليدوي متاح للمدير أو مشرف خدمة العملاء فقط.' };
+    }
+    customerFreeDelivery = true;
+    driverDeliveryFeeReason = isOffice ? 'admin_exception_office_free' : 'manual_free_delivery';
+  }
+
+  const driverDeliveryFeeLocal = customerFreeDelivery
+    ? (bikeOwnership === 'company' ? Number(cfg.freeCompanyBikeLocal || 0) : Number(cfg.freeOwnBikeLocal ?? 1000))
+    : Number(cfg.baseDeliveryFeeLocal ?? 1000);
+
+  return {
+    ok: true,
+    customerFreeDelivery,
+    driverDeliveryFeeLocal: Math.max(0, Math.min(5000, Math.round(driverDeliveryFeeLocal))),
+    driverDeliveryFeeReason,
+  };
+}
+
+export function computeDriverSettlement({
+  collectedLocal = 0,
+  driverDeliveryFeesTotal = 0,
+  verifiedWaybillOutlayYer = 0,
+}) {
+  const c = roundMoney2(collectedLocal);
+  const f = roundMoney2(driverDeliveryFeesTotal);
+  const w = roundMoney2(verifiedWaybillOutlayYer);
+  const netHandoverAmount = roundMoney2(c - f - w);
+  return {
+    collectedLocal: c,
+    driverDeliveryFeesTotal: f,
+    verifiedWaybillOutlayYer: w,
+    netHandoverAmount,
+    companyOwesDriver: netHandoverAmount < 0,
+    companyOwesAmountYer: netHandoverAmount < 0 ? roundMoney2(Math.abs(netHandoverAmount)) : 0,
+  };
+}
+
+export function evaluateLostFreeDeliveryPenalty({
+  orderData,
+  driverSettings = DEFAULT_DRIVER_SETTINGS,
+  reason = 'postponed_after_departure',
+  nowIso = new Date().toISOString(),
+}) {
+  if (!orderData) return { applies: false };
+  const mode = String(orderData.shippingMode || 'local').trim().toLowerCase();
+  const isLocalOrCourier = mode === 'local' || mode === 'home' || mode === 'gov_courier';
+  const isFree = Number(orderData.deliveryFeeSar || 0) === 0;
+  if (!isLocalOrCourier || !isFree || orderData.lostFreeDelivery === true) {
+    return { applies: false };
+  }
+  const feeYer = Math.max(0, Number(driverSettings?.baseDeliveryFeeLocal ?? 1000));
+  const currentRemaining = roundMoney2(Number(orderData.remainingLocal) || 0);
+  const newRemaining = roundMoney2(currentRemaining + feeYer);
+  const prevHistory = Array.isArray(orderData.deferralHistory) ? orderData.deferralHistory : [];
+  return {
+    applies: true,
+    lostFreeDelivery: true,
+    penaltyYer: feeYer,
+    newRemainingLocal: newRemaining,
+    deferralHistory: [
+      ...prevHistory,
+      {
+        at: nowIso,
+        reason,
+        penaltyYer: feeYer,
+        lostFreeDelivery: true,
+      },
+    ],
+  };
+}
+
+export function evaluateApproveWaybill({
+  callerUid,
+  callerDoc,
+  orderId,
+  orderData,
+  action = 'approve',
+  approvedFeeYer = 0,
+  rejectReason = '',
+}) {
+  const cleanUid = safeDocIdSegment(callerUid);
+  const cleanOrderId = safeDocIdSegment(orderId);
+  if (!cleanUid || !callerDoc) return { ok: false, status: 403, error: 'الحساب غير موجود.' };
+  if (callerDoc.isActive === false || callerDoc.isTemporarilySuspended === true) {
+    return { ok: false, status: 403, error: 'الحساب موقوف حالياً.' };
+  }
+  const primaryRole = String(callerDoc.role || '').trim().toLowerCase();
+  const roles = Array.isArray(callerDoc.roles)
+    ? callerDoc.roles.map((r) => String(r || '').trim().toLowerCase())
+    : [];
+  const allowed = ['admin', 'manager', 'owner', 'accountant', 'accounting'];
+  const isAuthorized = allowed.some((roleVal) => primaryRole === roleVal || roles.includes(roleVal));
+  if (!isAuthorized) {
+    return { ok: false, status: 403, error: 'اعتماد بوليصة مكتب الشحن محصور بالمحاسب أو المدير فقط.' };
+  }
+  if (!cleanOrderId || !orderData) return { ok: false, status: 404, error: 'الطلب غير موجود.' };
+  if (String(orderData.waybillApprovalStatus || '') !== 'pending_waybill_approval') {
+    return { ok: false, status: 409, error: 'هذا الطلب ليس بانتظار اعتماد بوليصة مكتب الشحن.' };
+  }
+
+  const normalizedAction = String(action || 'approve').trim().toLowerCase();
+  if (normalizedAction === 'reject') {
+    const cleanReason = String(rejectReason || '').trim();
+    if (cleanReason.length < 5) {
+      return { ok: false, status: 400, error: 'أدخل سبب رفض البوليصة (5 أحرف على الأقل).' };
+    }
+    return {
+      ok: true,
+      action: 'reject',
+      orderId: cleanOrderId,
+      orderNo: String(orderData.orderNo || cleanOrderId),
+      rejectReason: cleanReason,
+    };
+  }
+
+  const fee = roundMoney2(Number(approvedFeeYer || orderData.govDropoffWaybillFeeYer || 0));
+  if (fee <= 0) {
+    return { ok: false, status: 400, error: 'قيمة البوليصة يجب أن تكون أكبر من صفر.' };
+  }
+  const proofUrl = String(orderData.waybillProofUrl || orderData.proofImageUrl || '').trim();
+  const paidFromCustody = orderData.waybillPaidFromCustody === true;
+
+  return {
+    ok: true,
+    action: 'approve',
+    orderId: cleanOrderId,
+    orderNo: String(orderData.orderNo || cleanOrderId),
+    approvedFeeYer: fee,
+    paidFromCustody,
+    verifiedWaybillOutlayYer: paidFromCustody ? fee : 0,
+    proofUrl,
+    shippingOffice: String(orderData.shippingOffice || ''),
+    shippingWaybill: String(orderData.shippingWaybill || ''),
+    driverUid: String(orderData.assignedDriverId || ''),
+  };
+}

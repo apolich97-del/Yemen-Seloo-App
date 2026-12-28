@@ -617,6 +617,15 @@ class Order {
   final DateTime? refundedAt;
   final String refundedBy;
   final String buyingBatchId;
+  // IMP-ORDER-V14.9.4D.1a: NPS بتوقيت الخادم + حق المندوب + بوليصة المكتب + التأجيل الذكي
+  final DateTime? deliveredAt;
+  final bool npsPending;
+  final String assignedDriverId;
+  final double driverDeliveryFeeLocal;
+  final String waybillApprovalStatus;
+  final bool isDeferred;
+  final bool customerReady;
+  final bool lostFreeDelivery;
 
   const Order({
     required this.id,
@@ -734,6 +743,14 @@ class Order {
     this.refundedAt,
     this.refundedBy = '',
     this.buyingBatchId = '',
+    this.deliveredAt,
+    this.npsPending = false,
+    this.assignedDriverId = '',
+    this.driverDeliveryFeeLocal = 0,
+    this.waybillApprovalStatus = '',
+    this.isDeferred = false,
+    this.customerReady = false,
+    this.lostFreeDelivery = false,
   });
 
   bool get hasWhatsAppSent => whatsappSentAt != null;
@@ -982,6 +999,14 @@ class Order {
       refundedAt: _ts(m['refundedAt']),
       refundedBy: (m['refundedBy'] ?? '').toString(),
       buyingBatchId: (m['buyingBatchId'] ?? '').toString(),
+      deliveredAt: _ts(m['deliveredAt']),
+      npsPending: (m['npsPending'] as bool?) ?? false,
+      assignedDriverId: (m['assignedDriverId'] ?? '').toString(),
+      driverDeliveryFeeLocal: (m['driverDeliveryFeeLocal'] as num?)?.toDouble() ?? 0,
+      waybillApprovalStatus: (m['waybillApprovalStatus'] ?? '').toString(),
+      isDeferred: (m['isDeferred'] as bool?) ?? false,
+      customerReady: (m['customer_ready'] as bool?) ?? false,
+      lostFreeDelivery: (m['lostFreeDelivery'] as bool?) ?? false,
     );
   }
 }

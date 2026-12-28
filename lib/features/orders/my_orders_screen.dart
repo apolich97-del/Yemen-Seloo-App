@@ -10,6 +10,7 @@ import '../../core/services/settings_service.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_cached_image.dart';
+import '../reviews/nps_review_sheet.dart';
 
 /// المرحلة 3 — «طلباتي»: شريط الحالات + بطاقات الطلبات.
 class MyOrdersScreen extends GetView<OrdersController> {
@@ -216,7 +217,17 @@ class MyOrdersScreen extends GetView<OrdersController> {
                         child: const Text('تفاصيل الطلب'),
                       ),
                     ),
-                    if (!o.isHistorical &&
+                    if (o.npsPending && o.status == OrderStatus.delivered) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: () => showNpsReviewSheet(o),
+                          icon: const Icon(Icons.star_outline, size: 16),
+                          label: const Text('قيّم', style: TextStyle(fontSize: 12)),
+                          style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                        ),
+                      ),
+                    ] else if (!o.isHistorical &&
                         !o.status.isTerminal &&
                         (o.status == OrderStatus.processing ||
                             o.status == OrderStatus.shipped ||
