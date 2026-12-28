@@ -23,19 +23,26 @@ service cloud.firestore {
         'gov_shipping', 'courier', 'driver', 'accounting', 'accountant'
       ];
     }
+    // ⚡ Single-pass role & status helpers (avoids Firestore 1,000-expression CEL ceiling with identical security semantics).
     function inviteDocExists() {
-      return myEmail() != ''
-          && exists(/databases/$(database)/documents/staff_invites/$(myEmail()));
+      let e = myEmail();
+      return e != '' && exists(/databases/$(database)/documents/staff_invites/$(e));
     }
     function inviteDocData() {
       return get(/databases/$(database)/documents/staff_invites/$(myEmail())).data;
     }
     function inviteActive() {
-      return !inviteDocExists() || inviteDocData().get('active', true) != false;
+      let e = myEmail();
+      return e == ''
+        || !exists(/databases/$(database)/documents/staff_invites/$(e))
+        || get(/databases/$(database)/documents/staff_invites/$(e)).data.get('active', true) != false;
     }
     function inviteRole() {
-      return inviteDocExists() && inviteDocData().get('active', true) != false
-        ? inviteDocData().get('role', 'customer')
+      let e = myEmail();
+      let ok = e != '' && exists(/databases/$(database)/documents/staff_invites/$(e));
+      let d = ok ? get(/databases/$(database)/documents/staff_invites/$(e)).data : null;
+      return d != null && d.get('active', true) != false
+        ? d.get('role', 'customer')
         : 'customer';
     }
     function userDocExists() {
@@ -44,58 +51,58 @@ service cloud.firestore {
     function userDocData() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
-    // أولوية للدعوة النشطة والمدير الرئيسي لمنع بقاء الصلاحيات بعد حذف الموظف.
+    // Single read of staff_invites + users; returns [] when suspended/inactive (cannot be bypassed by staff_invites).
+    function myEffectiveRoles() {
+      let e = myEmail();
+      let inv = (e != '' && exists(/databases/$(database)/documents/staff_invites/$(e)))
+        ? get(/databases/$(database)/documents/staff_invites/$(e)).data
+        : null;
+      let u = exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : null;
+      return (u != null && u.get('isTemporarilySuspended', false) == true)
+        ? []
+        : (inv != null
+            ? (inv.get('active', true) == false
+                ? []
+                : (inv.get('roles', []).size() > 0
+                    ? inv.get('roles', []).concat([inv.get('role', 'customer')])
+                    : [inv.get('role', 'customer')]))
+            : (u != null && u.get('isActive', true) != false
+                ? (u.get('roles', []).size() > 0
+                    ? u.get('roles', []).concat([u.get('role', 'customer')])
+                    : [u.get('role', 'customer')])
+                : []));
+    }
+    function isActiveRole(list) {
+      return auth() && (isMainManager() || myEffectiveRoles().hasAny(list));
+    }
     function roleOf() {
-      return isMainManager()
-        ? 'manager'
-        : (inviteRole() != 'customer'
-            ? inviteRole()
-            : ((userDocExists()
-                && userDocData().get('role', 'customer') in allStaffRoles()
-                && inviteActive())
-              ? userDocData().get('role', 'customer')
-              : 'customer'));
+      let r = myEffectiveRoles();
+      return isMainManager() ? 'manager' : (r.size() > 0 ? r[r.size() - 1] : 'customer');
     }
     function rolesOf() {
-      return isMainManager()
-        ? ['manager']
-        : (inviteDocExists() && inviteDocData().get('active', true) != false
-            ? (inviteDocData().get('roles', []).size() > 0
-                ? inviteDocData().get('roles', [])
-                : [inviteDocData().get('role', 'customer')])
-            : (userDocExists() && inviteActive()
-                ? (userDocData().get('roles', []).size() > 0
-                    ? userDocData().get('roles', [])
-                    : [userDocData().get('role', 'customer')])
-                : ['customer']));
+      return isMainManager() ? ['manager'] : myEffectiveRoles();
     }
     function hasRole(r) {
-      return auth() && (isMainManager() || roleOf() == r || r in rolesOf());
+      return auth() && (isMainManager() || r in myEffectiveRoles());
     }
     function hasAnyRole(list) {
-      return auth() && (isMainManager() || roleOf() in list || rolesOf().hasAny(list));
+      return isActiveRole(list);
     }
     function staff() {
-      return auth() && (isMainManager() || roleOf() in allStaffRoles() || rolesOf().hasAny(allStaffRoles()));
+      return isActiveRole(allStaffRoles());
     }
-    // IMP-ORDER-V14.9.4B-1a: منع تجاوز الإيقاف المؤقت عبر staff_invites.
-    // نفحص userDocExists() أولاً قبل get() حتى لا تنهار القاعدة لموظف لديه دعوة فقط دون مستند users/{uid}.
     function isTemporarilySuspended() {
       return auth()
         && userDocExists()
         && userDocData().get('isTemporarilySuspended', false) == true;
     }
     function isActiveUser() {
-      return auth() && (
-        isMainManager()
-        || (!isTemporarilySuspended() && (
-          (inviteDocExists() && inviteDocData().get('active', true) != false)
-          || (userDocExists() && userDocData().get('isActive', true) != false && inviteActive())
-        ))
-      );
+      return auth() && (isMainManager() || myEffectiveRoles().size() > 0);
     }
     function isCsStaff() {
-      return isSignedIn() && isActiveUser() && hasAnyRole(['cs', 'support', 'cs_manager']);
+      return isActiveRole(['cs', 'support', 'cs_manager']);
     }
     function currentUserRole() {
       return roleOf();
@@ -130,33 +137,29 @@ service cloud.firestore {
         && (oldTimeline.size() == 0 || newTimeline[0:oldTimeline.size()] == oldTimeline);
     }
     function isAdmin() {
-      return auth() && isActiveUser() && (
-        isMainManager()
-        || roleOf() in ['admin', 'manager', 'owner']
-        || rolesOf().hasAny(['admin', 'manager', 'owner'])
-      );
+      return isActiveRole(['admin', 'manager', 'owner']);
     }
     function isManager() {
-      return isAdmin();
+      return isActiveRole(['admin', 'manager', 'owner']);
     }
     function isDispatchManager() {
-      return isAdmin() || (isActiveUser() && hasAnyRole(['dispatch_manager', 'shipping', 'gov_shipping']));
+      return isActiveRole(['admin', 'manager', 'owner', 'dispatch_manager', 'shipping', 'gov_shipping']);
     }
     function isSorter() {
-      return isActiveUser() && hasRole('sorter');
+      return isActiveRole(['sorter']);
     }
     function isCollector() {
-      return isActiveUser() && hasAnyRole(['collector', 'consolidator']);
+      return isActiveRole(['collector', 'consolidator']);
     }
     // IMP-ORDER-V14.9.4B-2b: تفكيك صلاحيات الشراء لعزل الكوبونات والتقسيم والرفع (الحفاظ على divider).
     function isBuyingSplitter() {
-      return isActiveUser() && hasAnyRole(['splitter', 'divider']);
+      return isActiveRole(['splitter', 'divider']);
     }
     function isOrderBuyingStaff() {
-      return isActiveUser() && hasAnyRole(['splitter', 'divider', 'uploader']);
+      return isActiveRole(['splitter', 'divider', 'uploader']);
     }
     function isDriver() {
-      return isActiveUser() && hasAnyRole(['driver', 'courier']);
+      return isActiveRole(['driver', 'courier']);
     }
     // IMP-ORDER-V14.9.4D.1a: سجل التأجيل append-only لمنع مسح السوابق.
     function isValidDeferralHistoryAppend() {
@@ -168,7 +171,7 @@ service cloud.firestore {
         && newList.size() <= oldList.size() + 3;
     }
     function isAccountant() {
-      return isActiveUser() && hasAnyRole(['accountant', 'accounting']);
+      return isActiveRole(['accountant', 'accounting']);
     }
     function proofOk(p, minAmount) {
       return p.proofUrl is string && p.proofUrl.size() > 0
@@ -264,16 +267,16 @@ service cloud.firestore {
         || (inviteRole() != 'customer' && request.resource.data.get('role', '') == inviteRole())
         || isMainManager()
       );
-      allow update: if (isAdmin() || hasAnyRole(['cs', 'support']))
-        && resource.data.get('role', 'customer') == 'customer'
-        && request.resource.data.diff(resource.data).affectedKeys()
+      allow update: if request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['customerTier', 'isScannerUnlocked', 'delegateBadgeApprovedBy', 'updatedAt'])
+        && resource.data.get('role', 'customer') == 'customer'
+        && (isAdmin() || (isActiveUser() && hasAnyRole(['cs', 'support'])))
         && request.resource.data.get('customerTier', 'regular') in ['regular', 'vip_delegate']
         && request.resource.data.get('isScannerUnlocked', false) is bool;
       // IMP-ORDER-V14.9.4D.1b: مدير التوزيع/الشحن يدير خطوط ومحافظة وتوفر المندوب فقط (ممنوع تعديل bikeOwnership/bikePlateNumber/role).
-      allow update: if (isAdmin() || isDispatchManager())
-        && request.resource.data.diff(resource.data).affectedKeys()
+      allow update: if request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['assignedZoneIds', 'governorate', 'isAvailableForDispatch', 'updatedAt'])
+        && isDispatchManager()
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['assignedZoneIds'])
             || request.resource.data.assignedZoneIds is list)
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['governorate'])
@@ -281,14 +284,14 @@ service cloud.firestore {
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['isAvailableForDispatch'])
             || request.resource.data.isAvailableForDispatch is bool);
       // IMP-ORDER-V14.9.4D.1b: يُسمح للمندوب بتبديل جاهزيته اليومية isAvailableForDispatch فقط.
-      allow update: if isDriver()
-        && request.auth.uid == userId
+      allow update: if request.auth.uid == userId
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['isAvailableForDispatch', 'updatedAt'])
+        && isDriver()
         && request.resource.data.isAvailableForDispatch is bool;
-      allow update: if (isAdmin() || isAccountant())
-        && request.resource.data.diff(resource.data).affectedKeys()
+      allow update: if request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['totalPurchasedSar', 'hasPaidOrder', 'updatedAt'])
+        && (isAdmin() || isAccountant())
         && request.resource.data.totalPurchasedSar is number
         && request.resource.data.totalPurchasedSar >= resource.data.get('totalPurchasedSar', 0);
       allow update: if staff()
@@ -349,7 +352,7 @@ service cloud.firestore {
         && request.resource.data.totalSar is number
         && request.resource.data.totalLocal is number;
       // ربط الطلب الخارجي بحساب العميل تلقائياً عند تطابق رقم الجوال
-      allow update: if auth() && resource.data.isExternalOrder == true
+      allow update: if auth() && resource.data.get('isExternalOrder', false) == true
         && resource.data.userId.matches('^external_.*')
         && userDocExists()
         && resource.data.customerPhoneNormalized is string
@@ -376,8 +379,9 @@ service cloud.firestore {
             || proofOk(request.resource.data.payment, dueOf(resource.data)));
       // IMP-ORDER-V14.9.4B-1.2: إلغاء العميل المباشر لطلب unpaid فقط (paidTotalLocal == 0 وغير تاريخي).
       // إلغاء verifying ممنوع للعميل؛ إلغاء processing يتم حصراً عبر auth_worker (/cancel-order).
-      allow update: if auth() && isActiveUser() && resource.data.userId == me()
+      allow update: if auth() && resource.data.userId == me()
         && resource.data.status == 'unpaid'
+        && isActiveUser()
         && resource.data.get('paidTotalLocal', 0) == 0
         && resource.data.get('isHistorical', false) != true
         && request.resource.data.status == 'cancelled'
@@ -409,19 +413,19 @@ service cloud.firestore {
              .hasOnly(['whatsappSentAt', 'whatsappSentTarget', 'orderSummaryImageUrl', 'updatedAt']);
       // موافقة أو رفض مزامنة السعر/المخزون
       allow update: if auth() && resource.data.userId == me()
-        && resource.data.priceSyncStatus == 'pending_customer'
+        && resource.data.get('priceSyncStatus', '') == 'pending_customer'
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['priceSyncStatus', 'priceSyncDecision', 'priceSyncRespondedAt', 'updatedAt'])
         && request.resource.data.priceSyncStatus in ['accepted', 'rejected'];
       // إرسال بديل من العميل عند نفاد قطعة (نفس القيمة أو بفارق)
       allow update: if auth() && resource.data.userId == me()
-        && resource.data.replacementStatus == 'pending_customer'
+        && resource.data.get('replacementStatus', '') == 'pending_customer'
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['replacementStatus', 'replacementProposal', 'replacementSubmittedAt', 'updatedAt'])
         && request.resource.data.replacementStatus == 'pending_admin';
       // استرداد قيمة قطعة نافدة للمحفظة خلال مهلة الـ 48 ساعة
       allow update: if auth() && resource.data.userId == me()
-        && resource.data.replacementStatus == 'pending_customer'
+        && resource.data.get('replacementStatus', '') == 'pending_customer'
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['items', 'replacementStatus', 'replacementProposal', 'refundedTotalSar', 'remainingLocal', 'updatedAt'])
         && request.resource.data.replacementStatus == 'refunded_to_wallet'
@@ -435,8 +439,9 @@ service cloud.firestore {
         && request.resource.data.customerSignatureUrl is string
         && request.resource.data.customerSignatureUrl.size() > 0;
       // IMP-ORDER-V14.9.4B-1.2: إعادة إرسال حالة الاسترداد البنكي بعد الرفض فقط (بيانات البنك في refund_requests المعزولة).
-      allow update: if auth() && isActiveUser() && resource.data.userId == me()
+      allow update: if auth() && resource.data.userId == me()
         && resource.data.status == 'cancelled'
+        && isActiveUser()
         && resource.data.get('refundStatus', 'none') == 'rejected'
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['refundStatus', 'updatedAt'])
@@ -452,11 +457,17 @@ service cloud.firestore {
         && request.resource.data.expediteRequestedAt == request.time
         && request.resource.data.updatedAt == request.time;
 
-      // صلاحيات الطاقم المقسمة بدقة حسب الدور:
-      allow update: if isManager();
-      allow update: if isAccountant()
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['status', 'payment', 'paidTotalLocal', 'remainingLocal', 'upfrontDueLocal',
+      // صلاحيات الطاقم المقسمة بدقة حسب الدور (تقييم واحد للأدوار لتفادي حد 1000 تعبير CEL في Firestore):
+      function canStaffUpdateOrder() {
+        let keys = request.resource.data.diff(resource.data).affectedKeys();
+        let r = myEffectiveRoles();
+        let adm = isMainManager() || r.hasAny(['admin', 'manager', 'owner']);
+        let mainStaff = r.size() > 0 || isMainManager();
+        return mainStaff && (
+          adm
+          || (
+            r.hasAny(['accountant', 'accounting'])
+            && keys.hasOnly(['status', 'payment', 'paidTotalLocal', 'remainingLocal', 'upfrontDueLocal',
                        'confirmedAt', 'canCancelUntil',
                        'refunds', 'refundedTotalSar', 'refundStatus', 'refundedAt', 'refundedBy',
                        'cancelledRemainingLocal',
@@ -466,94 +477,93 @@ service cloud.firestore {
                        'historicalNotes', 'paymentMethodInitial', 'sourceChannel',
                        'skippedInDailyStats', 'manualTotalLocalOverride', 'skuLast4List',
                        'totalPurchasedCounted', 'timeline', 'updatedAt'])
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['refundStatus'])
-            || (resource.data.get('refundStatus', 'none') == 'ready_to_transfer'
-                && request.resource.data.refundStatus in ['completed', 'rejected']
-                && (request.resource.data.refundStatus != 'completed'
-                    || (request.resource.data.refundedBy == me()
-                        && request.resource.data.refundedAt == request.time))));
-      allow update: if roleOf() in ['shipping', 'courier']
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['status', 'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
+            && (!keys.hasAny(['refundStatus'])
+                || (resource.data.get('refundStatus', 'none') == 'ready_to_transfer'
+                    && request.resource.data.refundStatus in ['completed', 'rejected']
+                    && (request.resource.data.refundStatus != 'completed'
+                        || (request.resource.data.refundedBy == me()
+                            && request.resource.data.refundedAt == request.time))))
+          )
+          || (
+            r.hasAny(['shipping', 'courier'])
+            && keys.hasOnly(['status', 'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
                        'shippingWaybill', 'deliveryWaybill', 'trackingNo', 'trackingUrl', 'trackingImageUrl',
                        'courierName', 'courierPhone', 'proofImageUrl',
                        'customerSignatureUrl', 'signedAt', 'signedByUid', 'signedByName', 'deliverySigned',
-                       'deliveryPinVerified', 'timeline', 'updatedAt']);
-      // IMP-ORDER-V14.9.4B-1c: إزالة items وrefunds من التحديث المباشر لـ cs/support.
-      // أي تعديل نهائي على الأصناف أو الأسعار أو الحذف الناعم يمر حصراً عبر Cloudflare Workers.
-      allow update: if isActiveUser() && hasAnyRole(['support', 'cs'])
-        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
-        && request.resource.data.get('totalLocal', 0) == resource.data.get('totalLocal', 0)
-        && request.resource.data.get('remainingLocal', 0) == resource.data.get('remainingLocal', 0)
-        && request.resource.data.get('paidTotalLocal', 0) == resource.data.get('paidTotalLocal', 0)
-        && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['priceSyncStatus', 'priceSyncNote', 'proposedItems', 'proposedSubtotalSar',
+                       'deliveryPinVerified', 'timeline', 'updatedAt'])
+          )
+          || (
+            r.hasAny(['support', 'cs'])
+            && keys.hasOnly(['priceSyncStatus', 'priceSyncNote', 'proposedItems', 'proposedSubtotalSar',
                        'proposedTotalSar', 'proposedTotalLocal', 'replacementStatus', 'replacementAlert', 'replacementProposal',
                        'supportNotes', 'courierPhone',
                        'historicalNotes', 'paymentMethodInitial', 'sourceChannel', 'skuLast4List',
-                       'timeline', 'updatedAt']);
-
-      // IMP-ORDER-V14.9.4B-1c: قاعدة مقترح التصحيح للموظف المسنَد إليه فقط (بلا تعديل items/الأسعار).
-      allow update: if isActiveUser() && isCsStaff()
-        && resource.data.correctionAssignedToUid == request.auth.uid
-        && resource.data.status in ['unpaid', 'pending_payment', 'pending_review']
-        && (resource.data.get('paidTotalLocal', 0) == null ? 0 : resource.data.get('paidTotalLocal', 0)) == 0
-        && resource.data.get('isHistorical', false) != true
-        && resource.data.get('manualTotalLocalOverride', null) == null
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['proposedItems', 'correctionNote', 'correctionStatus', 'updatedAt'])
-        && request.resource.data.updatedAt == request.time
-        && request.resource.data.correctionStatus in ['in_progress', 'submitted', 'customer_declined'];
-
-      allow update: if isDispatchManager()
-        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
-        && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
-        && (resource.data.get('manualTotalLocalOverride', false) != true
-            || request.resource.data.get('totalLocal', 0) == resource.data.get('totalLocal', 0));
-
-      // IMP-ORDER-V14.9.4B-2b: عزل couponer كلياً عن orders ومنع splitter/divider/uploader من تعديل items/الأسعار/status المالي
-      allow update: if (isAdmin() || isOrderBuyingStaff())
-        && request.resource.data.get('subtotalSar', 0) == resource.data.get('subtotalSar', 0)
-        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
-        && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['shipmentIds', 'gshNumbers', 'buyingBatchId',
+                       'timeline', 'updatedAt'])
+            && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+            && request.resource.data.get('totalLocal', 0) == resource.data.get('totalLocal', 0)
+            && request.resource.data.get('remainingLocal', 0) == resource.data.get('remainingLocal', 0)
+            && request.resource.data.get('paidTotalLocal', 0) == resource.data.get('paidTotalLocal', 0)
+            && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
+          )
+          || (
+            r.hasAny(['cs', 'support', 'cs_manager'])
+            && resource.data.get('correctionAssignedToUid', '') == request.auth.uid
+            && keys.hasOnly(['proposedItems', 'correctionNote', 'correctionStatus', 'updatedAt'])
+            && resource.data.status in ['unpaid', 'pending_payment', 'pending_review']
+            && (resource.data.get('paidTotalLocal', 0) == null ? 0 : resource.data.get('paidTotalLocal', 0)) == 0
+            && resource.data.get('isHistorical', false) != true
+            && resource.data.get('manualTotalLocalOverride', null) == null
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.correctionStatus in ['in_progress', 'submitted', 'customer_declined']
+          )
+          || (
+            r.hasAny(['dispatch_manager', 'shipping', 'gov_shipping'])
+            && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+            && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
+            && (resource.data.get('manualTotalLocalOverride', false) != true
+                || request.resource.data.get('totalLocal', 0) == resource.data.get('totalLocal', 0))
+          )
+          || (
+            r.hasAny(['splitter', 'divider', 'uploader'])
+            && keys.hasOnly(['shipmentIds', 'gshNumbers', 'buyingBatchId',
                        'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
                        'trackingNo', 'trackingUrl', 'trackingImageUrl', 'urgentItemIndexes',
-                       'timeline', 'updatedAt']);
-
-      // V3.1 المجمّع (collector / consolidator): تحديث الكيس والتسليم والتتبع العام بلا تعديل مالي
-      allow update: if isCollector()
-        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
-        && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['bagCode', 'status', 'assignedDriverId', 'collectorId', 'publicTrackingToken',
+                       'timeline', 'updatedAt'])
+            && request.resource.data.get('subtotalSar', 0) == resource.data.get('subtotalSar', 0)
+            && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+            && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
+          )
+          || (
+            r.hasAny(['collector', 'consolidator'])
+            && keys.hasOnly(['bagCode', 'status', 'assignedDriverId', 'collectorId', 'publicTrackingToken',
                        'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
                        'trackingNo', 'trackingUrl', 'trackingImageUrl', 'courierPhone', 'urgentItemIndexes',
-                       'timeline', 'updatedAt']);
-
-      // IMP-ORDER-V14.9.4D.1a: المندوب — تسليم من outForDelivery/shipped فقط (ممنوع verifying)، مع توقيت الخادم لـ NPS وبوليصة مكتب الشحن.
-      allow update: if isDriver()
-        && resource.data.get('assignedDriverId', '') == request.auth.uid
-        && resource.data.status in ['outForDelivery', 'shipped']
-        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
-        && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
-        && request.resource.data.get('driverDeliveryFeePaid', false) == false
-        && (request.resource.data.get('driverDeliveryFeeLocal', 0) >= 0
-            && request.resource.data.get('driverDeliveryFeeLocal', 0) <= 5000)
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['waybillApprovalStatus'])
-            || request.resource.data.waybillApprovalStatus == 'pending_waybill_approval')
-        && (request.resource.data.get('status', '') != 'delivered'
-            || request.resource.data.deliveredAt == request.time)
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['remainingLocal'])
-            || (request.resource.data.get('lostFreeDelivery', false) == true
-                && resource.data.get('deliveryFeeSar', 0) == 0
-                && request.resource.data.get('remainingLocal', 0) <= resource.data.get('remainingLocal', 0) + 5000))
-        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['deferralHistory'])
-            || isValidDeferralHistoryAppend())
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['status', 'proofImageUrl', 'hasDeliveryProof', 'cashReconciled',
+                       'timeline', 'updatedAt'])
+            && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+            && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
+          )
+          || (
+            r.hasAny(['driver', 'courier'])
+            && resource.data.get('assignedDriverId', '') == request.auth.uid
+            && (
+              (
+                resource.data.status in ['outForDelivery', 'shipped']
+                && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+                && request.resource.data.get('codAmountYer', 0) == resource.data.get('codAmountYer', 0)
+                && request.resource.data.get('driverDeliveryFeePaid', false) == false
+                && (request.resource.data.get('driverDeliveryFeeLocal', 0) >= 0
+                    && request.resource.data.get('driverDeliveryFeeLocal', 0) <= 5000)
+                && (!keys.hasAny(['waybillApprovalStatus'])
+                    || request.resource.data.waybillApprovalStatus == 'pending_waybill_approval')
+                && (request.resource.data.get('status', '') != 'delivered'
+                    || request.resource.data.deliveredAt == request.time)
+                && (!keys.hasAny(['remainingLocal'])
+                    || (request.resource.data.get('lostFreeDelivery', false) == true
+                        && resource.data.get('deliveryFeeSar', 0) == 0
+                        && request.resource.data.get('remainingLocal', 0) <= resource.data.get('remainingLocal', 0) + 5000))
+                && (!keys.hasAny(['deferralHistory'])
+                    || isValidDeferralHistoryAppend())
+                && keys.hasOnly(['status', 'proofImageUrl', 'hasDeliveryProof', 'cashReconciled',
                        'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
                        'shippingWaybill', 'deliveryWaybill', 'trackingNo', 'trackingUrl', 'trackingImageUrl',
                        'courierName', 'courierPhone', 'customerSignatureUrl', 'signedAt', 'signedByUid',
@@ -562,15 +572,33 @@ service cloud.firestore {
                        'driverDeliveryFeeReason', 'driverDeliveryFeePaid', 'lostFreeDelivery',
                        'driverNoShowAt', 'driverDepartedAt', 'remainingLocal', 'deferralHistory',
                        'govDropoffWaybillFeeYer', 'waybillProofUrl', 'shippingOffice',
-                       'waybillPaidFromCustody', 'waybillApprovalStatus']);
+                       'waybillPaidFromCustody', 'waybillApprovalStatus'])
+              )
+              || (
+                resource.data.status in ['shipped', 'processing', 'outForDelivery']
+                && request.resource.data.status == 'outForDelivery'
+                && keys.hasOnly(['status', 'ready_notified_at', 'driverDepartedAt', 'updatedAt'])
+              )
+            )
+          )
+          || (
+            r.hasAny(['sorter', 'gov_shipping'])
+            && keys.hasOnly(['status', 'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
+                       'trackingNo', 'trackingUrl', 'trackingImageUrl', 'urgentItemIndexes',
+                       'timeline', 'updatedAt'])
+            && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
+          )
+          || (
+            r.hasAny(['accountant', 'accounting', 'cs', 'support', 'cs_manager'])
+            && keys.hasOnly(['invoicePdfUrl', 'invoicePdfGeneratedAt', 'invoicePdfGeneratedBy', 'updatedAt'])
+            && request.resource.data.invoicePdfUrl is string
+            && request.resource.data.invoicePdfUrl.size() > 0
+            && request.resource.data.updatedAt == request.time
+          )
+        );
+      }
 
-      // IMP-ORDER-V14.9.4D.1a: المندوب — تأكيد استلام الطرد للخروج (outForDelivery).
-      allow update: if isDriver()
-        && resource.data.get('assignedDriverId', '') == request.auth.uid
-        && resource.data.status in ['shipped', 'processing', 'outForDelivery']
-        && request.resource.data.status == 'outForDelivery'
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['status', 'ready_notified_at', 'driverDepartedAt', 'updatedAt']);
+      allow update: if auth() && canStaffUpdateOrder();
 
       // IMP-ORDER-V14.9.4D.1a: العميل — تأكيد «جاهز لاستلام الطلب».
       allow update: if isSignedIn()
@@ -607,22 +635,6 @@ service cloud.firestore {
         && request.resource.data.npsPending == false
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['npsPending', 'npsSubmittedAt', 'updatedAt']);
-
-      // أدوار العمليات (فرز، شحن حكومي): مزامنة مرحلة الشحن بلا أي حقل مالي
-      allow update: if hasAnyRole(['sorter', 'gov_shipping'])
-        && request.resource.data.get('totalSar', 0) == resource.data.get('totalSar', 0)
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['status', 'shippingStage', 'shippingStageNote', 'shippingStageUpdatedAt',
-                       'trackingNo', 'trackingUrl', 'trackingImageUrl', 'urgentItemIndexes',
-                       'timeline', 'updatedAt']);
-
-      // IMP-ORDER-V14.9.5-6: حفظ رابط فاتورة PDF الرسمية (customer_invoices على R2) للإدارة/المحاسب/CS فقط.
-      allow update: if isActiveUser() && (isAdmin() || isAccountant() || isCsStaff())
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['invoicePdfUrl', 'invoicePdfGeneratedAt', 'invoicePdfGeneratedBy', 'updatedAt'])
-        && request.resource.data.invoicePdfUrl is string
-        && request.resource.data.invoicePdfUrl.size() > 0
-        && request.resource.data.updatedAt == request.time;
 
       allow delete: if isManager();
 
@@ -863,47 +875,26 @@ service cloud.firestore {
     }
     // IMP-ORDER-V14.9.4C: تشديد قواعد الشحن والفرز حسب الدور الدقيق (حجب marketer وcs من الكتابة).
     match /sorting_records/{r} {
-      allow read: if isAdmin()
-        || isDispatchManager()
-        || isCsStaff()
-        || (isActiveUser() && hasAnyRole(['sorter', 'collector', 'consolidator']));
-      allow create, update: if isAdmin()
-        || isDispatchManager()
-        || (isActiveUser() && hasAnyRole(['sorter', 'collector', 'consolidator']));
+      allow read: if isActiveRole(['admin', 'manager', 'owner', 'dispatch_manager', 'shipping', 'gov_shipping', 'cs', 'support', 'cs_manager', 'sorter', 'collector', 'consolidator']);
+      allow create, update: if isActiveRole(['admin', 'manager', 'owner', 'dispatch_manager', 'shipping', 'gov_shipping', 'sorter', 'collector', 'consolidator']);
       allow delete: if isAdmin();
     }
     match /delivery_notes/{n} {
-      allow read: if isAdmin()
-        || isDispatchManager()
-        || isAccountant()
-        || isCsStaff()
-        || (isActiveUser() && hasAnyRole(['driver', 'courier', 'collector']));
-      allow create, update: if isAdmin()
-        || isDispatchManager()
-        || (isActiveUser() && hasAnyRole(['driver', 'courier', 'collector']));
+      allow read: if isActiveRole(['admin', 'manager', 'owner', 'dispatch_manager', 'shipping', 'gov_shipping', 'accountant', 'accounting', 'cs', 'support', 'cs_manager', 'driver', 'courier', 'collector']);
+      allow create, update: if isActiveRole(['admin', 'manager', 'owner', 'dispatch_manager', 'shipping', 'gov_shipping', 'driver', 'courier', 'collector']);
       allow delete: if isAdmin();
     }
     match /delivery_collections/{d} {
-      allow read: if isAdmin()
-        || isAccountant()
-        || isDispatchManager()
-        || (isActiveUser() && hasAnyRole(['driver', 'courier'])
+      allow read: if isActiveRole(['admin', 'manager', 'owner', 'accountant', 'accounting', 'dispatch_manager', 'shipping', 'gov_shipping'])
+        || (isActiveRole(['driver', 'courier'])
             && resource.data.get('driverId', resource.data.get('courierId', request.auth.uid)) == request.auth.uid);
-      allow create: if isAdmin()
-        || isAccountant()
-        || isDispatchManager()
-        || (isActiveUser() && hasAnyRole(['driver', 'courier']));
-      allow update: if isAdmin() || isAccountant() || isDispatchManager();
+      allow create: if isActiveRole(['admin', 'manager', 'owner', 'accountant', 'accounting', 'dispatch_manager', 'shipping', 'gov_shipping', 'driver', 'courier']);
+      allow update: if isActiveRole(['admin', 'manager', 'owner', 'accountant', 'accounting', 'dispatch_manager', 'shipping', 'gov_shipping']);
       allow delete: if false;
     }
     match /shein_shipments/{s} {
-      allow read: if isAdmin()
-        || isDispatchManager()
-        || isCsStaff()
-        || (isActiveUser() && hasAnyRole(['splitter', 'divider', 'couponer', 'uploader', 'sorter', 'collector', 'consolidator']));
-      allow create, update: if isAdmin()
-        || isDispatchManager()
-        || (isActiveUser() && hasAnyRole(['splitter', 'divider', 'uploader']));
+      allow read: if isActiveRole(['admin', 'manager', 'owner', 'dispatch_manager', 'shipping', 'gov_shipping', 'cs', 'support', 'cs_manager', 'splitter', 'divider', 'couponer', 'uploader', 'sorter', 'collector', 'consolidator']);
+      allow create, update: if isActiveRole(['admin', 'manager', 'owner', 'dispatch_manager', 'shipping', 'gov_shipping', 'splitter', 'divider', 'uploader']);
       allow delete: if isManager()
         || (hasRole('divider') && resource.data.get('statusStage', '') == 'division_prep')
         || (hasRole('uploader') && resource.data.get('statusStage', '') == 'ordered');
