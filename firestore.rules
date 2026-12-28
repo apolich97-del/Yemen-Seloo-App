@@ -1412,6 +1412,26 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time;
       allow delete: if isAdmin();
     }
+    // IMP-ORDER-V14.9.4E: إحصائيات وعمولات الفرز اليومية (4 ر.س/قطعة للفرز فقط — بلا بونص >10).
+    match /daily_sorting_stats/{statId} {
+      allow read: if isAdmin()
+        || isDispatchManager()
+        || (isActiveUser() && hasAnyRole(['sorter', 'collector', 'consolidator', 'shipping']));
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+    // IMP-ORDER-V14.9.4F: التنبيهات المبكرة الحمراء (Red Flags — تنبيه فقط بلا تجميد تلقائي).
+    match /admin_alerts/{alertId} {
+      allow read: if isAdmin() || isCsStaff();
+      allow create: if false;
+      allow update: if (isAdmin() || isCsStaff())
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'acknowledgedByUid', 'acknowledgedAt', 'resolutionNote', 'updatedAt'])
+        && request.resource.data.status in ['acknowledged', 'resolved']
+        && request.resource.data.acknowledgedByUid == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
     match /{document=**} { allow read, write: if false; }
   }
 }

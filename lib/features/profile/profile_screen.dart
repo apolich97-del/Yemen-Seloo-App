@@ -173,6 +173,18 @@ class ProfileScreen extends StatelessWidget {
                       icon: const Icon(Icons.local_shipping_outlined),
                       label: const Text('مهام مكتب الشحن وجاهزيتي'),
                     ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () => Get.toNamed(AppRoutes.sortingGamification),
+                      icon: const Icon(Icons.emoji_events_outlined),
+                      label: const Text('التحفيز وعمولة الفرز (4 ر.س/قطعة)'),
+                    ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () => Get.toNamed(AppRoutes.adminAlerts),
+                      icon: const Icon(Icons.warning_amber_rounded),
+                      label: const Text('التنبيهات الحمراء (Red Flags)'),
+                    ),
                     if (auth.isManager) ...[
                       const SizedBox(height: 6),
                       OutlinedButton.icon(
@@ -311,6 +323,18 @@ class ProfileScreen extends StatelessWidget {
                       onPressed: () => Get.toNamed(AppRoutes.govOfficeDropoffs),
                       icon: const Icon(Icons.local_shipping_outlined),
                       label: const Text('مهام مكتب الشحن وجاهزيتي'),
+                    ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () => Get.toNamed(AppRoutes.sortingGamification),
+                      icon: const Icon(Icons.emoji_events_outlined),
+                      label: const Text('التحفيز وعمولة الفرز (4 ر.س/قطعة)'),
+                    ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () => Get.toNamed(AppRoutes.adminAlerts),
+                      icon: const Icon(Icons.warning_amber_rounded),
+                      label: const Text('التنبيهات الحمراء (Red Flags)'),
                     ),
                     if (auth.isManager) ...[
                       const SizedBox(height: 6),

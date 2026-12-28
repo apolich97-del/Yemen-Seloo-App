@@ -40,6 +40,8 @@ export type RolePortalScreenKey =
   | 'driverFeesSettings'
   | 'deliveryTasksTabs'
   | 'dispatchControl'
+  | 'sortingGamification'
+  | 'adminAlerts'
   | 'v3ops';
 
 export interface VerifiedStaffProfile {
@@ -187,7 +189,10 @@ export function portalForScreen(screen: RolePortalScreenKey): PortalKey {
     case 'collectorPortal':
     case 'deliveryTasksTabs':
     case 'dispatchControl':
+    case 'sortingGamification':
       return 'ops';
+    case 'adminAlerts':
+      return 'cs';
     case 'couponerWorkspace':
       return 'couponer';
     case 'splitterWorkspace':
@@ -213,6 +218,14 @@ export function canAccessScreen(
   }
   if (screen === 'myWarnings' || screen === 'orderJourney') {
     return profile.isCs || profile.isCsManager;
+  }
+  if (screen === 'sortingGamification') {
+    const allowed = ['sorter', 'collector', 'consolidator', 'shipping', 'dispatch_manager', 'admin', 'manager', 'owner'];
+    return allowed.includes(profile.role) || profile.roles.some((r) => allowed.includes(r));
+  }
+  if (screen === 'adminAlerts') {
+    const allowed = ['admin', 'owner', 'manager', 'cs_manager', 'cs', 'support'];
+    return allowed.includes(profile.role) || profile.roles.some((r) => allowed.includes(r));
   }
   if (screen === 'dispatchControl') {
     const allowed = ['dispatch_manager', 'shipping', 'gov_shipping', 'admin', 'manager', 'owner'];
@@ -377,6 +390,9 @@ export const SECURITY_EVENT_LABELS: Record<string, string> = {
   dispatch_assigned: 'إسناد طلب لمندوب عبر التوزيع العادل',
   zone_updated: 'إنشاء/تحديث خط أو مربع سكني',
   gov_schedule_created: 'جدولة رحلة محافظات / مكتب شحن',
+  red_flag_acknowledged: 'تأكيد الاطلاع على تنبيه أحمر',
+  red_flag_resolved: 'حل تنبيه أحمر',
+  end_of_shift_report: 'تقرير نهاية الوردية',
 };
 
 export const CANCELLATION_CHANNEL_LABELS: Record<string, string> = {
