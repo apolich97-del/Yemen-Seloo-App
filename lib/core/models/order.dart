@@ -626,6 +626,8 @@ class Order {
   final bool deliveryDeferred;
   final bool customerReady;
   final bool lostFreeDelivery;
+  final String invoicePdfUrl;
+  final String publicTrackingToken;
 
   const Order({
     required this.id,
@@ -751,6 +753,8 @@ class Order {
     this.deliveryDeferred = false,
     this.customerReady = false,
     this.lostFreeDelivery = false,
+    this.invoicePdfUrl = '',
+    this.publicTrackingToken = '',
   });
 
   bool get hasWhatsAppSent => whatsappSentAt != null;
@@ -1007,6 +1011,8 @@ class Order {
       deliveryDeferred: (m['isDeferred'] as bool?) ?? false,
       customerReady: (m['customer_ready'] as bool?) ?? false,
       lostFreeDelivery: (m['lostFreeDelivery'] as bool?) ?? false,
+      invoicePdfUrl: (m['invoicePdfUrl'] ?? '').toString(),
+      publicTrackingToken: (m['publicTrackingToken'] ?? '').toString(),
     );
   }
 }

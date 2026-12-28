@@ -446,6 +446,8 @@ export interface Order {
   ksaShippingCostSar?: number;
   ksaCostPerPieceSar?: number;
   ksaShippingStatus?: 'in_transit_to_yemen' | 'hq_received' | '';
+  invoicePdfUrl?: string;
+  publicTrackingToken?: string;
 }
 
 export interface SheinBatchQueueItem {

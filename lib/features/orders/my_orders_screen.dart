@@ -11,6 +11,7 @@ import '../../core/services/auth_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_cached_image.dart';
 import '../reviews/nps_review_sheet.dart';
+import 'order_invoice_actions.dart';
 
 /// المرحلة 3 — «طلباتي»: شريط الحالات + بطاقات الطلبات.
 class MyOrdersScreen extends GetView<OrdersController> {
@@ -247,6 +248,20 @@ class MyOrdersScreen extends GetView<OrdersController> {
                     ],
                   ],
                 ),
+                if (o.status == OrderStatus.processing ||
+                    o.status == OrderStatus.outForDelivery ||
+                    o.status == OrderStatus.delivered) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => OrderInvoiceActions.downloadOrGenerateInvoice(o),
+                      icon: const Icon(Icons.picture_as_pdf_outlined, size: 17),
+                      label: const Text('تحميل الفاتورة (PDF)',
+                          style: TextStyle(fontSize: 12.5)),
+                    ),
+                  ),
+                ],
                 if (o.needsApproval) ...[
                   const SizedBox(height: 10),
                   SizedBox(

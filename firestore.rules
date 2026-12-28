@@ -616,6 +616,14 @@ service cloud.firestore {
                        'trackingNo', 'trackingUrl', 'trackingImageUrl', 'urgentItemIndexes',
                        'timeline', 'updatedAt']);
 
+      // IMP-ORDER-V14.9.5-6: حفظ رابط فاتورة PDF الرسمية (customer_invoices على R2) للإدارة/المحاسب/CS فقط.
+      allow update: if isActiveUser() && (isAdmin() || isAccountant() || isCsStaff())
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['invoicePdfUrl', 'invoicePdfGeneratedAt', 'invoicePdfGeneratedBy', 'updatedAt'])
+        && request.resource.data.invoicePdfUrl is string
+        && request.resource.data.invoicePdfUrl.size() > 0
+        && request.resource.data.updatedAt == request.time;
+
       allow delete: if isManager();
 
       match /events/{e} {

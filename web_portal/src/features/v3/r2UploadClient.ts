@@ -86,3 +86,62 @@ export async function uploadProofToR2(params: {
     contentType,
   };
 }
+
+const MAX_CUSTOMER_INVOICE_PDF_BYTES = 1536 * 1024; // 1.5 MB
+
+export interface R2CustomerInvoiceUploadResult {
+  url: string;
+  key: string;
+  size: number;
+  contentType: 'application/pdf';
+}
+
+export async function uploadCustomerInvoicePdfToR2(params: {
+  workerBaseUrl: string;
+  orderId: string;
+  pdfBlob: Blob;
+}): Promise<R2CustomerInvoiceUploadResult> {
+  const base = params.workerBaseUrl.trim().replace(/\/+$/, '');
+  if (!base) {
+    throw new Error('يرجى ضبط رابط Cloudflare R2 Worker أولاً (VITE_R2_WORKER_URL)');
+  }
+  const cleanId = params.orderId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId) {
+    throw new Error('معرّف الطلب غير صالح لرفع الفاتورة');
+  }
+  if (params.pdfBlob.size === 0) {
+    throw new Error('ملف الفاتورة فارغ');
+  }
+  if (params.pdfBlob.size > MAX_CUSTOMER_INVOICE_PDF_BYTES) {
+    throw new Error('حجم ملف الفاتورة يتجاوز الحد المسموح (1.5 MB)');
+  }
+  const token = await getCurrentFirebaseIdToken();
+  if (!token) {
+    throw new Error('سجّل الدخول بحساب Firebase أولاً للرفع إلى Cloudflare R2');
+  }
+
+  const res = await fetch(`${base}/customer_invoices/${cleanId}`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/pdf',
+    },
+    body: params.pdfBlob,
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    url?: string;
+    key?: string;
+    error?: string;
+  };
+  if (!res.ok || !payload.url) {
+    throw new Error(payload.error || `فشل رفع الفاتورة (${res.status})`);
+  }
+
+  return {
+    url: payload.url,
+    key: payload.key || `customer_invoices/${cleanId}.pdf`,
+    size: params.pdfBlob.size,
+    contentType: 'application/pdf',
+  };
+}

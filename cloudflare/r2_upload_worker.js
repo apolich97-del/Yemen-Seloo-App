@@ -11,12 +11,14 @@ const FIREBASE_JWKS = createRemoteJWKSet(
 );
 
 const MAX_BYTES = 150 * 1024;
-const ALLOWED_FOLDERS = new Set(['proof', 'settlement', 'master', 'return', 'refund', 'guide', 'invoice', 'catalog']);
+const MAX_CUSTOMER_INVOICE_PDF_BYTES = 1536 * 1024; // 1.5 MB independent limit for customer PDF invoices
+const ALLOWED_FOLDERS = new Set(['proof', 'settlement', 'master', 'return', 'refund', 'guide', 'invoice', 'catalog', 'customer_invoices']);
 const FOLDER_ROLE_GUARDS = new Map([
   ['refund', { roles: new Set(['admin', 'manager', 'owner', 'accountant', 'accounting']), msg: 'Forbidden — only admin or accountant can upload refund proofs' }],
   ['guide', { roles: new Set(['admin', 'manager', 'owner', 'cs_manager']), msg: 'Forbidden — only admin or cs_manager can upload staff guide images' }],
   ['invoice', { roles: new Set(['admin', 'manager', 'owner', 'uploader']), msg: 'Forbidden — only admin or uploader can upload buying batch invoices' }],
   ['catalog', { roles: new Set(['admin', 'manager', 'owner', 'marketer']), msg: 'Forbidden — only admin or marketer can upload catalog product images' }],
+  ['customer_invoices', { roles: new Set(['admin', 'manager', 'owner', 'accountant', 'accounting', 'cs_manager', 'cs', 'support']), msg: 'Forbidden — only admin, accountant, or CS staff can upload customer invoice PDFs' }],
 ]);
 const ALLOWED_MIME = new Map([
   ['image/webp', 'webp'],
@@ -70,7 +72,7 @@ export default {
     }
 
     if (segments.length !== 2 || !ALLOWED_FOLDERS.has(segments[0])) {
-      return jsonResponse({ error: 'Invalid path. Expected /{proof|settlement|master|return|refund|guide|invoice|catalog}/{id}' }, 400, origin);
+      return jsonResponse({ error: 'Invalid path. Expected /{proof|settlement|master|return|refund|guide|invoice|catalog|customer_invoices}/{id}' }, 400, origin);
     }
 
     const folder = segments[0];
@@ -132,20 +134,34 @@ export default {
     }
 
     const rawContentType = (request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
-    const ext = ALLOWED_MIME.get(rawContentType);
-    if (!ext) {
-      return jsonResponse({ error: 'Unsupported Content-Type. Allowed: image/webp, image/jpeg' }, 415, origin);
+    const isCustomerInvoicePdf = folder === 'customer_invoices';
+    let ext = null;
+    let maxAllowedBytes = MAX_BYTES;
+    if (isCustomerInvoicePdf) {
+      if (rawContentType !== 'application/pdf') {
+        return jsonResponse({ error: 'Unsupported Content-Type for customer_invoices. Allowed: application/pdf' }, 415, origin);
+      }
+      ext = 'pdf';
+      maxAllowedBytes = MAX_CUSTOMER_INVOICE_PDF_BYTES;
+    } else {
+      ext = ALLOWED_MIME.get(rawContentType);
+      if (!ext) {
+        return jsonResponse({ error: 'Unsupported Content-Type. Allowed: image/webp, image/jpeg' }, 415, origin);
+      }
     }
 
     const bodyBuffer = await request.arrayBuffer();
     if (!bodyBuffer || bodyBuffer.byteLength === 0) {
-      return jsonResponse({ error: 'Empty image payload' }, 400, origin);
+      return jsonResponse({ error: isCustomerInvoicePdf ? 'Empty PDF payload' : 'Empty image payload' }, 400, origin);
     }
-    if (bodyBuffer.byteLength > MAX_BYTES) {
-      return jsonResponse({ error: `Payload exceeds 150 KB (${bodyBuffer.byteLength} bytes)` }, 413, origin);
+    if (bodyBuffer.byteLength > maxAllowedBytes) {
+      const limitLabel = isCustomerInvoicePdf ? '1.5 MB' : '150 KB';
+      return jsonResponse({ error: `Payload exceeds ${limitLabel} (${bodyBuffer.byteLength} bytes)` }, 413, origin);
     }
 
-    const key = `${folder}/${docId}_${Date.now()}.${ext}`;
+    const key = isCustomerInvoicePdf
+      ? `customer_invoices/${docId}.pdf`
+      : `${folder}/${docId}_${Date.now()}.${ext}`;
     await env.PROOFS_BUCKET.put(key, bodyBuffer, {
       httpMetadata: {
         contentType: rawContentType,

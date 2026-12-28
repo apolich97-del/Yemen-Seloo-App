@@ -17,9 +17,18 @@ import {
   limit,
   orderBy,
   query,
+  serverTimestamp,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { getSparkFirebase } from '../v3/firebaseSparkClient';
+import { uploadCustomerInvoicePdfToR2 } from '../v3/r2UploadClient';
+import { buildOrderInvoicePdf } from '../../services/orderInvoicePdf';
+import {
+  buildInvoiceEmailPayload,
+  buildInvoiceWhatsAppMessage,
+  buildInvoiceWhatsAppUrl,
+} from '../../services/invoiceShareHelpers';
 import {
   CANCELLATION_CHANNEL_LABELS,
   CORRECTION_STATUS_LABELS,
@@ -36,6 +45,7 @@ interface OrderJourneyScreenProps {
 }
 
 export const OrderJourneyScreen: React.FC<OrderJourneyScreenProps> = ({
+  profile,
   initialOrderId = '',
   onBack,
 }) => {
@@ -49,6 +59,8 @@ export const OrderJourneyScreen: React.FC<OrderJourneyScreenProps> = ({
   const [receipts, setReceipts] = useState<Array<Record<string, unknown> & { id: string }>>([]);
   const [batchData, setBatchData] = useState<Record<string, unknown> | null>(null);
   const [supportTickets, setSupportTickets] = useState<Array<Record<string, unknown> & { id: string }>>([]);
+  const [invoiceBusy, setInvoiceBusy] = useState(false);
+  const [invoiceNotice, setInvoiceNotice] = useState('');
 
   const loadJourney = useCallback(async (targetId: string) => {
     const cleanId = targetId.trim();
@@ -114,6 +126,119 @@ export const OrderJourneyScreen: React.FC<OrderJourneyScreenProps> = ({
     e.preventDefault();
     setOrderId(searchId.trim());
     void loadJourney(searchId.trim());
+  };
+
+  const buildInvoiceInput = () => {
+    const addr = (orderData?.address as Record<string, unknown> | undefined) || {};
+    const rawItems = Array.isArray(orderData?.items)
+      ? (orderData?.items as Array<Record<string, unknown>>)
+      : [];
+    return {
+      orderNo: String(orderData?.orderNo ?? orderData?.id ?? orderId),
+      approvedAt: String(orderData?.approvedAt ?? orderData?.createdAt ?? new Date().toISOString()),
+      customerName: String(addr.receiverName ?? orderData?.customerName ?? 'عميل يمن سيلو'),
+      customerPhone: String(addr.phone ?? orderData?.customerPhone ?? ''),
+      customerCity: addr.city ? String(addr.city) : undefined,
+      items: rawItems.map((it) => ({
+        name: String(it.title ?? it.name ?? 'منتج'),
+        quantity: Number(it.qty ?? it.quantity ?? 1),
+        unitPriceSar: Number(it.unitPriceSar ?? 0),
+      })),
+      totalSar: Number(orderData?.totalSar ?? 0),
+      currency: String(orderData?.currency ?? 'north').toUpperCase(),
+      totalLocal: Number(orderData?.totalLocal ?? 0),
+      paidTotalLocal: Number(orderData?.paidTotalLocal ?? 0),
+      remainingLocal: Number(orderData?.remainingLocal ?? 0),
+      isHalfDeferred: String(orderData?.paymentPlan ?? '') === 'half_deferred',
+      sheinUrl: rawItems[0]?.productUrl ? String(rawItems[0].productUrl) : undefined,
+      trackingToken: String(orderData?.publicTrackingToken ?? orderData?.orderNo ?? orderId),
+    };
+  };
+
+  const handleGenerateAndSendInvoice = async () => {
+    if (!orderData || !orderId) return;
+    setInvoiceBusy(true);
+    setInvoiceNotice('');
+    try {
+      const input = buildInvoiceInput();
+      const { blob } = buildOrderInvoicePdf(input);
+      let pdfUrl = String(orderData.invoicePdfUrl ?? '');
+      const r2Base = (import.meta.env.VITE_R2_WORKER_URL || '').trim();
+      if (r2Base) {
+        const up = await uploadCustomerInvoicePdfToR2({
+          workerBaseUrl: r2Base,
+          orderId,
+          pdfBlob: blob,
+        });
+        pdfUrl = up.url;
+        const fb = getSparkFirebase();
+        if (fb) {
+          await updateDoc(doc(fb.db, 'orders', orderId), {
+            invoicePdfUrl: pdfUrl,
+            invoicePdfGeneratedAt: serverTimestamp(),
+            invoicePdfGeneratedBy: profile.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        setOrderData((prev) => (prev ? { ...prev, invoicePdfUrl: pdfUrl } : prev));
+      } else {
+        const dlUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = dlUrl;
+        a.download = `yemen-seloo-invoice-${input.orderNo}.pdf`;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(dlUrl), 4000);
+      }
+
+      const customerEmail = String(orderData.customerEmail ?? '').trim();
+      const emailWorkerBase = (import.meta.env.VITE_EMAIL_WORKER_URL || '').trim().replace(/\/+$/, '');
+      if (pdfUrl && customerEmail && emailWorkerBase) {
+        const payload = buildInvoiceEmailPayload({
+          toEmail: customerEmail,
+          orderId,
+          orderNo: input.orderNo,
+          customerName: input.customerName,
+          invoiceUrl: pdfUrl,
+        });
+        await fetch(`${emailWorkerBase}/send-email`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }).catch(() => undefined);
+      }
+
+      setInvoiceNotice(
+        pdfUrl
+          ? 'تم إصدار الفاتورة وحفظها على R2 (customer_invoices) وتحديث الطلب.'
+          : 'تم توليد وتحميل الفاتورة محلياً (أضف VITE_R2_WORKER_URL للرفع التلقائي إلى R2).'
+      );
+    } catch (e) {
+      setInvoiceNotice(e instanceof Error ? e.message : 'تعذر إصدار الفاتورة');
+    } finally {
+      setInvoiceBusy(false);
+    }
+  };
+
+  const handleShareInvoiceWhatsApp = () => {
+    if (!orderData || !orderId) return;
+    const input = buildInvoiceInput();
+    const message = buildInvoiceWhatsAppMessage({
+      customerName: input.customerName,
+      orderNo: input.orderNo,
+      totalSar: input.totalSar,
+      currency: input.currency,
+      totalLocal: input.totalLocal,
+      paidTotalLocal: input.paidTotalLocal,
+      remainingLocal: input.remainingLocal,
+      trackingToken: input.trackingToken,
+      invoicePdfUrl: orderData.invoicePdfUrl ? String(orderData.invoicePdfUrl) : undefined,
+    });
+    const url = buildInvoiceWhatsAppUrl(input.customerPhone, message);
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.click();
   };
 
   const currency = String(orderData?.currency ?? 'north').toUpperCase();
@@ -211,6 +336,42 @@ export const OrderJourneyScreen: React.FC<OrderJourneyScreenProps> = ({
                 </div>
               )}
             </div>
+          </section>
+
+          {/* Invoice PDF + R2 + Email/WhatsApp actions */}
+          <section className="rounded-2xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/60 dark:bg-indigo-950/30 p-4 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={invoiceBusy}
+                onClick={() => void handleGenerateAndSendInvoice()}
+                className="rounded-xl bg-indigo-700 text-white px-3 py-2 text-xs font-extrabold disabled:opacity-60"
+              >
+                {invoiceBusy ? 'جاري إصدار الفاتورة...' : 'إصدار وإرسال الفاتورة (PDF + R2 + بريد)'}
+              </button>
+              <button
+                type="button"
+                onClick={handleShareInvoiceWhatsApp}
+                className="rounded-xl border border-emerald-600 text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-extrabold"
+              >
+                إرسال الفاتورة واتساب
+              </button>
+              {orderData.invoicePdfUrl ? (
+                <a
+                  href={String(orderData.invoicePdfUrl)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs font-bold text-indigo-700 dark:text-indigo-300 underline"
+                >
+                  فتح الفاتورة المحفوظة
+                </a>
+              ) : null}
+            </div>
+            {invoiceNotice && (
+              <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                {invoiceNotice}
+              </div>
+            )}
           </section>
 
           {/* 2) Events */}

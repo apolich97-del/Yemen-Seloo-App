@@ -30,6 +30,7 @@ import {
 import { T } from '../config/themeTokens';
 import { useSeloo } from '../context/SelooContext';
 import type { Order, OrderStatus } from '../types/seloo';
+import { buildOrderInvoicePdf } from '../services/orderInvoicePdf';
 
 type StaffStatusGroup = 'all' | 'pending' | 'delivering' | 'completed' | OrderStatus;
 type CustomerOrderFilter = OrderStatus | 'deferred' | 'reviews' | 'refunds' | null;
@@ -678,6 +679,57 @@ const OrderCard: React.FC<{
           )}
         </div>
       </div>
+
+      {(order.status === 'processing' ||
+        order.status === 'outForDelivery' ||
+        order.status === 'delivered') && (
+        <div className="mt-2.5 flex items-center justify-end">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (order.invoicePdfUrl && order.invoicePdfUrl.startsWith('https://')) {
+                const a = document.createElement('a');
+                a.href = order.invoicePdfUrl;
+                a.target = '_blank';
+                a.rel = 'noopener noreferrer';
+                a.click();
+                return;
+              }
+              const { blob } = buildOrderInvoicePdf({
+                orderNo: order.orderNo,
+                approvedAt: order.approvedAt || order.createdAt,
+                customerName: order.address?.receiverName || 'عميل يمن سيلو',
+                customerPhone: order.address?.phone || '',
+                customerCity: order.address?.city || undefined,
+                items: order.items.map((it) => ({
+                  name: it.title,
+                  quantity: it.qty,
+                  unitPriceSar: it.unitPriceSar,
+                })),
+                totalSar: order.totalSar,
+                currency: order.currency.toUpperCase(),
+                totalLocal: order.totalLocal,
+                paidTotalLocal: order.paidTotalLocal,
+                remainingLocal: order.remainingLocal,
+                isHalfDeferred: order.paymentPlan === 'half_deferred',
+                sheinUrl: order.items[0]?.productUrl || undefined,
+                trackingToken: order.publicTrackingToken || order.orderNo,
+              });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `yemen-seloo-invoice-${order.orderNo}.pdf`;
+              a.click();
+              window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-t-border bg-t-surface px-2.5 py-1 text-[11px] font-extrabold text-t-brand-ink hover:border-t-brand"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            تحميل الفاتورة
+          </button>
+        </div>
+      )}
 
       {/* Inline Refund Status Banner */}
       {latestRefund && (

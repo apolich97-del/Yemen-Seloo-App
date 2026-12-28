@@ -30,6 +30,7 @@ import '../../core/services/auth_worker_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../support_requests/data/support_requests_service.dart';
 import 'smart_support_sheet.dart';
+import 'order_invoice_actions.dart';
 import '../../core/services/order_documents.dart';
 import '../../core/services/order_service.dart';
 import '../../core/services/auth_service.dart';
@@ -171,6 +172,32 @@ class OrderDetailScreen extends StatelessWidget {
               const SizedBox(height: 12),
               _totals(o),
               const SizedBox(height: 12),
+              if (o.status == OrderStatus.processing ||
+                  o.status == OrderStatus.outForDelivery ||
+                  o.status == OrderStatus.delivered) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: () => OrderInvoiceActions.downloadOrGenerateInvoice(o),
+                        icon: const Icon(Icons.receipt_long_outlined, size: 17),
+                        label: const Text('تحميل الفاتورة الرسمية (PDF)',
+                            style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => OrderInvoiceActions.shareInvoiceWhatsApp(o),
+                        icon: const Icon(Icons.share_outlined, size: 17),
+                        label: const Text('مشاركة الفاتورة واتساب',
+                            style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+              ],
               Row(
                 children: [
                   Expanded(
