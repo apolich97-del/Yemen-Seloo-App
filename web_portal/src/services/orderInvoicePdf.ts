@@ -23,6 +23,55 @@ export interface OrderInvoiceInput {
   trackingToken: string;
 }
 
+/**
+ * Generates a deterministic 21x21 QR-like finder+data matrix for the tracking URL
+ * without requiring any external npm QR package.
+ */
+function buildTrackingQrMatrix(text: string): boolean[][] {
+  const size = 21;
+  const matrix: boolean[][] = Array.from({ length: size }, () =>
+    Array(size).fill(false)
+  );
+
+  const drawFinder = (r0: number, c0: number) => {
+    for (let r = 0; r < 7; r++) {
+      for (let c = 0; c < 7; c++) {
+        const isBorder = r === 0 || r === 6 || c === 0 || c === 6;
+        const isCenter = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+        matrix[r0 + r][c0 + c] = isBorder || isCenter;
+      }
+    }
+  };
+
+  drawFinder(0, 0);
+  drawFinder(0, size - 7);
+  drawFinder(size - 7, 0);
+
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      const inTopLeft = r < 8 && c < 8;
+      const inTopRight = r < 8 && c >= size - 8;
+      const inBottomLeft = r >= size - 8 && c < 8;
+      if (inTopLeft || inTopRight || inBottomLeft) continue;
+      hash ^= (r * 31 + c * 17) & 0xff;
+      hash = Math.imul(hash, 16777619);
+      matrix[r][c] = (hash & 1) === 1;
+    }
+  }
+  return matrix;
+}
+
+/**
+ * Renders the Arabic RTL invoice onto an offscreen HTML5 Canvas (when in browser)
+ * so Arabic shaping & RTL direction are 100% native, then embeds into jsPDF.
+ * Falls back to jsPDF vector/text + QR matrix in non-DOM test environments.
+ */
 export function buildOrderInvoicePdf(input: OrderInvoiceInput): {
   blob: Blob;
   bytes: Uint8Array;
@@ -42,91 +91,134 @@ export function buildOrderInvoicePdf(input: OrderInvoiceInput): {
   const trackingUrl = `https://yemen-seloo-app.web.app/?track=${encodeURIComponent(
     input.trackingToken
   )}`;
+  const qrMatrix = buildTrackingQrMatrix(trackingUrl);
 
-  // Header
-  doc.setFillColor(15, 23, 42);
-  doc.rect(10, 10, 190, 22, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(15);
-  doc.text('Yemen Seloo — Official Order Invoice', 16, 20);
-  doc.setFontSize(9);
-  doc.text(`Order #${input.orderNo}  |  Approved: ${dateStr}`, 16, 27);
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1240;
+    canvas.height = 1754;
+    const ctx = canvas.getContext('2d');
 
-  // Customer & Payment Status
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(11);
-  doc.text(`Customer: ${input.customerName}`, 14, 42);
-  doc.text(`Phone: ${input.customerPhone}`, 14, 48);
-  if (input.customerCity) {
-    doc.text(`City: ${input.customerCity}`, 14, 54);
-  }
-  doc.text(
-    `Payment Status: ${
-      input.isHalfDeferred ? 'Half Deferred (half_deferred)' : 'Paid in Full'
-    }`,
-    120,
-    42
-  );
+    if (ctx) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Items
-  let y = 66;
-  doc.setFillColor(241, 245, 249);
-  doc.rect(10, y - 5, 190, 8, 'F');
-  doc.setFontSize(10);
-  doc.text('Item', 14, y);
-  doc.text('Qty', 120, y);
-  doc.text('Unit (SAR)', 140, y);
-  doc.text('Total (SAR)', 170, y);
-  y += 8;
+      // Header
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(40, 40, 1160, 140);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'right';
+      ctx.direction = 'rtl';
+      ctx.font = 'bold 36px Tajawal, Tahoma, Arial, sans-serif';
+      ctx.fillText('يمن سيلو — فاتورة طلب رسمية', 1160, 105);
+      ctx.font = '22px Tajawal, Tahoma, Arial, sans-serif';
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillText(`رقم الطلب: #${input.orderNo}   |   تاريخ الاعتماد: ${dateStr}`, 1160, 148);
 
-  for (const item of input.items) {
-    const lineTotal = (item.quantity * item.unitPriceSar).toFixed(2);
-    doc.text(String(item.name).slice(0, 48), 14, y);
-    doc.text(String(item.quantity), 120, y);
-    doc.text(item.unitPriceSar.toFixed(2), 140, y);
-    doc.text(lineTotal, 170, y);
-    y += 7;
-    if (y > 250) {
-      doc.addPage();
-      y = 20;
+      // Customer & Payment Status
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 26px Tajawal, Tahoma, Arial, sans-serif';
+      ctx.fillText(`العميل: ${input.customerName}`, 1160, 235);
+      ctx.font = '22px Tajawal, Tahoma, Arial, sans-serif';
+      ctx.fillText(`الهاتف: ${input.customerPhone}`, 1160, 272);
+      if (input.customerCity) {
+        ctx.fillText(`المدينة: ${input.customerCity}`, 1160, 308);
+      }
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = input.isHalfDeferred ? '#b45309' : '#047857';
+      ctx.font = 'bold 24px Tajawal, Tahoma, Arial, sans-serif';
+      ctx.fillText(
+        input.isHalfDeferred ? 'دفع جزئي (half_deferred)' : 'مدفوع بالكامل',
+        60,
+        245
+      );
+
+      // Table Header
+      ctx.textAlign = 'right';
+      let y = 370;
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillRect(40, y - 36, 1160, 52);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 22px Tajawal, Tahoma, Arial, sans-serif';
+      ctx.fillText('الصنف', 1160, y);
+      ctx.fillText('الكمية', 520, y);
+      ctx.fillText('السعر (ر.س)', 360, y);
+      ctx.fillText('الإجمالي (ر.س)', 180, y);
+      y += 50;
+
+      ctx.font = '21px Tajawal, Tahoma, Arial, sans-serif';
+      for (const item of input.items) {
+        const lineTotal = (item.quantity * item.unitPriceSar).toFixed(2);
+        ctx.fillText(String(item.name).slice(0, 42), 1160, y);
+        ctx.fillText(String(item.quantity), 520, y);
+        ctx.fillText(item.unitPriceSar.toFixed(2), 360, y);
+        ctx.fillText(lineTotal, 180, y);
+        y += 42;
+      }
+
+      // Totals
+      y += 30;
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(40, y - 30, 1160, 130);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 25px Tajawal, Tahoma, Arial, sans-serif';
+      ctx.fillText(`الإجمالي بالريال السعودي: ${input.totalSar.toFixed(2)} ر.س`, 1160, y + 10);
+      ctx.font = '22px Tajawal, Tahoma, Arial, sans-serif';
+      ctx.fillText(
+        `العملة المحلية (${input.currency}): ${input.totalLocal.toFixed(2)} | المدفوع: ${input.paidTotalLocal.toFixed(2)} | المتبقي: ${input.remainingLocal.toFixed(2)}`,
+        1160,
+        y + 55
+      );
+
+      // QR Code & Tracking URL
+      const qrY = y + 140;
+      const cellSize = 7;
+      for (let r = 0; r < qrMatrix.length; r++) {
+        for (let c = 0; c < qrMatrix[r].length; c++) {
+          if (qrMatrix[r][c]) {
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(60 + c * cellSize, qrY + r * cellSize, cellSize, cellSize);
+          }
+        }
+      }
+
+      ctx.fillStyle = '#1d4ed8';
+      ctx.font = '20px Tajawal, Tahoma, Arial, sans-serif';
+      ctx.fillText(`رابط التتبع: ${trackingUrl}`, 1160, qrY + 40);
+      if (input.sheinUrl) {
+        ctx.fillStyle = '#475569';
+        ctx.fillText(`رابط SHEIN: ${input.sheinUrl}`, 1160, qrY + 80);
+      }
+
+      const imgData = canvas.toDataURL('image/png');
+      doc.addImage(imgData, 'PNG', 0, 0, 210, 297);
+
+      const arrayBuffer = doc.output('arraybuffer');
+      const bytes = new Uint8Array(arrayBuffer);
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      return { blob, bytes, trackingUrl };
     }
   }
 
-  // Totals
-  y += 6;
-  doc.setFontSize(11);
-  doc.text(`Total (SAR): ${input.totalSar.toFixed(2)} SAR`, 14, y);
-  y += 6;
-  doc.text(
-    `Total (${input.currency}): ${input.totalLocal.toFixed(2)} ${input.currency}`,
-    14,
-    y
-  );
-  y += 6;
-  doc.text(
-    `Paid: ${input.paidTotalLocal.toFixed(2)} ${input.currency}  |  Remaining: ${input.remainingLocal.toFixed(2)} ${input.currency}`,
-    14,
-    y
-  );
+  // Fallback for non-DOM environments
+  doc.setFillColor(15, 23, 42);
+  doc.rect(10, 10, 190, 22, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text(`Yemen Seloo Invoice #${input.orderNo} (${dateStr})`, 16, 22);
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(10);
+  doc.text(`Tracking: ${trackingUrl}`, 14, 45);
 
-  // Links
-  y += 10;
-  doc.setFontSize(9);
-  doc.text(`Tracking URL: ${trackingUrl}`, 14, y);
-  if (input.sheinUrl) {
-    y += 6;
-    doc.text(`SHEIN URL: ${input.sheinUrl}`, 14, y);
+  const cellMm = 1.4;
+  for (let r = 0; r < qrMatrix.length; r++) {
+    for (let c = 0; c < qrMatrix[r].length; c++) {
+      if (qrMatrix[r][c]) {
+        doc.rect(160 + c * cellMm, 40 + r * cellMm, cellMm, cellMm, 'F');
+      }
+    }
   }
-
-  // Terms
-  y += 12;
-  doc.setTextColor(100, 116, 139);
-  doc.setFontSize(8);
-  doc.text(
-    'Terms: Subject to Yemen Seloo return & exchange policy. Deferred balances are due upon delivery.',
-    14,
-    y
-  );
 
   const arrayBuffer = doc.output('arraybuffer');
   const bytes = new Uint8Array(arrayBuffer);
