@@ -38,7 +38,8 @@ class NpsReviewService {
           .limit(1)
           .get();
       if (snap.docs.isEmpty) return null;
-      return model.Order.fromDoc(snap.docs.first);
+      final doc = snap.docs.first;
+      return model.Order.fromDoc(doc.id, doc.data());
     } catch (_) {
       return null;
     }

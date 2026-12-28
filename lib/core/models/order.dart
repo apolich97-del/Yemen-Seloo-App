@@ -623,7 +623,7 @@ class Order {
   final String assignedDriverId;
   final double driverDeliveryFeeLocal;
   final String waybillApprovalStatus;
-  final bool isDeferred;
+  final bool deliveryDeferred;
   final bool customerReady;
   final bool lostFreeDelivery;
 
@@ -748,7 +748,7 @@ class Order {
     this.assignedDriverId = '',
     this.driverDeliveryFeeLocal = 0,
     this.waybillApprovalStatus = '',
-    this.isDeferred = false,
+    this.deliveryDeferred = false,
     this.customerReady = false,
     this.lostFreeDelivery = false,
   });
@@ -1004,7 +1004,7 @@ class Order {
       assignedDriverId: (m['assignedDriverId'] ?? '').toString(),
       driverDeliveryFeeLocal: (m['driverDeliveryFeeLocal'] as num?)?.toDouble() ?? 0,
       waybillApprovalStatus: (m['waybillApprovalStatus'] ?? '').toString(),
-      isDeferred: (m['isDeferred'] as bool?) ?? false,
+      deliveryDeferred: (m['isDeferred'] as bool?) ?? false,
       customerReady: (m['customer_ready'] as bool?) ?? false,
       lostFreeDelivery: (m['lostFreeDelivery'] as bool?) ?? false,
     );
