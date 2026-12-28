@@ -45,6 +45,9 @@ import {
   evaluateSyncPendingMarketerCommissions,
   evaluateClaimMarketerCommissions,
   evaluateApproveWaybill,
+  normalizeShippingMode,
+  isGovShippingOrder,
+  selectFairDriver,
   computeDriverSettlement,
   evaluateSendDirective,
   evaluateSoftDeleteOrder,
@@ -4017,6 +4020,226 @@ export default {
         }
         const summary = await runDailyDriverSettlement(projectId, accessToken, true);
         return jsonResponse({ ok: true, ...summary }, 200, origin);
+      }
+
+      // ── 28) POST /dispatch/auto-assign (IMP-ORDER-V14.9.4D.1b Fair Dispatch) ──
+      if (pathname === '/dispatch/auto-assign') {
+        const caller = await verifyCallerIdToken(request, projectId);
+        if (!caller) return jsonResponse({ error: 'غير مصرح.' }, 401, origin);
+        const callerDoc = await getFsDoc(projectId, accessToken, `users/${caller.uid}`);
+        if (!isCallerActive(callerDoc)) return jsonResponse({ error: 'الحساب موقوف.' }, 403, origin);
+        const pRole = String(callerDoc?.role || '').trim().toLowerCase();
+        const roles = Array.isArray(callerDoc?.roles) ? callerDoc.roles.map((r) => String(r || '').trim().toLowerCase()) : [];
+        const allowed = ['admin', 'manager', 'owner', 'dispatch_manager', 'shipping', 'gov_shipping'];
+        if (!allowed.some((rv) => pRole === rv || roles.includes(rv))) {
+          return jsonResponse({ error: 'غير مصرح بالتوزيع التلقائي للطلبات.' }, 403, origin);
+        }
+
+        const body = await request.json().catch(() => ({}));
+        const mode = String(body.mode || 'zone_fair').trim(); // zone_fair | mixed_fair | manual
+        const scope = String(body.scope || 'local').trim(); // local | gov | all
+        const orderIdsFilter = Array.isArray(body.orderIds)
+          ? body.orderIds.map((x) => String(x || '').trim()).filter(Boolean)
+          : [];
+        const manualDriverUid = String(body.manualDriverUid || '').trim();
+        const allowMixedFallback = mode === 'mixed_fair';
+        const callerIdToken = String(request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+        const docIdFromName = (name) => String(name || '').split('/').pop() || '';
+
+        const listCollection = async (colName, pageSize = 100) => {
+          const url = `${fsBase(projectId)}/${colName}?pageSize=${pageSize}`;
+          const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+          if (!res.ok) return [];
+          const json = await res.json();
+          return (json.documents || [])
+            .map((d) => {
+              const obj = fromFsDoc(d);
+              return obj ? { ...obj, _docId: docIdFromName(d.name) } : null;
+            })
+            .filter(Boolean);
+        };
+
+        const runOrdersQuery = async (statuses) => {
+          const qUrl = `${fsBase(projectId)}:runQuery`;
+          const res = await fetch(qUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'orders' }],
+                where: {
+                  fieldFilter: {
+                    field: { fieldPath: 'status' },
+                    op: 'IN',
+                    value: { arrayValue: { values: statuses.map((st) => ({ stringValue: st })) } },
+                  },
+                },
+                limit: 120,
+              },
+            }),
+          });
+          if (!res.ok) return [];
+          const rows = await res.json();
+          return rows
+            .filter((r) => r.document)
+            .map((r) => {
+              const obj = fromFsDoc(r.document);
+              return obj ? { ...obj, _docId: docIdFromName(r.document.name) } : null;
+            })
+            .filter(Boolean);
+        };
+
+        const [zones, allUsers, activeOrders] = await Promise.all([
+          listCollection('delivery_zones', 100),
+          listCollection('users', 200),
+          runOrdersQuery(['readyForPickup', 'ready', 'sorted', 'packed', 'shipped', 'outForDelivery']),
+        ]);
+
+        const drivers = allUsers
+          .filter((u) => {
+            const pr = String(u.role || '').trim().toLowerCase();
+            const rs = Array.isArray(u.roles) ? u.roles.map((x) => String(x || '').trim().toLowerCase()) : [];
+            return pr === 'courier' || pr === 'driver' || rs.includes('courier') || rs.includes('driver');
+          })
+          .map((u) => ({ ...u, uid: u._docId || u.uid }));
+
+        // حساب العبء النشط لكل مندوب (المهام المسندة غير المسلمة)
+        const activeLoadByDriver = {};
+        for (const o of activeOrders) {
+          const dUid = String(o.assignedDriverId || '').trim();
+          if (dUid) {
+            activeLoadByDriver[dUid] = (activeLoadByDriver[dUid] || 0) + 1;
+          }
+        }
+
+        const targetOrders = activeOrders.filter((o) => {
+          const oid = o._docId;
+          if (orderIdsFilter.length > 0 && !orderIdsFilter.includes(oid)) return false;
+          if (mode !== 'manual' && String(o.assignedDriverId || '').trim() !== '') return false;
+          const isGov = isGovShippingOrder(o);
+          if (scope === 'local' && isGov) return false;
+          if (scope === 'gov' && !isGov) return false;
+          return true;
+        });
+
+        const assigned = [];
+        const skipped = [];
+        const nowIso = new Date().toISOString();
+
+        for (const order of targetOrders) {
+          const orderId = order._docId;
+          let pickedDriver = null;
+          let pickedZoneId = '';
+          let assignReason = '';
+
+          if (mode === 'manual') {
+            pickedDriver = drivers.find((d) => d.uid === manualDriverUid) || null;
+            if (!pickedDriver) {
+              skipped.push({ orderId, reason: 'manual_driver_not_found' });
+              continue;
+            }
+            assignReason = 'manual';
+          } else {
+            const sel = selectFairDriver({
+              order,
+              zones: zones.map((z) => ({ ...z, zoneId: z.zoneId || z._docId })),
+              drivers,
+              activeLoadByDriver,
+              allowMixedFallback,
+            });
+            if (!sel.ok || !sel.driver) {
+              skipped.push({ orderId, reason: sel.reason || 'no_driver' });
+              continue;
+            }
+            pickedDriver = sel.driver;
+            pickedZoneId = sel.zoneId || '';
+            assignReason = sel.reason;
+          }
+
+          const driverName = String(pickedDriver.displayName || pickedDriver.name || 'مندوب');
+          const driverPhone = String(pickedDriver.phone || pickedDriver.phoneNormalized || '');
+          const normMode = normalizeShippingMode(order.shippingMode || order.deliveryMode || order.deliveryType);
+
+          await patchFsDoc(
+            projectId,
+            accessToken,
+            `orders/${orderId}`,
+            {
+              assignedDriverId: pickedDriver.uid,
+              courierName: driverName,
+              courierPhone: driverPhone,
+              assignedZoneId: pickedZoneId,
+              assignedAt: nowIso,
+              assignedByUid: caller.uid,
+              shippingMode: normMode,
+              updatedAt: nowIso,
+            },
+            [
+              'assignedDriverId',
+              'courierName',
+              'courierPhone',
+              'assignedZoneId',
+              'assignedAt',
+              'assignedByUid',
+              'shippingMode',
+              'updatedAt',
+            ],
+          );
+
+          await patchFsDoc(
+            projectId,
+            accessToken,
+            `users/${pickedDriver.uid}`,
+            { lastAssignedAt: nowIso, updatedAt: nowIso },
+            ['lastAssignedAt', 'updatedAt'],
+          );
+
+          activeLoadByDriver[pickedDriver.uid] = (activeLoadByDriver[pickedDriver.uid] || 0) + 1;
+          pickedDriver.lastAssignedAt = nowIso;
+
+          await logSecurityEvent(projectId, accessToken, {
+            type: 'dispatch_assigned',
+            actorUid: caller.uid,
+            orderId,
+            driverUid: pickedDriver.uid,
+            details: {
+              orderNo: String(order.orderNo || orderId),
+              zoneId: pickedZoneId,
+              reason: assignReason,
+              mode,
+              scope,
+            },
+          });
+
+          if (callerIdToken) {
+            await sendBestEffortFcmStaffAlert(env, callerIdToken, {
+              targetUid: pickedDriver.uid,
+              title: 'مهمة توصيل جديدة',
+              body: `تم إسناد الطلب ${order.orderNo || orderId} إليك.`,
+              data: { orderId, type: 'dispatch_assigned' },
+            });
+          }
+
+          assigned.push({
+            orderId,
+            orderNo: String(order.orderNo || orderId),
+            driverUid: pickedDriver.uid,
+            driverName,
+            zoneId: pickedZoneId,
+            reason: assignReason,
+          });
+        }
+
+        return jsonResponse({
+          ok: true,
+          assignedCount: assigned.length,
+          skippedCount: skipped.length,
+          assigned,
+          skipped,
+        }, 200, origin);
       }
 
       return jsonResponse({ error: 'Not Found' }, 404, origin);

@@ -41,6 +41,11 @@ import {
   normalizePhone,
   sha256Hex,
   verifyPinPbkdf2,
+  normalizeShippingMode,
+  isGovShippingOrder,
+  matchDeliveryZone,
+  selectFairDriver,
+  evaluateGovScheduleDropoff,
 } from '../auth_core.mjs';
 
 test('normalizePhone normalizes Yemen local, 00, and +967 formats', () => {
@@ -823,4 +828,76 @@ test('IMP-ORDER-V14.9.4D.1a: delivery policy (no 4 SAR/piece), lostFreeDelivery,
   const okWb = evaluateApproveWaybill({ callerUid: 'acc1', callerDoc: { role: 'accountant', isActive: true }, orderId: 'o1', orderData: pendingOrder, action: 'approve', approvedFeeYer: 1500 });
   assert.equal(okWb.ok, true);
   assert.equal(okWb.verifiedWaybillOutlayYer, 1500);
+});
+
+test('4D.1b: fair dispatch chooses least-loaded driver on matching zone, tie-breaks by oldest lastAssignedAt, and enforces gov drop-off fee 0', () => {
+  // Normalization preserves legacy home | governorate | driver alongside 4D.1a modes
+  assert.equal(normalizeShippingMode('home'), 'local');
+  assert.equal(normalizeShippingMode('driver'), 'local');
+  assert.equal(normalizeShippingMode('local'), 'local');
+  assert.equal(normalizeShippingMode('governorate'), 'gov_office');
+  assert.equal(normalizeShippingMode('gov_office'), 'gov_office');
+  assert.equal(normalizeShippingMode('gov_courier'), 'gov_courier');
+  assert.equal(isGovShippingOrder({ shippingMode: 'home' }), false);
+  assert.equal(isGovShippingOrder({ shippingMode: 'governorate' }), true);
+  assert.equal(isGovShippingOrder({ shippingMode: 'gov_courier' }), true);
+
+  const zones = [
+    { zoneId: 'sanaa-hadda', nameAr: 'صنعاء - حدة والسبعين', city: 'صنعاء', governorate: 'صنعاء', districts: ['حدة', 'السبعين'], lines: ['خط حدة'], isActive: true },
+    { zoneId: 'taiz-center', nameAr: 'تعز - المركز', city: 'تعز', governorate: 'تعز', districts: ['المظفر'], lines: ['خط المركز'], isActive: true },
+  ];
+
+  const orderSanaa = { city: 'صنعاء', district: 'حدة', line: 'خط حدة' };
+  const matched = matchDeliveryZone(orderSanaa, zones);
+  assert.equal(matched?.zoneId, 'sanaa-hadda');
+
+  const drivers = [
+    { uid: 'd1', role: 'courier', isActive: true, isAvailableForDispatch: true, assignedZoneIds: ['sanaa-hadda'], lastAssignedAt: '2026-12-27T08:00:00Z' },
+    { uid: 'd2', role: 'driver', isActive: true, isAvailableForDispatch: true, assignedZoneIds: ['sanaa-hadda'], lastAssignedAt: '2026-12-27T06:00:00Z' },
+    { uid: 'd3', role: 'courier', isActive: true, isAvailableForDispatch: false, assignedZoneIds: ['sanaa-hadda'], lastAssignedAt: '2026-12-27T01:00:00Z' },
+    { uid: 'd4', role: 'courier', isActive: true, isTemporarilySuspended: true, isAvailableForDispatch: true, assignedZoneIds: ['sanaa-hadda'], lastAssignedAt: '2026-12-27T00:00:00Z' },
+    { uid: 'd5', role: 'courier', isActive: true, isAvailableForDispatch: true, assignedZoneIds: ['taiz-center'], lastAssignedAt: '2026-12-27T05:00:00Z' },
+  ];
+
+  // Equal load (1 vs 1) -> picks oldest lastAssignedAt (d2 over d1), ignoring unavailable d3 & suspended d4
+  const selTie = selectFairDriver({
+    order: orderSanaa,
+    zones,
+    drivers,
+    activeLoadByDriver: { d1: 1, d2: 1, d3: 0, d4: 0, d5: 0 },
+  });
+  assert.equal(selTie.ok, true);
+  assert.equal(selTie.driver.uid, 'd2');
+  assert.equal(selTie.zoneId, 'sanaa-hadda');
+
+  // d1 has fewer active tasks -> picks d1 even though assigned more recently
+  const selLeast = selectFairDriver({
+    order: orderSanaa,
+    zones,
+    drivers,
+    activeLoadByDriver: { d1: 1, d2: 3 },
+  });
+  assert.equal(selLeast.ok, true);
+  assert.equal(selLeast.driver.uid, 'd1');
+
+  // Unknown zone blocks unless mixed fallback is enabled
+  const unknownOrder = { city: 'إب', district: 'الظهار', line: 'خط غير مسجل' };
+  assert.equal(selectFairDriver({ order: unknownOrder, zones, drivers, activeLoadByDriver: {} }).ok, false);
+  const mixed = selectFairDriver({ order: unknownOrder, zones, drivers, activeLoadByDriver: { d1: 2, d2: 2, d5: 0 }, allowMixedFallback: true });
+  assert.equal(mixed.ok, true);
+  assert.equal(mixed.usedMixedFallback, true);
+  assert.equal(mixed.driver.uid, 'd5');
+
+  // Gov shipping office drop-off enforces driverDeliveryFeeLocal === 0 & pending_waybill_approval
+  const drop = evaluateGovScheduleDropoff({
+    shippingOfficeName: 'مكتب الأفق السريع',
+    waybillNo: 'WB-9901',
+    waybillFeeYer: 2500,
+    waybillProofUrl: 'https://r2.example/wb.jpg',
+  });
+  assert.equal(drop.ok, true);
+  assert.equal(drop.status, 'dropped_at_office');
+  assert.equal(drop.waybillApprovalStatus, 'pending_waybill_approval');
+  assert.equal(drop.driverDeliveryFeeLocal, 0);
+  assert.equal(evaluateGovScheduleDropoff({ shippingOfficeName: '', waybillNo: '1', waybillFeeYer: 100 }).ok, false);
 });

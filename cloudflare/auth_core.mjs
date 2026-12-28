@@ -2108,3 +2108,175 @@ export function evaluateApproveWaybill({
     driverUid: String(orderData.assignedDriverId || ''),
   };
 }
+
+// ── IMP-ORDER-V14.9.4D.1b: التوزيع العادل والخطوط السكنية وجدول المحافظات ──
+
+export function normalizeShippingMode(raw) {
+  const m = String(raw || '').trim().toLowerCase();
+  if (m === 'gov_courier') return 'gov_courier';
+  if (m === 'governorate' || m === 'gov_office' || m === 'office') return 'gov_office';
+  // home | driver | local | '' -> local
+  return 'local';
+}
+
+export function isGovShippingOrder(orderData = {}) {
+  const mode = normalizeShippingMode(orderData.shippingMode || orderData.deliveryMode || orderData.deliveryType);
+  return mode === 'gov_courier' || mode === 'gov_office';
+}
+
+function normText(s) {
+  return String(s || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ');
+}
+
+function readOrderAddressParts(orderData = {}) {
+  const addr = orderData.address && typeof orderData.address === 'object' ? orderData.address : {};
+  return {
+    city: normText(orderData.city || addr.city || orderData.shippingCity || orderData.shippingGovernorate || ''),
+    governorate: normText(orderData.governorate || addr.governorate || orderData.shippingGovernorate || orderData.city || addr.city || ''),
+    district: normText(orderData.district || addr.district || ''),
+    line: normText(orderData.line || addr.line || orderData.shortAr || orderData.fullAr || ''),
+  };
+}
+
+export function matchDeliveryZone(orderData = {}, zones = []) {
+  const parts = readOrderAddressParts(orderData);
+  const activeZones = (Array.isArray(zones) ? zones : []).filter((z) => z && z.isActive !== false);
+  let best = null;
+  let bestScore = -1;
+
+  for (const z of activeZones) {
+    const zCity = normText(z.city);
+    const zGov = normText(z.governorate || z.city);
+    const cityMatch = (parts.city && zCity && parts.city === zCity) || (parts.governorate && zGov && parts.governorate === zGov);
+    if (!cityMatch) continue;
+
+    const districts = Array.isArray(z.districts) ? z.districts.map(normText).filter(Boolean) : [];
+    const lines = Array.isArray(z.lines) ? z.lines.map(normText).filter(Boolean) : [];
+
+    let score = 1; // city/governorate baseline match
+    if (parts.district && districts.some((d) => parts.district.includes(d) || d.includes(parts.district))) {
+      score += 10;
+    }
+    if (parts.line && lines.some((ln) => parts.line.includes(ln) || ln.includes(parts.line))) {
+      score += 20;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = z;
+    }
+  }
+  return best;
+}
+
+function toEpochMs(v) {
+  if (!v) return 0;
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string') {
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof v === 'object') {
+    if (typeof v.seconds === 'number') return v.seconds * 1000;
+    if (typeof v._seconds === 'number') return v._seconds * 1000;
+  }
+  return 0;
+}
+
+export function isEligibleCourier(userDoc = {}) {
+  if (!userDoc || !userDoc.uid) return false;
+  if (userDoc.isActive === false) return false;
+  if (userDoc.isTemporarilySuspended === true) return false;
+  if (userDoc.isAvailableForDispatch === false) return false;
+  const pRole = String(userDoc.role || '').trim().toLowerCase();
+  const roles = Array.isArray(userDoc.roles) ? userDoc.roles.map((r) => String(r || '').trim().toLowerCase()) : [];
+  return pRole === 'courier' || pRole === 'driver' || roles.includes('courier') || roles.includes('driver');
+}
+
+export function selectFairDriver({
+  order = {},
+  zones = [],
+  drivers = [],
+  activeLoadByDriver = {},
+  allowMixedFallback = false,
+} = {}) {
+  const matchedZone = matchDeliveryZone(order, zones);
+  const eligible = (Array.isArray(drivers) ? drivers : []).filter(isEligibleCourier);
+  if (eligible.length === 0) {
+    return { ok: false, reason: 'no_available_drivers', zone: matchedZone, driver: null };
+  }
+
+  let pool = [];
+  let usedMixedFallback = false;
+
+  if (matchedZone) {
+    const zoneId = String(matchedZone.zoneId || matchedZone.id || '').trim();
+    const zoneDrivers = eligible.filter((d) => {
+      const ids = Array.isArray(d.assignedZoneIds) ? d.assignedZoneIds.map((x) => String(x || '').trim()) : [];
+      return zoneId && ids.includes(zoneId);
+    });
+    if (zoneDrivers.length > 0) {
+      pool = zoneDrivers;
+    } else if (allowMixedFallback) {
+      pool = eligible;
+      usedMixedFallback = true;
+    } else {
+      return { ok: false, reason: 'no_driver_for_zone', zone: matchedZone, driver: null };
+    }
+  } else if (allowMixedFallback) {
+    pool = eligible;
+    usedMixedFallback = true;
+  } else {
+    return { ok: false, reason: 'no_matching_zone', zone: null, driver: null };
+  }
+
+  const sorted = [...pool].sort((a, b) => {
+    const loadA = Number(activeLoadByDriver[a.uid] || 0);
+    const loadB = Number(activeLoadByDriver[b.uid] || 0);
+    if (loadA !== loadB) return loadA - loadB;
+    const lastA = toEpochMs(a.lastAssignedAt);
+    const lastB = toEpochMs(b.lastAssignedAt);
+    if (lastA !== lastB) return lastA - lastB;
+    return String(a.uid).localeCompare(String(b.uid));
+  });
+
+  return {
+    ok: true,
+    reason: usedMixedFallback ? 'mixed_fair_queue' : 'zone_fair_queue',
+    zone: matchedZone,
+    zoneId: matchedZone ? String(matchedZone.zoneId || matchedZone.id || '') : '',
+    usedMixedFallback,
+    driver: sorted[0],
+  };
+}
+
+export function evaluateGovScheduleDropoff(payload = {}) {
+  const shippingOfficeName = String(payload.shippingOfficeName || '').trim();
+  const waybillNo = String(payload.waybillNo || '').trim();
+  const waybillProofUrl = String(payload.waybillProofUrl || '').trim();
+  const fee = Number(payload.waybillFeeYer);
+  if (!shippingOfficeName) {
+    return { ok: false, error: 'اسم مكتب الشحن مطلوب.' };
+  }
+  if (!waybillNo) {
+    return { ok: false, error: 'رقم البوليصة مطلوب.' };
+  }
+  if (!Number.isFinite(fee) || fee < 0) {
+    return { ok: false, error: 'قيمة البوليصة غير صالحة.' };
+  }
+  return {
+    ok: true,
+    status: 'dropped_at_office',
+    waybillApprovalStatus: 'pending_waybill_approval',
+    shippingOfficeName,
+    waybillNo,
+    waybillFeeYer: fee,
+    waybillProofUrl,
+    driverDeliveryFeeLocal: 0, // الخيار أ + 4D.1a: تسليم المكتب مجاني للشركة من المندوب
+  };
+}

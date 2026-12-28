@@ -255,7 +255,8 @@ service cloud.firestore {
           'trialStartedAt', 'goldenTrialUsesLeft', 'hasPaidOrder',
           'phoneVerified', 'verifyCode', 'walletBalance', 'pinHash', 'hasPin', 'biometricEnabled',
           'bikeOwnership', 'bikeOwnershipUpdatedAt', 'bikeOwnershipUpdatedBy',
-          'bikePlateNumber', 'bikePlateNumberUpdatedAt', 'bikePlateNumberUpdatedBy'
+          'bikePlateNumber', 'bikePlateNumberUpdatedAt', 'bikePlateNumberUpdatedBy',
+          'assignedZoneIds', 'governorate'
         ]) && (
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['deviceTokens'])
           || (request.resource.data.deviceTokens is list && request.resource.data.deviceTokens.size() <= 5)
@@ -269,6 +270,22 @@ service cloud.firestore {
              .hasOnly(['customerTier', 'isScannerUnlocked', 'delegateBadgeApprovedBy', 'updatedAt'])
         && request.resource.data.get('customerTier', 'regular') in ['regular', 'vip_delegate']
         && request.resource.data.get('isScannerUnlocked', false) is bool;
+      // IMP-ORDER-V14.9.4D.1b: مدير التوزيع/الشحن يدير خطوط ومحافظة وتوفر المندوب فقط (ممنوع تعديل bikeOwnership/bikePlateNumber/role).
+      allow update: if (isAdmin() || isDispatchManager())
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['assignedZoneIds', 'governorate', 'isAvailableForDispatch', 'updatedAt'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['assignedZoneIds'])
+            || request.resource.data.assignedZoneIds is list)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['governorate'])
+            || request.resource.data.governorate is string)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['isAvailableForDispatch'])
+            || request.resource.data.isAvailableForDispatch is bool);
+      // IMP-ORDER-V14.9.4D.1b: يُسمح للمندوب بتبديل جاهزيته اليومية isAvailableForDispatch فقط.
+      allow update: if isDriver()
+        && request.auth.uid == userId
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['isAvailableForDispatch', 'updatedAt'])
+        && request.resource.data.isAvailableForDispatch is bool;
       allow update: if (isAdmin() || isAccountant())
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['totalPurchasedSar', 'hasPaidOrder', 'updatedAt'])
@@ -1368,6 +1385,33 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // IMP-ORDER-V14.9.4D.1b: الخطوط والمربعات السكنية (delivery_zones).
+    match /delivery_zones/{zoneId} {
+      allow read: if isActiveUser() && staff();
+      allow create, update: if isAdmin() || (isDispatchManager() && isActiveUser());
+      allow delete: if isAdmin();
+    }
+    // IMP-ORDER-V14.9.4D.1b: جدول رحلات المحافظات ومكاتب الشحن (gov_dispatch_schedules).
+    match /gov_dispatch_schedules/{scheduleId} {
+      allow read: if isAdmin()
+        || isDispatchManager()
+        || isAccountant()
+        || (hasAnyRole(['driver', 'courier']) && resource.data.assignedCityDriverUid == request.auth.uid);
+      allow create, update: if isAdmin() || isDispatchManager();
+      allow update: if isDriver()
+        && resource.data.assignedCityDriverUid == request.auth.uid
+        && resource.data.status in ['scheduled', 'assigned']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'shippingOfficeName', 'waybillNo', 'waybillFeeYer',
+          'waybillProofUrl', 'waybillApprovalStatus', 'updatedAt'
+        ])
+        && request.resource.data.status == 'dropped_at_office'
+        && request.resource.data.waybillApprovalStatus == 'pending_waybill_approval'
+        && request.resource.data.waybillFeeYer is number
+        && request.resource.data.waybillFeeYer >= 0
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
     match /{document=**} { allow read, write: if false; }
   }
 }

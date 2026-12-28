@@ -167,6 +167,12 @@ class ProfileScreen extends StatelessWidget {
                       icon: const Icon(Icons.account_balance_wallet_outlined),
                       label: const Text('مستحقاتي (المندوب)'),
                     ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () => Get.toNamed(AppRoutes.govOfficeDropoffs),
+                      icon: const Icon(Icons.local_shipping_outlined),
+                      label: const Text('مهام مكتب الشحن وجاهزيتي'),
+                    ),
                     if (auth.isManager) ...[
                       const SizedBox(height: 6),
                       OutlinedButton.icon(
@@ -299,6 +305,12 @@ class ProfileScreen extends StatelessWidget {
                       onPressed: () => Get.toNamed(AppRoutes.driverEarnings),
                       icon: const Icon(Icons.account_balance_wallet_outlined),
                       label: const Text('مستحقاتي (المندوب)'),
+                    ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () => Get.toNamed(AppRoutes.govOfficeDropoffs),
+                      icon: const Icon(Icons.local_shipping_outlined),
+                      label: const Text('مهام مكتب الشحن وجاهزيتي'),
                     ),
                     if (auth.isManager) ...[
                       const SizedBox(height: 6),

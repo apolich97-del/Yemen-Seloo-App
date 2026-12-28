@@ -17,6 +17,7 @@ import { CashSettlementsScreen } from './CashSettlementsScreen';
 import { CatalogApprovalScreen } from './CatalogApprovalScreen';
 import { CollectorPortalScreen } from './CollectorPortalScreen';
 import { DeliveryTasksTabsScreen } from './DeliveryTasksTabsScreen';
+import { DispatchControlScreen } from './DispatchControlScreen';
 import { CouponerWorkspaceScreen } from './CouponerWorkspaceScreen';
 import { MarketerWorkspaceScreen } from './MarketerWorkspaceScreen';
 import { SplitterWorkspaceScreen } from './SplitterWorkspaceScreen';
@@ -158,6 +159,8 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
               return <SortingAssignmentScreen />;
             case 'collectorPortal':
               return <CollectorPortalScreen profile={profile} />;
+            case 'dispatchControl':
+              return <DispatchControlScreen profile={profile} />;
             case 'deliveryTasksTabs':
               return <DeliveryTasksTabsScreen />;
             case 'driverFeesSettings':

@@ -104,6 +104,7 @@ const SECTIONS: SidebarSection[] = [
       { key: 'masterShipments', label: 'الشحنات الموحدة', icon: <Package className="h-4 w-4" /> },
       { key: 'sortingAssignment', label: 'إسناد الفرز', icon: <ScanBarcode className="h-4 w-4" /> },
       { key: 'collectorPortal', label: 'بوابة المجمّع', icon: <ShoppingBag className="h-4 w-4" /> },
+      { key: 'dispatchControl', label: 'مركز التوزيع وخط السير', icon: <Package className="h-4 w-4" /> },
       { key: 'deliveryTasksTabs', label: 'توصيل محلي / محافظات', icon: <Package className="h-4 w-4" /> },
     ],
   },
