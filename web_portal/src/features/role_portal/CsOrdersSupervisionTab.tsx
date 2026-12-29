@@ -8,13 +8,19 @@ import {
   UserCheck,
 } from 'lucide-react';
 import {
+  addDoc,
   collection,
+  doc,
+  getDoc,
   getDocs,
   limit,
   orderBy,
   query,
+  serverTimestamp,
   startAfter,
   where,
+  writeBatch,
+  type DocumentReference,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { getSparkFirebase } from '../v3/firebaseSparkClient';
@@ -38,6 +44,9 @@ interface EditableItem {
 interface SupervisedOrder {
   id: string;
   orderNo: string;
+  userId: string;
+  refundStatus: string;
+  publicTrackingToken: string;
   customerName: string;
   customerPhone: string;
   status: string;
@@ -97,6 +106,13 @@ export const CsOrdersSupervisionTab: React.FC<{
   // Modals
   const [deleteTarget, setDeleteTarget] = useState<SupervisedOrder | null>(null);
   const [deleteReason, setDeleteReason] = useState('');
+  const [hardDeleteTarget, setHardDeleteTarget] = useState<SupervisedOrder | null>(null);
+  const [hardDeleteReason, setHardDeleteReason] = useState('');
+
+  // المدير الأعلى فقط (admin / owner / manager) — محجوب تماماً عن cs_manager والمحاسب وغيرهما
+  const isTopAdmin =
+    profile.isAdmin &&
+    profile.roles.some((r) => r === 'admin' || r === 'owner' || r === 'manager');
   const [assignTarget, setAssignTarget] = useState<SupervisedOrder | null>(null);
   const [assignUid, setAssignUid] = useState('');
   const [assignNote, setAssignNote] = useState('');
@@ -136,6 +152,9 @@ export const CsOrdersSupervisionTab: React.FC<{
           return {
             id: d.id,
             orderNo: String(m.orderNo ?? d.id),
+            userId: String(m.userId ?? ''),
+            refundStatus: String(m.refundStatus ?? 'none'),
+            publicTrackingToken: String(m.publicTrackingToken ?? ''),
             customerName: String(m.customerName ?? ''),
             customerPhone: String(m.customerPhone ?? m.phone ?? ''),
             status: String(m.status ?? 'unpaid'),
@@ -216,8 +235,127 @@ export const CsOrdersSupervisionTab: React.FC<{
       },
       body: JSON.stringify({ idToken, ...body }),
     });
-    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    const payload = (await res.json().catch(() => ({}))) as { error?: string; amountSar?: number };
     if (!res.ok) throw new Error(payload.error || 'فشل تنفيذ العملية');
+    return payload;
+  };
+
+  const handleManagerHardDelete = async (refundFirst: boolean) => {
+    if (!hardDeleteTarget || !isTopAdmin) return;
+    const fb = getSparkFirebase();
+    const user = fb?.auth.currentUser;
+    if (!fb || !user) {
+      setErr('يرجى تسجيل الدخول أولاً');
+      return;
+    }
+    const target = hardDeleteTarget;
+    const reason = hardDeleteReason.trim();
+    setBusyKey(target.id);
+    setErr('');
+    setMsg('');
+    try {
+      const orderRef = doc(fb.db, 'orders', target.id);
+      const snap = await getDoc(orderRef);
+      const snapshotData: Record<string, unknown> = snap.exists()
+        ? { ...(snap.data() as Record<string, unknown>) }
+        : { orderNo: target.orderNo, totalSar: target.totalSar };
+
+      const paidTotalLocal = Number(snapshotData.paidTotalLocal ?? target.paidTotalLocal) || 0;
+      const walletUsedSar = Number(snapshotData.walletUsedSar ?? target.walletUsedSar) || 0;
+      const isPaidOrder = paidTotalLocal > 0.009 || walletUsedSar > 0.009;
+
+      let refundedFirst = false;
+      let refundedAmountSar = 0;
+      if (refundFirst && paidTotalLocal > 0.009) {
+        const wRes = await callWorker('/wallet-refund', { orderId: target.id });
+        refundedFirst = true;
+        refundedAmountSar = Number(wRes?.amountSar ?? 0) || 0;
+      }
+
+      const orderNo = String(snapshotData.orderNo ?? target.orderNo);
+      snapshotData.orderNo = orderNo;
+      snapshotData.deletedPaidTotalLocal = paidTotalLocal;
+      snapshotData.deletedWalletUsedSar = walletUsedSar;
+      snapshotData.refundedToWalletBeforeDelete = refundedFirst;
+      snapshotData.refundedAmountSarBeforeDelete = refundedAmountSar;
+
+      const summary = isPaidOrder
+        ? `حذف طلب مدفوع ${orderNo} (مدفوع: ${paidTotalLocal.toFixed(2)}، محفظة: ${walletUsedSar.toFixed(2)} ر.س${refundedFirst ? ' — بعد الاسترداد للمحفظة' : ' — حذف مباشر'})`
+        : `حذف الطلب ${orderNo} (بقيمة ${target.totalSar.toFixed(2)} ر.س)`;
+
+      await addDoc(collection(fb.db, 'deleted_records'), {
+        collection: 'orders',
+        docId: target.id,
+        summary,
+        reason,
+        snapshot: snapshotData,
+        deletedByUid: profile.uid,
+        deletedByEmail: profile.email,
+        deletedAt: serverTimestamp(),
+      });
+
+      await addDoc(collection(fb.db, 'audit_logs'), {
+        action: 'delete',
+        collection: 'orders',
+        docId: target.id,
+        summary,
+        meta: { reason, isPaidOrder, refundedFirst, refundedAmountSar },
+        byUid: profile.uid,
+        byEmail: profile.email,
+        at: serverTimestamp(),
+      });
+
+      if (isPaidOrder) {
+        await addDoc(collection(fb.db, 'security_logs'), {
+          type: 'paid_order_deleted_by_manager',
+          actorUid: profile.uid,
+          actorEmail: profile.email,
+          orderId: target.id,
+          orderNo,
+          customerUid: String(snapshotData.userId ?? target.userId ?? ''),
+          paidTotalLocal,
+          walletUsedSar,
+          currency: String(snapshotData.currency ?? target.currency ?? 'north'),
+          refundedFirst,
+          refundedAmountSar,
+          reason,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      const refsToDelete: DocumentReference[] = [];
+      for (const sub of ['receipts', 'events', 'messages'] as const) {
+        const subSnap = await getDocs(collection(fb.db, 'orders', target.id, sub));
+        subSnap.forEach((d) => refsToDelete.push(d.ref));
+      }
+      const trackingToken = String(snapshotData.publicTrackingToken ?? target.publicTrackingToken ?? '').trim();
+      if (trackingToken) {
+        refsToDelete.push(doc(fb.db, 'public_tracking', trackingToken));
+      }
+      refsToDelete.push(orderRef);
+
+      const chunkSize = 400;
+      for (let i = 0; i < refsToDelete.length; i += chunkSize) {
+        const batch = writeBatch(fb.db);
+        for (const r of refsToDelete.slice(i, i + chunkSize)) {
+          batch.delete(r);
+        }
+        await batch.commit();
+      }
+
+      setMsg(
+        refundedFirst
+          ? `تم استرداد المبلغ لمحفظة العميل ثم أرشفة وحذف الطلب ${orderNo} نهائياً.`
+          : `تم أرشفة وحذف الطلب ${orderNo} نهائياً مع الاحتفاظ بسجلات الأرشيف.`,
+      );
+      setHardDeleteTarget(null);
+      setHardDeleteReason('');
+      await loadOrders(true);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'تعذر الحذف النهائي للطلب');
+    } finally {
+      setBusyKey('');
+    }
   };
 
   const handleSoftDelete = async () => {
@@ -424,6 +562,19 @@ export const CsOrdersSupervisionTab: React.FC<{
                       </button>
                     </>
                   )}
+                  {isTopAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHardDeleteTarget(o);
+                        setHardDeleteReason('');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-rose-700 text-white px-3 py-1.5 text-xs font-bold hover:bg-rose-800"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      حذف نهائي (للمدير فقط)
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -442,6 +593,78 @@ export const CsOrdersSupervisionTab: React.FC<{
           )}
         </div>
       )}
+
+      {/* Manager-Only Permanent Delete Modal (supports paid orders + optional wallet refund) */}
+      {isTopAdmin && hardDeleteTarget && (() => {
+        const isPaid = hardDeleteTarget.paidTotalLocal > 0.009 || hardDeleteTarget.walletUsedSar > 0.009;
+        const canRefund =
+          hardDeleteTarget.paidTotalLocal > 0.009 &&
+          !hardDeleteTarget.userId.startsWith('external_') &&
+          hardDeleteTarget.refundStatus !== 'completed' &&
+          hardDeleteTarget.refundStatus !== 'ready_to_transfer';
+        const isBusy = busyKey === hardDeleteTarget.id;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 p-5 space-y-3">
+              <h2 className="text-sm font-black text-rose-700 dark:text-rose-400">
+                {isPaid ? 'تحذير: حذف نهائي لطلب مدفوع (للمدير فقط)' : `حذف نهائي للطلب ${hardDeleteTarget.orderNo}`}
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                سيُؤرشف الطلب <strong>{hardDeleteTarget.orderNo}</strong> في <code>deleted_records</code> و<code>audit_logs</code> مع حذف التتبع العام وجميع المستندات الفرعية، وبقاء رقم الطلب محجوزاً.
+              </p>
+              {isPaid && (
+                <div className="rounded-xl border border-rose-300 bg-rose-50 dark:bg-rose-950/40 dark:border-rose-800 p-3 text-xs text-rose-800 dark:text-rose-200 space-y-1">
+                  <div className="font-bold">تنبيه مالي: هذا الطلب يحتوي على مبالغ مدفوعة وسيُسجّل في <code>security_logs</code>.</div>
+                  {hardDeleteTarget.paidTotalLocal > 0.009 && (
+                    <div>المدفوع المحلي: <strong>{formatNumber(hardDeleteTarget.paidTotalLocal, 2)}</strong> ({hardDeleteTarget.currency})</div>
+                  )}
+                  {hardDeleteTarget.walletUsedSar > 0.009 && (
+                    <div>مستخدم من المحفظة: <strong>{formatNumber(hardDeleteTarget.walletUsedSar, 2)} ر.س</strong></div>
+                  )}
+                  {!canRefund && hardDeleteTarget.paidTotalLocal > 0.009 && (
+                    <div className="text-[11px] opacity-80">الاسترداد التلقائي للمحفظة غير متاح (عميل خارجي أو استُرد مسبقاً).</div>
+                  )}
+                </div>
+              )}
+              <textarea
+                rows={3}
+                value={hardDeleteReason}
+                onChange={(e) => setHardDeleteReason(e.target.value)}
+                placeholder="سبب الحذف النهائي (اختياري)"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 text-xs"
+              />
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setHardDeleteTarget(null)}
+                  className="rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-bold"
+                >
+                  إلغاء
+                </button>
+                {isPaid && canRefund && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleManagerHardDelete(true)}
+                    className="rounded-xl bg-amber-600 text-white px-3.5 py-1.5 text-xs font-bold disabled:opacity-50"
+                  >
+                    استرداد لمحفظة العميل أولاً ثم الحذف
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleManagerHardDelete(false)}
+                  className="rounded-xl bg-rose-700 text-white px-4 py-1.5 text-xs font-bold disabled:opacity-50"
+                >
+                  {isPaid ? 'حذف مباشر مع الأرشفة' : 'تأكيد الحذف النهائي'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Soft Delete Modal */}
       {deleteTarget && (

@@ -1428,8 +1428,21 @@ class OrderService extends GetxService {
     return sigUrl;
   }
 
-  /// حذف وأرشفة الطلب للمدير فقط مع منع حذف المدفوع، الحفاظ على الأرقام التاريخية، تعطيل التتبع العام، وحذف دفعي آمن.
-  Future<void> managerArchiveAndDeleteOrder(Order order, {String reason = ''}) async {
+  /// حذف وأرشفة الطلب للمدير الأعلى فقط (admin / owner / manager)، مع دعم حذف المدفوع وخيار الاسترداد للمحفظة أولاً.
+  /// يحافظ على أرقام الطلبات التاريخية، يعطّل التتبع العام، يسجّل deleted_records + audit_logs + security_logs عند المدفوع، ويحذف دفعياً.
+  Future<void> managerArchiveAndDeleteOrder(
+    Order order, {
+    String reason = '',
+    bool refundToWalletFirst = false,
+  }) async {
+    final bool isTopManager = Get.isRegistered<AuthService>() &&
+        (Get.find<AuthService>().isManager ||
+            Get.find<AuthService>().user.value?.role == 'admin' ||
+            (Get.find<AuthService>().user.value?.roles.contains('admin') ?? false));
+    if (!isTopManager) {
+      throw 'هذا الإجراء متاح للمدير الأعلى فقط (admin / owner / manager)';
+    }
+
     final docRef = _db.collection('orders').doc(order.id);
     final snap = await docRef.get();
     final data = Map<String, dynamic>.from(
@@ -1440,8 +1453,21 @@ class OrderService extends GetxService {
         ((data['paidTotalLocal'] as num?)?.toDouble()) ?? order.paidTotalLocal;
     final double walletUsedSar =
         ((data['walletUsedSar'] as num?)?.toDouble()) ?? order.walletUsedSar;
-    if (paidTotalLocal > 0.009 || walletUsedSar > 0.009) {
-      throw 'لا يمكن حذف طلب مدفوع — يُرجى إلغاؤه واسترداد مبلغه أولاً';
+    final bool isPaidOrder = paidTotalLocal > 0.009 || walletUsedSar > 0.009;
+
+    bool refundedFirst = false;
+    double refundedAmountSar = 0.0;
+    if (refundToWalletFirst && paidTotalLocal > 0.009) {
+      final AuthWorkerResponse wRes = await AuthWorkerService().walletRefund(
+        orderId: order.id,
+      );
+      if (!wRes.ok) {
+        throw wRes.error.isNotEmpty
+            ? wRes.error
+            : 'تعذر استرداد المبلغ إلى محفظة العميل قبل الحذف';
+      }
+      refundedFirst = true;
+      refundedAmountSar = (wRes.data['amountSar'] as num?)?.toDouble() ?? 0.0;
     }
 
     // Ensure orderNo and previousOrderRef are always preserved in deleted_records archive.
@@ -1451,6 +1477,14 @@ class OrderService extends GetxService {
         order.previousOrderRef.isNotEmpty) {
       data['previousOrderRef'] = order.previousOrderRef;
     }
+    data['deletedPaidTotalLocal'] = paidTotalLocal;
+    data['deletedWalletUsedSar'] = walletUsedSar;
+    data['refundedToWalletBeforeDelete'] = refundedFirst;
+    data['refundedAmountSarBeforeDelete'] = refundedAmountSar;
+
+    final String summary = isPaidOrder
+        ? 'حذف طلب مدفوع ${data['orderNo']} (مدفوع: ${paidTotalLocal.toStringAsFixed(2)}، محفظة: ${walletUsedSar.toStringAsFixed(2)} ر.س${refundedFirst ? ' — بعد الاسترداد للمحفظة' : ' — حذف مباشر'})'
+        : 'حذف الطلب ${data['orderNo']} (بقيمة ${order.totalSar.toStringAsFixed(2)} ر.س)';
 
     if (Get.isRegistered<AuditService>()) {
       await Get.find<AuditService>().archiveAndDelete(
@@ -1458,8 +1492,26 @@ class OrderService extends GetxService {
         docId: order.id,
         snapshotData: data,
         reason: reason,
-        summary: 'حذف الطلب ${data['orderNo']} (بقيمة ${order.totalSar.toStringAsFixed(2)} ر.س)',
+        summary: summary,
       );
+    }
+
+    if (isPaidOrder) {
+      await _db.collection('security_logs').add(<String, dynamic>{
+        'type': 'paid_order_deleted_by_manager',
+        'actorUid': _uid,
+        'actorEmail': _email,
+        'orderId': order.id,
+        'orderNo': (data['orderNo'] ?? order.orderNo).toString(),
+        'customerUid': (data['userId'] ?? order.userId).toString(),
+        'paidTotalLocal': paidTotalLocal,
+        'walletUsedSar': walletUsedSar,
+        'currency': (data['currency'] ?? order.currency.name).toString(),
+        'refundedFirst': refundedFirst,
+        'refundedAmountSar': refundedAmountSar,
+        'reason': reason.trim(),
+        'createdAt': FieldValue.serverTimestamp(),
+      });
     }
 
     final refsToDelete = <DocumentReference<Map<String, dynamic>>>[];

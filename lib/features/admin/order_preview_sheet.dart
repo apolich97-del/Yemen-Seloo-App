@@ -16,6 +16,7 @@ import '../../core/services/receipt_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_cached_image.dart';
 import '../../core/widgets/brand_header.dart';
+import '../orders/manager_delete_order_dialog.dart';
 import '../orders/refunds_ui.dart';
 
 /// معاينة كاملة للطلب للمدير والموظف: البيانات، القطع، المال، الإيصالات،
@@ -363,13 +364,15 @@ class _OrderPreview extends StatelessWidget {
                               style: TextStyle(fontSize: 11.5)),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: () => _deleteOrder(o),
-                        icon: const Icon(Icons.delete_outline, size: 16),
-                        label: const Text('حذف',
-                            style: TextStyle(fontSize: 11.5)),
-                      ),
+                      if (canManagerDeleteOrders()) ...[
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          onPressed: () => _deleteOrder(o),
+                          icon: const Icon(Icons.delete_outline, size: 16, color: AppColors.danger),
+                          label: const Text('حذف نهائي',
+                              style: TextStyle(fontSize: 11.5, color: AppColors.danger)),
+                        ),
+                      ],
                     ],
                   ),
                 ],
@@ -842,39 +845,9 @@ class _OrderPreview extends StatelessWidget {
   }
 
   Future<void> _deleteOrder(Order o) async {
-    final reasonCtrl = TextEditingController();
-    final ok = await Get.dialog<bool>(
-      AlertDialog(
-        title: const Text('أرشفة وحذف الطلب؟'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-                'سيُؤرشف الطلب ${o.orderNo} في سجل المحذوفات قبل إزالته نهائياً.',
-                style: const TextStyle(fontSize: 12)),
-            const SizedBox(height: 8),
-            TextField(
-              controller: reasonCtrl,
-              decoration: const InputDecoration(labelText: 'سبب الحذف (اختياري)', isDense: true),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Get.back(result: false), child: const Text('إلغاء')),
-          ElevatedButton(onPressed: () => Get.back(result: true), child: const Text('حذف وأرشفة')),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    try {
-      await Get.find<OrderService>().managerArchiveAndDeleteOrder(
-        o,
-        reason: reasonCtrl.text.trim(),
-      );
+    final deleted = await showManagerDeleteOrderDialog(o);
+    if (deleted) {
       Get.back();
-      Get.snackbar('تم الحذف والأرشفة', 'أُزيل الطلب ${o.orderNo} وحُفظت نسخته');
-    } catch (e) {
-      Get.snackbar('تعذر الحذف', '$e');
     }
   }
 }

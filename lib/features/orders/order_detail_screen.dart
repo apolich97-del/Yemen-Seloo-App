@@ -17,6 +17,7 @@ import '../../core/models/order.dart';
 import '../../core/models/receipt.dart';
 import '../../core/services/cart_share.dart';
 import '../../core/services/receipt_service.dart';
+import 'manager_delete_order_dialog.dart';
 import '../cart/presentation/cart_share_card.dart';
 import '../../core/widgets/brand_header.dart';
 import '../guide/interactive_guide.dart';
@@ -301,7 +302,7 @@ class OrderDetailScreen extends StatelessWidget {
                         style: TextStyle(fontSize: 11.5)),
                   ),
                 ),
-                if (Get.isRegistered<AuthService>() && Get.find<AuthService>().isManager) ...[
+                if (canManagerDeleteOrders()) ...[
                   const SizedBox(width: 8),
                   OutlinedButton.icon(
                     onPressed: () => _managerDelete(o),
@@ -410,44 +411,9 @@ class OrderDetailScreen extends StatelessWidget {
   }
 
   Future<void> _managerDelete(Order o) async {
-    final reasonCtrl = TextEditingController();
-    final ok = await Get.dialog<bool>(
-      AlertDialog(
-        title: const Text('أرشفة وحذف الطلب؟'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-                'سيُؤرشف الطلب ${o.orderNo} في سجل التدقيق والمحذوفات قبل إزالته نهائياً.',
-                style: const TextStyle(fontSize: 12)),
-            const SizedBox(height: 8),
-            TextField(
-              controller: reasonCtrl,
-              decoration: const InputDecoration(
-                  labelText: 'سبب الحذف (اختياري)', isDense: true),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Get.back(result: false),
-              child: const Text('إلغاء')),
-          ElevatedButton(
-              onPressed: () => Get.back(result: true),
-              child: const Text('حذف وأرشفة')),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    try {
-      await Get.find<OrderService>().managerArchiveAndDeleteOrder(
-        o,
-        reason: reasonCtrl.text.trim(),
-      );
-      Get.snackbar('تم الحذف والأرشفة', 'أُزيل الطلب ${o.orderNo} وحُفظت نسخته');
+    final deleted = await showManagerDeleteOrderDialog(o);
+    if (deleted) {
       Get.back();
-    } catch (e) {
-      Get.snackbar('تعذر الحذف', '$e');
     }
   }
 

@@ -10,6 +10,7 @@ import '../../core/services/order_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/seloo_barcode_scanner.dart';
 import 'order_preview_sheet.dart';
+import '../orders/manager_delete_order_dialog.dart';
 import '../orders/order_detail_screen.dart';
 import '../shein/data/shein_share_api.dart';
 import 'admin_shell.dart';
@@ -776,42 +777,12 @@ extension _StaffOrderEditor on _OrdersTabState {
           ),
         ),
         actions: [
-          if (Get.find<AuthService>().isManager)
+          if (canManagerDeleteOrders())
             TextButton(
               onPressed: () async {
-                final reasonCtrl = TextEditingController();
-                final ok = await Get.dialog<bool>(
-                  AlertDialog(
-                    title: const Text('أرشفة وحذف الطلب؟'),
-                    content: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text('سيُحفظ سجل الطلب ${o.orderNo} في أرشيف المحذوفات قبل حذفه.',
-                            style: const TextStyle(fontSize: 12)),
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: reasonCtrl,
-                          decoration: const InputDecoration(labelText: 'سبب الحذف (اختياري)', isDense: true),
-                        ),
-                      ],
-                    ),
-                    actions: [
-                      TextButton(
-                          onPressed: () => Get.back(result: false),
-                          child: const Text('إلغاء')),
-                      ElevatedButton(
-                          onPressed: () => Get.back(result: true),
-                          child: const Text('تأكيد الحذف')),
-                    ],
-                  ),
-                );
-                if (ok != true) return;
-                try {
-                  await _orders.managerArchiveAndDeleteOrder(o, reason: reasonCtrl.text.trim());
+                final deleted = await showManagerDeleteOrderDialog(o);
+                if (deleted) {
                   Get.back();
-                  Get.snackbar('تم الحذف والأرشفة', 'أُزيل الطلب ${o.orderNo}');
-                } catch (e) {
-                  Get.snackbar('تعذر الحذف', '$e');
                 }
               },
               child: const Text('حذف وأرشفة',

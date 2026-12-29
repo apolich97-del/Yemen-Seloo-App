@@ -1198,48 +1198,6 @@ export const SelooProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => writeStorage(STORAGE_KEYS.walletBalance, walletBalanceSar), [walletBalanceSar]);
   useEffect(() => writeStorage(STORAGE_KEYS.walletMovements, walletMovements), [walletMovements]);
   useEffect(() => writeStorage(STORAGE_KEYS.walletWithdrawals, walletWithdrawals), [walletWithdrawals]);
-  useEffect(() => {
-    try {
-      if (window.localStorage.getItem('seloo_sim_seed_v2') === '1') return;
-      // Align both primary managers and sample refunds once without discarding custom user orders
-      setTeamMembers((prev) => {
-        const hasSupport = prev.some((m) => m.email.toLowerCase() === 'support@yemenseloo.shop');
-        const hasCourier = prev.some((m) => m.email.toLowerCase() === 'courier@yemenseloo.shop');
-        const upgraded = prev.map((m) =>
-          isPrimaryManagerEmail(m.email)
-            ? {
-                ...m,
-                role: 'manager' as const,
-                isPrimaryManager: true,
-                isSharedAccount: false,
-              }
-            : m,
-        );
-        const extras: TeamMember[] = [];
-        if (!hasSupport) {
-          extras.push(INITIAL_TEAM_MEMBERS[2]);
-        }
-        if (!hasCourier) {
-          extras.push(INITIAL_TEAM_MEMBERS[INITIAL_TEAM_MEMBERS.length - 1]);
-        }
-        return extras.length > 0 ? [...upgraded, ...extras] : upgraded;
-      });
-      setOrders((prev) =>
-        prev.map((ord) => {
-          if ((ord.refunds?.length ?? 0) > 0) return ord;
-          const seedMatch = INITIAL_ORDERS.find((s) => s.id === ord.id);
-          if (seedMatch && seedMatch.refunds && seedMatch.refunds.length > 0) {
-            return { ...ord, refunds: seedMatch.refunds };
-          }
-          return ord;
-        }),
-      );
-      window.localStorage.setItem('seloo_sim_seed_v2', '1');
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
   useEffect(() => writeStorage(STORAGE_KEYS.teamMembers, teamMembers), [teamMembers]);
   useEffect(() => writeStorage(STORAGE_KEYS.addresses, addresses), [addresses]);
   useEffect(() => writeStorage(STORAGE_KEYS.orders, orders), [orders]);

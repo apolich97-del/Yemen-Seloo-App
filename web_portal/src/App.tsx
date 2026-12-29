@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import { AccountStatementView } from './components/AccountStatementView';
 import { AdminShell } from './components/AdminShell';
-import { Base44SimulatorShell } from './components/Base44SimulatorShell';
 import { BrandLogo } from './components/BrandLogo';
 import { CartTab } from './components/CartTab';
 import { CatalogTab } from './components/CatalogTab';
@@ -140,26 +139,6 @@ const AppShell: React.FC = () => {
       return '';
     }
   });
-  const [isPhoneFrame, setIsPhoneFrame] = useState<boolean>(() => {
-    try {
-      const saved = window.localStorage.getItem('seloo_simulator_phone_frame');
-      if (saved === 'true') return true;
-      if (saved === 'false') return false;
-      return typeof window !== 'undefined' ? window.innerWidth >= 1024 : true;
-    } catch {
-      return true;
-    }
-  });
-
-  const handleSetPhoneFrame = (next: boolean) => {
-    setIsPhoneFrame(next);
-    try {
-      window.localStorage.setItem('seloo_simulator_phone_frame', next ? 'true' : 'false');
-    } catch {
-      // ignore
-    }
-  };
-
   useEffect(() => {
     const handleQuotaExceeded = () => setMapsQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
@@ -225,7 +204,7 @@ const AppShell: React.FC = () => {
     if (subView === 'statement') return <AccountStatementView />;
     if (subView === 'orderDetail') return <OrderDetailView />;
     if (subView === 'profile') return <ProfileScreen />;
-    if (subView === 'admin') return <AdminShell simulatorPhoneMode={isPhoneFrame} />;
+    if (subView === 'admin') return <AdminShell />;
     if (subView === 'supportRequests') {
       return <SupportRequestsStaffScreen onBack={() => openSubView(null)} />;
     }
@@ -380,8 +359,8 @@ const AppShell: React.FC = () => {
 
         <main className="flex-1 pb-20">
           {activeTab === 'home' && <HomeTab />}
-          {activeTab === 'catalog' && <CatalogTab simulatorPhoneMode={isPhoneFrame} />}
-          {activeTab === 'store' && <SheinStoreTab simulatorPhoneMode={isPhoneFrame} />}
+          {activeTab === 'catalog' && <CatalogTab />}
+          {activeTab === 'store' && <SheinStoreTab />}
           {activeTab === 'cart' && <CartTab />}
           {activeTab === 'orders' && <OrdersTab />}
           {activeTab === 'me' && <ProfileScreen embedded />}
@@ -612,7 +591,7 @@ const AppShell: React.FC = () => {
   };
 
   return (
-    <Base44SimulatorShell isPhoneFrame={isPhoneFrame} onSetPhoneFrame={handleSetPhoneFrame}>
+    <>
       {mapsQuotaExceeded && (
         <div
           dir="ltr"
@@ -655,7 +634,7 @@ const AppShell: React.FC = () => {
           </div>
         </div>
       )}
-    </Base44SimulatorShell>
+    </>
   );
 };
 
