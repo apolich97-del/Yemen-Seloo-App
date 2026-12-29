@@ -159,7 +159,7 @@ void main() {
         discountSar: 40,
         totalSar: 220,
         totalLocal: 30800,
-        address: Address(id: 'a1', city: 'تعز', district: 'صالة', line: 'الشارع', phone: '770000000', receiverName: 'أحمد'),
+        address: Address(id: 'a1', city: 'تعز', district: 'صالة', line: 'الشارع', phone: '771234567', receiverName: 'أحمد'),
         status: OrderStatus.processing,
         timeline: [],
         createdAt: DateTime(2026, 1, 1),
@@ -208,7 +208,7 @@ void main() {
         discountSar: 30, // 15%
         totalSar: 170,
         totalLocal: 170,
-        address: Address(id: 'a1', city: 'تعز', district: 'صالة', line: 'الشارع', phone: '770000000', receiverName: 'أحمد'),
+        address: Address(id: 'a1', city: 'تعز', district: 'صالة', line: 'الشارع', phone: '771234567', receiverName: 'أحمد'),
         status: OrderStatus.processing,
         timeline: [],
         createdAt: DateTime(2026, 1, 1),

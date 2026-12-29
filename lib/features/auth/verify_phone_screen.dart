@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/config/seloo_config.dart';
 import '../../core/services/auth_service.dart';
 import '../../core/services/auth_worker_service.dart';
 import '../../core/theme/app_theme.dart';
@@ -32,7 +33,7 @@ class _VerifyPhoneScreenState extends State<VerifyPhoneScreen> {
   String? _resolvedCode;
   String? _statusMessage;
 
-  static const String _supportWhatsApp = '967770000000';
+  static const String _supportWhatsApp = SelooConfig.supportWhatsApp;
 
   @override
   void initState() {
