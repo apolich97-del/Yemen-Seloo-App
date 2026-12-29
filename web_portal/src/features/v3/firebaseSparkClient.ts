@@ -1,4 +1,4 @@
-import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import { getApp, getApps, initializeApp, type FirebaseApp, type FirebaseOptions } from 'firebase/app';
 import {
   getAuth,
   onAuthStateChanged,
@@ -21,48 +21,146 @@ export interface FirebaseWebRuntimeConfig {
   projectId: string;
   storageBucket?: string;
   messagingSenderId?: string;
-  appId: string;
+  appId?: string;
+}
+
+export interface SparkFirebaseContext {
+  app: FirebaseApp;
+  db: Firestore;
+  auth: Auth;
 }
 
 const RUNTIME_CFG_KEY = 'ys_v3_firebase_web_config';
 
-export function loadFirebaseWebConfig(): FirebaseWebRuntimeConfig | null {
+/**
+ * Official public Firebase Web SDK config for yemen-seloo-app
+ * (matches https://yemen-seloo-app.web.app/__/firebase/init.json).
+ * These are public client identifiers — security is enforced by Firestore Rules & Auth.
+ */
+export const DEFAULT_FIREBASE_WEB_CONFIG: FirebaseWebRuntimeConfig = {
+  apiKey: 'AIzaSyDtvsruEbC1GDJOfn5GnNI7UiVEf_KjtUI',
+  authDomain: 'yemen-seloo-app.firebaseapp.com',
+  projectId: 'yemen-seloo-app',
+  storageBucket: 'yemen-seloo-app.firebasestorage.app',
+  messagingSenderId: '580529134357',
+  appId: '',
+};
+
+let hostedInitConfig: FirebaseWebRuntimeConfig | null = null;
+let hostedInitPromise: Promise<FirebaseWebRuntimeConfig> | null = null;
+
+function normalizeConfig(raw: Partial<FirebaseWebRuntimeConfig>): FirebaseWebRuntimeConfig | null {
+  const apiKey = typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '';
+  const projectId = typeof raw.projectId === 'string' ? raw.projectId.trim() : '';
+  if (!apiKey || !projectId) return null;
+  const authDomain = (
+    typeof raw.authDomain === 'string' && raw.authDomain.trim()
+      ? raw.authDomain
+      : `${projectId}.firebaseapp.com`
+  ).trim();
+  const storageBucket = (
+    typeof raw.storageBucket === 'string' && raw.storageBucket.trim()
+      ? raw.storageBucket
+      : `${projectId}.firebasestorage.app`
+  ).trim();
+  const messagingSenderId =
+    typeof raw.messagingSenderId === 'string' ? raw.messagingSenderId.trim() : '';
+  const appId = typeof raw.appId === 'string' ? raw.appId.trim() : '';
+  return {
+    apiKey,
+    authDomain,
+    projectId,
+    storageBucket,
+    messagingSenderId,
+    ...(appId ? { appId } : {}),
+  };
+}
+
+/**
+ * Attempts to read Firebase Hosting's live /__/firebase/init.json (short timeout),
+ * falling back cleanly to DEFAULT_FIREBASE_WEB_CONFIG on any error or non-hosting origin.
+ */
+export async function bootstrapFirebaseWebConfig(): Promise<FirebaseWebRuntimeConfig> {
+  if (hostedInitPromise) return hostedInitPromise;
+  hostedInitPromise = (async () => {
+    try {
+      if (typeof window === 'undefined' || typeof fetch !== 'function') {
+        return loadFirebaseWebConfig();
+      }
+      const host = window.location.hostname || '';
+      const isFirebaseHost =
+        host.endsWith('.web.app') || host.endsWith('.firebaseapp.com');
+      if (!isFirebaseHost) {
+        return loadFirebaseWebConfig();
+      }
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? window.setTimeout(() => controller.abort(), 1500) : null;
+      try {
+        const res = await fetch('/__/firebase/init.json', {
+          cache: 'no-store',
+          signal: controller?.signal,
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.toLowerCase().includes('json')) {
+          const data = (await res.json()) as Partial<FirebaseWebRuntimeConfig>;
+          const normalized = normalizeConfig(data);
+          if (normalized) {
+            hostedInitConfig = normalized;
+            return normalized;
+          }
+        }
+      } finally {
+        if (timer !== null) window.clearTimeout(timer);
+      }
+    } catch {
+      // Ignore fetch/abort errors and fall back to built-in official config
+    }
+    return loadFirebaseWebConfig();
+  })();
+  return hostedInitPromise;
+}
+
+export function loadFirebaseWebConfig(): FirebaseWebRuntimeConfig {
   const envApiKey = (import.meta.env.VITE_FIREBASE_API_KEY || '').trim();
   const envProjectId = (import.meta.env.VITE_FIREBASE_PROJECT_ID || 'yemen-seloo-app').trim();
   const envAuthDomain = (
     import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || `${envProjectId}.firebaseapp.com`
   ).trim();
   const envAppId = (import.meta.env.VITE_FIREBASE_APP_ID || '').trim();
+  const envSenderId = (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '').trim();
 
-  if (envApiKey && envAppId) {
-    return {
+  // 1) Build-time env injection (highest priority)
+  if (envApiKey && envProjectId) {
+    const normalized = normalizeConfig({
       apiKey: envApiKey,
       authDomain: envAuthDomain,
       projectId: envProjectId,
       storageBucket: `${envProjectId}.firebasestorage.app`,
-      messagingSenderId: (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '').trim(),
+      messagingSenderId: envSenderId,
       appId: envAppId,
-    };
+    });
+    if (normalized) return normalized;
   }
 
+  // 2) Manual localStorage override (if an admin explicitly saved one in V3 Ops)
   try {
-    const raw = window.localStorage.getItem(RUNTIME_CFG_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<FirebaseWebRuntimeConfig>;
-    if (parsed.apiKey && parsed.projectId && parsed.appId) {
-      return {
-        apiKey: parsed.apiKey.trim(),
-        authDomain: (parsed.authDomain || `${parsed.projectId}.firebaseapp.com`).trim(),
-        projectId: parsed.projectId.trim(),
-        storageBucket: parsed.storageBucket || `${parsed.projectId}.firebasestorage.app`,
-        messagingSenderId: parsed.messagingSenderId || '',
-        appId: parsed.appId.trim(),
-      };
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(RUNTIME_CFG_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<FirebaseWebRuntimeConfig>;
+        const normalized = normalizeConfig(parsed);
+        if (normalized) return normalized;
+      }
     }
   } catch {
     // ignore storage errors
   }
-  return null;
+
+  // 3) Live /__/firebase/init.json fetched from Firebase Hosting
+  if (hostedInitConfig) return hostedInitConfig;
+
+  // 4) Built-in official public client config for yemen-seloo-app
+  return DEFAULT_FIREBASE_WEB_CONFIG;
 }
 
 export function saveFirebaseWebConfig(cfg: FirebaseWebRuntimeConfig): void {
@@ -76,18 +174,24 @@ export function saveFirebaseWebConfig(cfg: FirebaseWebRuntimeConfig): void {
 let cachedApp: FirebaseApp | null = null;
 let cachedDb: Firestore | null = null;
 let cachedAuth: Auth | null = null;
+let cachedCtx: SparkFirebaseContext | null = null;
 
-export function getSparkFirebase(): {
-  app: FirebaseApp;
-  db: Firestore;
-  auth: Auth;
-} | null {
+export function getSparkFirebase(): SparkFirebaseContext | null {
+  if (cachedCtx) return cachedCtx;
   const cfg = loadFirebaseWebConfig();
-  if (!cfg) return null;
+  if (!cfg || !cfg.apiKey || !cfg.projectId) return null;
 
   try {
+    const options: FirebaseOptions = {
+      apiKey: cfg.apiKey,
+      authDomain: cfg.authDomain,
+      projectId: cfg.projectId,
+      ...(cfg.storageBucket ? { storageBucket: cfg.storageBucket } : {}),
+      ...(cfg.messagingSenderId ? { messagingSenderId: cfg.messagingSenderId } : {}),
+      ...(cfg.appId ? { appId: cfg.appId } : {}),
+    };
     if (!cachedApp) {
-      cachedApp = getApps().length > 0 ? getApp() : initializeApp(cfg);
+      cachedApp = getApps().length > 0 ? getApp() : initializeApp(options);
     }
     if (!cachedDb) {
       try {
@@ -103,7 +207,8 @@ export function getSparkFirebase(): {
     if (!cachedAuth) {
       cachedAuth = getAuth(cachedApp);
     }
-    return { app: cachedApp, db: cachedDb, auth: cachedAuth };
+    cachedCtx = { app: cachedApp, db: cachedDb, auth: cachedAuth };
+    return cachedCtx;
   } catch {
     return null;
   }

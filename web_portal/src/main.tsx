@@ -1,5 +1,6 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import { bootstrapFirebaseWebConfig } from './features/v3/firebaseSparkClient';
 import './index.css';
 
 (window as unknown as {gm_authFailure?: () => void}).gm_authFailure = () => {
@@ -22,11 +23,13 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       window.location.hostname === 'localhost' ||
       window.location.hostname === '127.0.0.1';
     if (!isSecureOrigin) return;
-
     navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
       // Ignore SW registration failure in restricted preview frames
     });
   });
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+const rootEl = document.getElementById('root')!;
+void bootstrapFirebaseWebConfig().finally(() => {
+  createRoot(rootEl).render(<App />);
+});
