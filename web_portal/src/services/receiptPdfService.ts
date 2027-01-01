@@ -26,7 +26,7 @@ import type {
   PriceEstimate,
   ShippingWaybill,
 } from '../types/seloo';
-import { DEFAULT_SETTINGS } from '../data/seedData';
+import { DEFAULT_SETTINGS } from '../config/defaultSettings';
 import { buildFullCartShareUrl, rateForCurrency } from './pricingService';
 import {
   buildAccountingStatementReport,

@@ -1,0 +1,27 @@
+import type { AppSettings } from '../types/seloo';
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  rateNorth: 140,
+  rateSouth: 413,
+  usdRateNorth: 533,
+  usdRateSouth: 1570,
+  sarPerUsd: 3.75,
+  shippingFeeSar: 0,
+  deliveryFeeSar: 10,
+  deliveryFeeNorthLocal: 1500,
+  deliveryFeeSouthLocal: 1000,
+  deliveryFeeSarLocal: 0,
+  freeShippingThresholdSar: 75,
+  supportWhatsApp: '967770518757',
+  supportPhone: '770518757',
+  companyNameAr: 'يمن سيلو',
+  defaultShippingSenderName: 'عبدالله عبدالعالم',
+  codEnabled: false,
+  serviceFeeSar: 1.22,
+  shippingPerPieceSar: 1,
+  deliveryMinDays: 15,
+  deliveryMaxDays: 20,
+  deferredEnabled: true,
+  deferredThresholdSar: 150,
+  deferredUpfrontPercent: 50,
+};

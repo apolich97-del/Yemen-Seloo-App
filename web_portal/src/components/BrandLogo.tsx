@@ -1,5 +1,4 @@
-import React from 'react';
-import { useSeloo } from '../context/SelooContext';
+import React, { useEffect, useState } from 'react';
 import type { AppTheme } from '../types/seloo';
 
 export const LIGHT_LOGO_SRC = '/assets/images/logo.png';
@@ -12,15 +11,33 @@ interface BrandLogoProps {
   alt?: string;
 }
 
+function readDocumentDark(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.documentElement.classList.contains('dark');
+}
+
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   className = 'h-8 w-8',
   forceTheme,
   roundedClass = 'rounded-xl',
   alt = 'يمن سيلو',
 }) => {
-  const { theme } = useSeloo();
-  const activeTheme = forceTheme ?? theme;
-  const isDark = activeTheme === 'dark';
+  const [docDark, setDocDark] = useState<boolean>(readDocumentDark);
+
+  useEffect(() => {
+    if (forceTheme || typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+      return;
+    }
+    const el = document.documentElement;
+    setDocDark(el.classList.contains('dark'));
+    const observer = new MutationObserver(() => {
+      setDocDark(el.classList.contains('dark'));
+    });
+    observer.observe(el, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, [forceTheme]);
+
+  const isDark = forceTheme ? forceTheme === 'dark' : docDark;
 
   return (
     <div

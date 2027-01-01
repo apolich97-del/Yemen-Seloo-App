@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, CheckCircle2, MessageCircle, Trash2 } from 'lucide-react';
-import { useSeloo } from '../context/SelooContext';
+import { doc, getDoc } from 'firebase/firestore';
+import { getSparkFirebase } from '../features/v3/firebaseSparkClient';
 import {
   buildStaffReplyMessage,
   buildWhatsappUrl,
@@ -19,13 +20,32 @@ interface SupportRequestsStaffScreenProps {
 export const SupportRequestsStaffScreen: React.FC<SupportRequestsStaffScreenProps> = ({
   onBack,
 }) => {
-  const { user, showToast } = useSeloo();
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [toastMsg, setToastMsg] = useState<{ text: string; tone: 'success' | 'error' | 'info' } | null>(null);
+  const showToast = (text: string, tone: 'success' | 'error' | 'info' = 'info') => {
+    setToastMsg({ text, tone });
+    window.setTimeout(() => setToastMsg((cur) => (cur?.text === text ? null : cur)), 3200);
+  };
   const [tab, setTab] = useState<'open' | 'resolved'>('open');
   const [items, setItems] = useState<SupportRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const isAdmin = ['admin', 'manager', 'owner'].includes(String(user?.role || '').toLowerCase());
+  useEffect(() => {
+    const fb = getSparkFirebase();
+    const uid = fb?.auth.currentUser?.uid;
+    if (!fb || !uid) return;
+    let active = true;
+    getDoc(doc(fb.db, 'users', uid))
+      .then((snap) => {
+        if (!active || !snap.exists()) return;
+        const d = snap.data() as Record<string, unknown>;
+        const roles = [String(d.role ?? ''), ...(Array.isArray(d.roles) ? d.roles.map(String) : [])].map((r) => r.toLowerCase());
+        setIsAdmin(roles.some((r) => r === 'admin' || r === 'manager' || r === 'owner'));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     setLoading(true);
@@ -221,6 +241,15 @@ export const SupportRequestsStaffScreen: React.FC<SupportRequestsStaffScreenProp
           ))}
         </div>
       </div>
+      {toastMsg && (
+        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 px-4">
+          <div className={`rounded-xl px-4 py-2 text-xs font-bold text-white shadow-lg ${
+            toastMsg.tone === 'error' ? 'bg-rose-600' : toastMsg.tone === 'success' ? 'bg-emerald-600' : 'bg-slate-900'
+          }`}>
+            {toastMsg.text}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

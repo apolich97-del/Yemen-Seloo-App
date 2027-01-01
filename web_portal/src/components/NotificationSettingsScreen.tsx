@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, BellRing, Copy, MessageCircle, Save, ShieldAlert } from 'lucide-react';
-import { useSeloo } from '../context/SelooContext';
 import {
   canSendAutoWhatsapp,
   defaultNotificationSettings,
@@ -19,7 +18,11 @@ export const NotificationSettingsScreen: React.FC<NotificationSettingsScreenProp
   onBack,
   onOpenSupportRequests,
 }) => {
-  const { showToast, settings: appSettings } = useSeloo();
+  const [toastMsg, setToastMsg] = useState<{ text: string; tone: 'success' | 'error' | 'info' } | null>(null);
+  const showToast = (text: string, tone: 'success' | 'error' | 'info' = 'info') => {
+    setToastMsg({ text, tone });
+    window.setTimeout(() => setToastMsg((cur) => (cur?.text === text ? null : cur)), 3200);
+  };
   const [cfg, setCfg] = useState<NotificationSettings>(() => defaultNotificationSettings());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -52,7 +55,7 @@ export const NotificationSettingsScreen: React.FC<NotificationSettingsScreenProp
 
   const sampleTemplate =
     'مرحباً، نود إبلاغكم بتحديث حالة طلبكم لدى منصة يمن سيلو. للمساعدة يرجى الرد على هذه الرسالة.';
-  const supportWa = (appSettings?.supportWhatsApp || DEFAULT_SUPPORT_WHATSAPP).trim();
+  const supportWa = DEFAULT_SUPPORT_WHATSAPP.trim();
 
   const copyTemplate = async () => {
     try {
@@ -229,6 +232,15 @@ export const NotificationSettingsScreen: React.FC<NotificationSettingsScreenProp
           </div>
         )}
       </div>
+      {toastMsg && (
+        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 px-4">
+          <div className={`rounded-xl px-4 py-2 text-xs font-bold text-white shadow-lg ${
+            toastMsg.tone === 'error' ? 'bg-rose-600' : toastMsg.tone === 'success' ? 'bg-emerald-600' : 'bg-slate-900'
+          }`}>
+            {toastMsg.text}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
