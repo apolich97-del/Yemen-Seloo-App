@@ -11,8 +11,10 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { Package, Plus, Copy, MessageCircle, CheckCircle2, RefreshCw } from 'lucide-react';
+import { Package, Plus, Copy, MessageCircle, CheckCircle2, RefreshCw, ExternalLink } from 'lucide-react';
 import { getSparkFirebase } from '../v3/firebaseSparkClient';
+import { uploadProofToR2 } from '../v3/r2UploadClient';
+import { getSheinBridgeConfigCachedV3 } from '../v3/v3FirestoreSync';
 import {
   buildMasterShipmentTemplate,
   buildWhatsappChatUrl,
@@ -29,6 +31,7 @@ interface MasterRow {
   gshNumbers: string[];
   orderIds: string[];
   totalPieces: number;
+  receiptImageUrl: string;
   status: string;
   createdAt?: unknown;
 }
@@ -49,6 +52,8 @@ export const MasterShipmentsScreen: React.FC = () => {
   const [orderIdsInput, setOrderIdsInput] = useState('');
   const [totalPieces, setTotalPieces] = useState('0');
   const [waPhone, setWaPhone] = useState('');
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [r2WorkerUrl, setR2WorkerUrl] = useState('');
 
   const load = useCallback(async () => {
     const fb = getSparkFirebase();
@@ -83,6 +88,7 @@ export const MasterShipmentsScreen: React.FC = () => {
             gshNumbers: Array.isArray(m.gshNumbers) ? m.gshNumbers.map(String) : childIds,
             orderIds: Array.isArray(m.orderIds) ? m.orderIds.map(String) : [],
             totalPieces: Number(m.totalPieces ?? 0),
+            receiptImageUrl: String(m.receiptImageUrl ?? ''),
             status: String(m.status ?? 'in_transit'),
             createdAt: m.createdAt,
           };
@@ -97,6 +103,7 @@ export const MasterShipmentsScreen: React.FC = () => {
 
   useEffect(() => {
     void load();
+    void getSheinBridgeConfigCachedV3().then((cfg) => setR2WorkerUrl(cfg.r2WorkerUrl || ''));
   }, [load]);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -125,6 +132,19 @@ export const MasterShipmentsScreen: React.FC = () => {
       const perShipmentSar =
         gshNumbers.length > 0 ? Math.round((cost / gshNumbers.length) * 100) / 100 : cost;
       const tracking = masterTracking.trim() || masterId;
+      let receiptImageUrl = '';
+      if (receiptFile) {
+        if (!r2WorkerUrl.trim()) {
+          throw new Error('رابط Cloudflare R2 Worker غير مضبوط — لا يمكن رفع صورة الإيصال');
+        }
+        const up = await uploadProofToR2({
+          workerBaseUrl: r2WorkerUrl,
+          folder: 'master',
+          docId: masterId,
+          file: receiptFile,
+        });
+        receiptImageUrl = up.url;
+      }
       await setDoc(doc(fb.db, 'master_shipments', masterId), {
         masterId,
         masterTrackingNumber: tracking,
@@ -135,7 +155,7 @@ export const MasterShipmentsScreen: React.FC = () => {
         gshNumbers,
         orderIds,
         totalPieces: pieces,
-        receiptImageUrl: '',
+        receiptImageUrl,
         status: 'in_transit',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -146,6 +166,7 @@ export const MasterShipmentsScreen: React.FC = () => {
       setGshInput('');
       setOrderIdsInput('');
       setTotalPieces('0');
+      setReceiptFile(null);
       setMsg(`تم إنشاء الشحنة الموحدة ${tracking}.`);
       await load();
     } catch (e) {
@@ -218,6 +239,16 @@ export const MasterShipmentsScreen: React.FC = () => {
           <input type="number" value={totalPieces} onChange={(e) => setTotalPieces(e.target.value)} placeholder="إجمالي القطع" className="rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 text-xs" />
           <input value={orderIdsInput} onChange={(e) => setOrderIdsInput(e.target.value)} placeholder="أرقام الطلبات المرتبطة (مفصولة بفاصلة)" className="rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 text-xs sm:col-span-2" />
           <input value={waPhone} onChange={(e) => setWaPhone(e.target.value)} placeholder="رقم واتساب المكتب (اختياري للإرسال)" className="rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 text-xs" />
+          <label className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 px-3 py-2 text-xs cursor-pointer">
+            <span className="font-bold text-slate-600 dark:text-slate-300">إيصال مكتب الشحن (يُضغط تلقائياً ≤ 150 KB عبر R2):</span>
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(e) => setReceiptFile(e.target.files?.[0] ?? null)}
+              className="text-xs"
+            />
+            {receiptFile && <span className="text-emerald-700 dark:text-emerald-300 font-bold">{receiptFile.name}</span>}
+          </label>
         </div>
         <button type="submit" disabled={saving} className="rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 text-xs font-black disabled:opacity-50">
           {saving ? 'جارٍ الإنشاء...' : 'حفظ الشحنة الموحدة'}
@@ -263,6 +294,17 @@ export const MasterShipmentsScreen: React.FC = () => {
                   <div>GSH ({r.gshNumbers.length}): <code className="font-mono text-[11px]">{r.gshNumbers.join(', ') || '—'}</code></div>
                   <div>الطلبات ({r.orderIds.length}): <code className="font-mono text-[11px]">{r.orderIds.join(', ') || '—'}</code></div>
                   <div>التكلفة: <b>{formatNumber(r.totalShippingCostSar)} SAR</b> ({formatNumber(r.perShipmentSar)} / شحنة) · القطع: <b>{r.totalPieces}</b></div>
+                  {r.receiptImageUrl && (
+                    <a
+                      href={r.receiptImageUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 hover:underline"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      عرض إيصال الشحن
+                    </a>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button

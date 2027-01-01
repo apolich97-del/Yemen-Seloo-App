@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  addDoc,
   collection,
   doc,
   getDocs,
@@ -8,6 +7,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
   startAfter,
   updateDoc,
   where,
@@ -17,6 +17,7 @@ import { CheckCircle2, ChevronLeft, FileUp, RefreshCw, Upload, X } from 'lucide-
 import { getSparkFirebase } from '../v3/firebaseSparkClient';
 import { uploadProofToR2 } from '../v3/r2UploadClient';
 import { getSheinBridgeConfigCachedV3 } from '../v3/v3FirestoreSync';
+import { buildUnifiedShipmentPayload } from '../../services/shipmentSyncPayload';
 import { formatTimestampAr, writeSecurityLog, type VerifiedStaffProfile } from './rolePortalUtils';
 
 interface PlannedBatchRow {
@@ -164,7 +165,8 @@ export const UploaderWorkspaceScreen: React.FC<Props> = ({ profile }) => {
       });
 
       if (createShipment) {
-        await addDoc(collection(ctx.db, 'shein_shipments'), {
+        const sheinRef = doc(collection(ctx.db, 'shein_shipments'));
+        await setDoc(sheinRef, {
           gshNumber: cleanGsh,
           sheinOrderNo: sheinOrderNo.trim(),
           buyingBatchId: selected.id,
@@ -173,6 +175,23 @@ export const UploaderWorkspaceScreen: React.FC<Props> = ({ profile }) => {
           invoiceImageUrl,
           statusStage: 'ordered',
           uploadedByUid: profile.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        const unifiedPayload = buildUnifiedShipmentPayload({
+          sheinShipmentId: sheinRef.id,
+          buyingBatchId: selected.id,
+          batchData: (selected.rawSnap.data() ?? {}) as Record<string, unknown>,
+          gshNumber: cleanGsh,
+          sheinOrderNo: sheinOrderNo.trim(),
+          uploadAccountCode: uploadAccountCode.trim(),
+          orderedQty: qtyNum,
+          invoiceImageUrl,
+          uploadedByUid: profile.uid,
+        });
+        await setDoc(doc(ctx.db, 'shipments', sheinRef.id), {
+          ...unifiedPayload,
+          uploadedAt: serverTimestamp(),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });

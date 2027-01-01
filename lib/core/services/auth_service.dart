@@ -228,8 +228,10 @@ class AppUser {
 
   bool get isManager =>
       AuthService.mainManagerEmails.contains((email ?? '').trim().toLowerCase()) ||
+      role == 'admin' ||
       role == 'manager' ||
       role == 'owner' ||
+      roles.contains('admin') ||
       roles.contains('manager') ||
       roles.contains('owner');
 
@@ -237,9 +239,17 @@ class AppUser {
   bool hasAnyRole(Iterable<String> allowed) => isManager || allowed.any(hasRole);
 
   static String labelForRole(String r) => switch (r) {
+        'admin' => 'مدير النظام',
         'manager' => 'مدير',
         'owner' => 'مالك',
+        'cs_manager' => 'مشرف خدمة العملاء',
+        'cs' => 'خدمة العملاء',
         'support' => 'دعم العملاء',
+        'dispatch_manager' => 'مدير الشحن',
+        'splitter' => 'المقسّم',
+        'collector' => 'المجمّع',
+        'driver' => 'مندوب التوصيل',
+        'accountant' => 'محاسب',
         'marketer' => 'مسوّق الكتالوج',
         'couponer' => 'مسؤول الكوبونات',
         'divider' => 'المقسّم',
@@ -385,9 +395,17 @@ class AuthService extends GetxService {
 
   /// الأدوار القابلة للتوزيع من المدير الرئيسي (11 وظيفة + المالك والمحاسب).
   static const Set<String> staffRoles = <String>{
+    'admin',
     'manager',
     'owner',
+    'cs_manager',
+    'cs',
     'support',
+    'dispatch_manager',
+    'splitter',
+    'collector',
+    'driver',
+    'accountant',
     'marketer',
     'couponer',
     'divider',

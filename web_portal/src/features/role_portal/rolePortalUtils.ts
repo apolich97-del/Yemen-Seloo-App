@@ -70,7 +70,7 @@ const ADMIN_ROLES = new Set(['admin', 'manager', 'owner']);
 const ACCOUNTANT_ROLES = new Set(['accountant', 'accounting']);
 const CS_MANAGER_ROLES = new Set(['cs_manager']);
 const CS_ROLES = new Set(['cs', 'support', 'cs_manager']);
-const OPS_ROLES = new Set(['dispatch_manager', 'shipping', 'collector']);
+const OPS_ROLES = new Set(['dispatch_manager', 'shipping', 'gov_shipping', 'collector', 'consolidator', 'sorter', 'courier', 'driver']);
 const COUPONER_ROLES = new Set(['couponer']);
 const SPLITTER_ROLES = new Set(['splitter', 'divider']);
 const UPLOADER_ROLES = new Set(['uploader']);
@@ -233,15 +233,50 @@ export function canAccessScreen(
     const allowed = ['admin', 'owner', 'manager', 'cs_manager', 'cs', 'support'];
     return allowed.includes(profile.role) || profile.roles.some((r) => allowed.includes(r));
   }
-  if (screen === 'dispatchControl') {
-    const allowed = ['dispatch_manager', 'shipping', 'gov_shipping', 'admin', 'manager', 'owner'];
-    return allowed.includes(profile.role) || profile.roles.some((r) => allowed.includes(r));
+  const hasAny = (allowed: string[]) =>
+    allowed.includes(profile.role) || profile.roles.some((r) => allowed.includes(r));
+  if (screen === 'masterShipments' || screen === 'sortingAssignment' || screen === 'dispatchControl') {
+    return hasAny(['dispatch_manager', 'shipping', 'gov_shipping', 'admin', 'manager', 'owner']);
+  }
+  if (screen === 'collectorPortal') {
+    return hasAny(['dispatch_manager', 'shipping', 'collector', 'consolidator', 'admin', 'manager', 'owner']);
+  }
+  if (screen === 'deliveryTasksTabs') {
+    return hasAny(['dispatch_manager', 'shipping', 'gov_shipping', 'courier', 'driver', 'admin', 'manager', 'owner']);
   }
   if (screen === 'phoneVerification' || screen === 'historicalOrders') {
     return profile.isCs;
   }
   const p = portalForScreen(screen);
   return profile.allowedPortals.includes(p);
+}
+
+const ORDERED_FALLBACK_SCREENS: RolePortalScreenKey[] = [
+  'adminStats',
+  'receiptsApproval',
+  'csManagerDashboard',
+  'csWorkspace',
+  'masterShipments',
+  'collectorPortal',
+  'sortingGamification',
+  'deliveryTasksTabs',
+  'couponerWorkspace',
+  'splitterWorkspace',
+  'uploaderWorkspace',
+  'marketerWorkspace',
+  'staffGuides',
+];
+
+export function firstAccessibleScreen(profile: VerifiedStaffProfile): RolePortalScreenKey {
+  const firstPortal = profile.allowedPortals[0];
+  if (firstPortal) {
+    const def = defaultScreenForPortal(firstPortal);
+    if (canAccessScreen(profile, def)) return def;
+  }
+  for (const s of ORDERED_FALLBACK_SCREENS) {
+    if (canAccessScreen(profile, s)) return s;
+  }
+  return 'staffGuides';
 }
 
 export async function resolveAuthWorkerUrl(db: Firestore): Promise<string> {
@@ -468,6 +503,10 @@ export const ROLE_LABELS_AR: Record<string, string> = {
   divider: 'المقسّم',
   uploader: 'رافع الطلبات',
   marketer: 'المسوّق ومدير الكتالوج',
+  gov_shipping: 'مسؤول شحن المحافظات',
+  consolidator: 'المجمّع',
+  sorter: 'المفرز',
+  courier: 'مندوب التوصيل',
   driver: 'مندوب توصيل',
   customer: 'عميل',
 };

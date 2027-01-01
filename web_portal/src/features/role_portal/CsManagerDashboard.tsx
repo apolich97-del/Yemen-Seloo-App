@@ -60,9 +60,10 @@ interface ManagedTicket {
 
 interface CsManagerDashboardProps {
   profile: VerifiedStaffProfile;
+  onOpenOrderJourney?: (orderId: string) => void;
 }
 
-export const CsManagerDashboard: React.FC<CsManagerDashboardProps> = ({ profile }) => {
+export const CsManagerDashboard: React.FC<CsManagerDashboardProps> = ({ profile, onOpenOrderJourney }) => {
   const [activeTab, setActiveTab] = useState<DashTab>('staff');
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState('');

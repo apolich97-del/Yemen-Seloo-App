@@ -38,7 +38,7 @@ import { RoleProtectedRoute } from './RoleProtectedRoute';
 import {
   ROLE_LABELS_AR,
   canAccessScreen,
-  defaultScreenForPortal,
+  firstAccessibleScreen,
   type RolePortalScreenKey,
 } from './rolePortalUtils';
 import { RoleSidebar } from './RoleSidebar';
@@ -67,7 +67,7 @@ export const RolePortalShell: React.FC<RolePortalShellProps> = ({
   return (
     <RoleProtectedRoute onExit={onExit}>
       {(profile, onSignOut) => {
-        const fallback = defaultScreenForPortal(profile.allowedPortals[0]);
+        const fallback = firstAccessibleScreen(profile);
         const activeScreen =
           selectedScreen && canAccessScreen(profile, selectedScreen)
             ? selectedScreen

@@ -26,6 +26,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import {
+  canAccessScreen,
   ROLE_LABELS_AR,
   type PortalKey,
   type RolePortalScreenKey,
@@ -166,7 +167,12 @@ export const RoleSidebar: React.FC<RoleSidebarProps> = ({
 }) => {
   const visibleSections = SECTIONS.filter((sec) =>
     profile.allowedPortals.includes(sec.portal),
-  );
+  )
+    .map((sec) => ({
+      ...sec,
+      items: sec.items.filter((item) => canAccessScreen(profile, item.key)),
+    }))
+    .filter((sec) => sec.items.length > 0);
 
   const navContent = (
     <div className="flex h-full flex-col bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800">

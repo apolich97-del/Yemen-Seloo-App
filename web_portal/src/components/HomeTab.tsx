@@ -436,6 +436,41 @@ export const HomeTab: React.FC = () => {
           <Phone className="h-4 w-4" />
           <span>للتواصل: {settings.supportPhone || SELOO_CONFIG.supportPhone}</span>
         </a>
+
+        <footer
+          aria-label="معلومات يمن سيلو والتواصل الرسمي"
+          className={`mt-6 rounded-2xl border p-4 text-center space-y-2.5 ${T.card}`}
+        >
+          <div className="space-y-1">
+            <h2 className="text-sm font-black text-t-ink">يمن سيلو — Yemen Seloo</h2>
+            <p className="text-[11px] font-bold leading-relaxed text-t-ink-soft">
+              وسيطك الموثوق للتسوق من شي إن والتوصيل إلى اليمن
+            </p>
+            <p dir="ltr" className="text-[11px] leading-relaxed text-t-muted">
+              Trusted shopping intermediary &amp; parcel delivery service from SHEIN to Yemen
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-[11px] font-bold text-t-ink-soft">
+            <a href="tel:+967737383637" dir="ltr" className="hover:underline">
+              +967737383637
+            </a>
+            <span className="text-t-muted">·</span>
+            <span>Taiz, Yemen (تعز - اليمن)</span>
+            <span className="text-t-muted">·</span>
+            <a href="mailto:yemenseloo.shop@gmail.com" dir="ltr" className="hover:underline">
+              yemenseloo.shop@gmail.com
+            </a>
+          </div>
+          <div>
+            <button
+              type="button"
+              onClick={() => openSubView('policies')}
+              className="text-[11px] font-bold text-t-brand-ink hover:underline"
+            >
+              سياسة الخصوصية والشروط / Privacy &amp; Terms
+            </button>
+          </div>
+        </footer>
       </div>
 
       {/* Image Lightbox Modal */}

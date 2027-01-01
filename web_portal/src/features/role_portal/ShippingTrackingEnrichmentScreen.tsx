@@ -53,7 +53,7 @@ export const ShippingTrackingEnrichmentScreen: React.FC = () => {
 
       const shipmentsByBatch = new Map<string, Array<Record<string, unknown>>>();
       shipmentsSnap.docs.forEach((d) => {
-        const m = { ...(d.data() as Record<string, unknown>), id: d.id };
+        const m: Record<string, unknown> = { ...(d.data() as Record<string, unknown>), id: d.id };
         const bKey = String(m.buyingBatchId ?? m.batchId ?? '');
         if (!bKey) return;
         const arr = shipmentsByBatch.get(bKey) ?? [];
