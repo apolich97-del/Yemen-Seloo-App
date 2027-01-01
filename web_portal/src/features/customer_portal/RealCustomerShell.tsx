@@ -3,7 +3,6 @@ import type { User as FirebaseUser } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import {
   Home,
-  LogIn,
   Moon,
   Package,
   Search,
@@ -20,7 +19,19 @@ import { T } from '../../config/themeTokens';
 import { PWAInstallButton } from '../v3/PWAInstallButton';
 import { getSparkFirebase, subscribeSparkAuth } from '../v3/firebaseSparkClient';
 import { RealAccountTab } from './RealAccountTab';
+import { RealCatalogTab } from './RealCatalogTab';
 import { RealHomeTab } from './RealHomeTab';
+import { RealMyOrdersTab } from './RealMyOrdersTab';
+import { RealSheinCartTab } from './RealSheinCartTab';
+import {
+  DEFAULT_RATES,
+  loadCartDraft,
+  mergeGuestCartIntoUser,
+  saveCartDraft,
+  type CurrencyRatesConfig,
+  type CustomerCartItem,
+  type CustomerCurrencyKey,
+} from './customerCartStore';
 import {
   isStaffRole,
   type CustomerTabKey,
@@ -65,13 +76,35 @@ export const RealCustomerShell: React.FC<RealCustomerShellProps> = ({
   const [isDark, setIsDark] = useState<boolean>(readInitialDark);
   const [trackOpen, setTrackOpen] = useState(false);
   const [trackInput, setTrackInput] = useState('');
+  const [currency, setCurrency] = useState<CustomerCurrencyKey>('YER_S');
+  const [rates, setRates] = useState<CurrencyRatesConfig>(DEFAULT_RATES);
+  const [cartItems, setCartItems] = useState<CustomerCartItem[]>(() => loadCartDraft(null));
+  const [orderCreatedBanner, setOrderCreatedBanner] = useState('');
 
   useEffect(() => {
     const fb = getSparkFirebase();
     if (!fb) return;
+
+    // Public currency rates
+    getDoc(doc(fb.db, 'app_config', 'currency_rates'))
+      .then((snap) => {
+        if (!snap.exists()) return;
+        const d = snap.data() as Record<string, unknown>;
+        const northRate = Number(d.northRate ?? d.rateNorth ?? DEFAULT_RATES.northRate);
+        const southRate = Number(d.southRate ?? d.rateSouth ?? DEFAULT_RATES.southRate);
+        setRates({
+          northRate: northRate > 0 ? northRate : DEFAULT_RATES.northRate,
+          southRate: southRate > 0 ? southRate : DEFAULT_RATES.southRate,
+        });
+      })
+      .catch(() => {});
+
     const unsub = subscribeSparkAuth(async (user) => {
       setAuthUser(user);
-      if (!user) {
+      if (user) {
+        setCartItems(mergeGuestCartIntoUser(user.uid));
+      } else {
+        setCartItems(loadCartDraft(null));
         setIsStaff(false);
         return;
       }
@@ -90,6 +123,49 @@ export const RealCustomerShell: React.FC<RealCustomerShellProps> = ({
     });
     return () => unsub();
   }, []);
+
+  useEffect(() => {
+    saveCartDraft(authUser?.uid ?? null, cartItems);
+  }, [authUser, cartItems]);
+
+  const handleAddItem = (item: CustomerCartItem) => {
+    setCartItems((prev) => {
+      const idx = prev.findIndex(
+        (x) =>
+          (item.goodsId && x.goodsId === item.goodsId && x.color === item.color && x.size === item.size && (x.catalogId || '') === (item.catalogId || '')) ||
+          x.lineId === item.lineId,
+      );
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], qty: Math.min(99, next[idx].qty + item.qty) };
+        return next;
+      }
+      return [...prev, item];
+    });
+  };
+
+  const handleUpdateQty = (lineId: string, delta: number) => {
+    setCartItems((prev) =>
+      prev
+        .map((it) => (it.lineId === lineId ? { ...it, qty: Math.max(0, Math.min(99, it.qty + delta)) } : it))
+        .filter((it) => it.qty > 0),
+    );
+  };
+
+  const handleRemoveItem = (lineId: string) => {
+    setCartItems((prev) => prev.filter((it) => it.lineId !== lineId));
+  };
+
+  const handleUpdateMatchedPrices = (updates: Map<string, { priceSar: number; status: string }>) => {
+    setCartItems((prev) =>
+      prev.map((it) => {
+        const u = updates.get(it.lineId);
+        return u ? { ...it, unitPriceSar: u.priceSar, priceMatchStatus: u.status } : it;
+      }),
+    );
+  };
+
+  const cartCount = cartItems.reduce((s, it) => s + Math.max(1, it.qty), 0);
 
   const toggleTheme = () => {
     const next = !isDark;
@@ -115,50 +191,6 @@ export const RealCustomerShell: React.FC<RealCustomerShellProps> = ({
   };
 
   const activeMeta = TAB_ITEMS.find((t) => t.key === activeTab) ?? TAB_ITEMS[0];
-
-  const renderTabPlaceholder = () => (
-    <div className="mx-auto max-w-md px-4 py-10 pb-24">
-      <div className={`rounded-3xl border p-6 text-center shadow-sm space-y-4 ${T.card}`}>
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-t-surface text-t-brand-ink">
-          <activeMeta.icon className="h-7 w-7" />
-        </div>
-        <div className="space-y-2">
-          <h2 className="text-base font-black text-t-ink">{activeMeta.title}</h2>
-          <p className="text-xs font-bold leading-relaxed text-t-ink-soft">
-            جارٍ تفعيل المتجر المباشر على الويب — يمكنك حالياً الدخول، تتبع الطلبات، واستخدام تطبيق الأندرويد.
-          </p>
-        </div>
-        <div className="flex flex-col gap-2 pt-1">
-          {!authUser && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('account')}
-              className={`flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-black ${T.brandBtn}`}
-            >
-              <LogIn className="h-4 w-4" />
-              <span>تسجيل الدخول</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setTrackOpen(true)}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl border border-t-border bg-t-surface px-4 py-2.5 text-xs font-bold text-t-ink hover:opacity-90"
-          >
-            <Search className="h-4 w-4 text-t-brand-ink" />
-            <span>تتبع طلب</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('home')}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl border border-t-border px-4 py-2.5 text-xs font-bold text-t-ink-soft hover:text-t-ink"
-          >
-            <Home className="h-4 w-4" />
-            <span>العودة للرئيسية</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  );
 
   return (
     <div dir="rtl" className={`flex min-h-screen flex-col ${T.bgPage}`}>
@@ -202,17 +234,50 @@ export const RealCustomerShell: React.FC<RealCustomerShellProps> = ({
             onOpenPolicies={onOpenPolicies}
           />
         )}
+        {activeTab === 'catalog' && (
+          <RealCatalogTab
+            currency={currency}
+            rates={rates}
+            onChangeCurrency={setCurrency}
+            onAddToCart={handleAddItem}
+            onOpenShein={() => setActiveTab('shein')}
+          />
+        )}
+        {(activeTab === 'shein' || activeTab === 'cart') && (
+          <RealSheinCartTab
+            mode={activeTab}
+            authUser={authUser}
+            currency={currency}
+            rates={rates}
+            items={cartItems}
+            onChangeCurrency={setCurrency}
+            onAddItem={handleAddItem}
+            onUpdateQty={handleUpdateQty}
+            onRemoveItem={handleRemoveItem}
+            onUpdateMatchedPrices={handleUpdateMatchedPrices}
+            onClearCart={() => setCartItems([])}
+            onNavigateTab={setActiveTab}
+            onOrderCreated={(orderNo) => {
+              setOrderCreatedBanner(`تم إنشاء طلبك #${orderNo} بنجاح ✓`);
+              setActiveTab('orders');
+              window.setTimeout(() => setOrderCreatedBanner(''), 6000);
+            }}
+          />
+        )}
+        {activeTab === 'orders' && (
+          <RealMyOrdersTab
+            authUser={authUser}
+            onNavigateTab={setActiveTab}
+            onOpenTrackingToken={onOpenTrackingToken}
+            successBanner={orderCreatedBanner}
+          />
+        )}
         {activeTab === 'account' && (
           <RealAccountTab
             authUser={authUser}
             onOpenRolePortal={onOpenRolePortal}
           />
         )}
-        {(activeTab === 'catalog' ||
-          activeTab === 'shein' ||
-          activeTab === 'cart' ||
-          activeTab === 'orders') &&
-          renderTabPlaceholder()}
       </main>
 
       {/* Bottom 6-Tab Navigation */}
@@ -224,18 +289,26 @@ export const RealCustomerShell: React.FC<RealCustomerShellProps> = ({
           {TAB_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.key;
+            const showBadge = item.key === 'cart' && cartCount > 0;
             return (
               <button
                 key={item.key}
                 type="button"
                 onClick={() => setActiveTab(item.key)}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold transition ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold transition ${
                   active
                     ? 'text-t-brand-ink'
                     : 'text-t-muted hover:text-t-ink'
                 }`}
               >
-                <Icon className={`h-5 w-5 ${active ? 'scale-105' : ''}`} />
+                <span className="relative">
+                  <Icon className={`h-5 w-5 ${active ? 'scale-105' : ''}`} />
+                  {showBadge && (
+                    <span className="absolute -left-2 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-black text-white">
+                      {cartCount}
+                    </span>
+                  )}
+                </span>
                 <span className="truncate">{item.label}</span>
               </button>
             );

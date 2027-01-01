@@ -24,8 +24,9 @@ import {
 } from 'lucide-react';
 import { T } from '../../config/themeTokens';
 import { resolveAuthWorkerUrl } from '../role_portal/rolePortalUtils';
-import { getSparkFirebase, signOutSparkStaff } from '../v3/firebaseSparkClient';
+import { getCurrentFirebaseIdToken, getSparkFirebase, signOutSparkStaff } from '../v3/firebaseSparkClient';
 import {
+  CUSTOMER_OFFICIAL_CONTACT,
   DEFAULT_AUTH_WORKER_URL,
   SUPPORT_STATUS_LABELS_AR,
   WALLET_REQUEST_STATUS_LABELS_AR,
@@ -97,6 +98,13 @@ export const RealAccountTab: React.FC<RealAccountTabProps> = ({
   const [walletTxs, setWalletTxs] = useState<TxRow[]>([]);
   const [walletRequests, setWalletRequests] = useState<WalletReqRow[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportRow[]>([]);
+  // OTP state
+  const [otpOpen, setOtpOpen] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpMsg, setOtpMsg] = useState('');
+  const [otpErr, setOtpErr] = useState('');
+  const [manualWaFallback, setManualWaFallback] = useState(false);
 
   const loadAccountData = useCallback(async (user: FirebaseUser) => {
     const fb = getSparkFirebase();
@@ -351,6 +359,72 @@ export const RealAccountTab: React.FC<RealAccountTabProps> = ({
     }
   };
 
+  const handleRequestOtp = async () => {
+    const fb = getSparkFirebase();
+    if (!fb || !authUser) return;
+    setOtpBusy(true);
+    setOtpErr('');
+    setOtpMsg('');
+    setManualWaFallback(false);
+    try {
+      const idToken = await getCurrentFirebaseIdToken();
+      if (!idToken) throw new Error('انتهت الجلسة — أعد تسجيل الدخول.');
+      const workerBase = (await resolveAuthWorkerUrl(fb.db)) || DEFAULT_AUTH_WORKER_URL;
+      const res = await fetch(`${workerBase}/request-phone-otp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ phone: profile?.phone || '' }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+      if (json.code === 'AUTO_OTP_DISABLED') {
+        setManualWaFallback(true);
+        setOtpMsg(json.error || 'التحقق الآلي عبر واتساب غير مفعّل حالياً — استخدم التوثيق اليدوي عبر واتساب.');
+        return;
+      }
+      if (!res.ok) throw new Error(json.error || 'تعذّر إرسال رمز التحقق.');
+      setOtpMsg('تم إرسال رمز التحقق عبر واتساب — أدخله أدناه.');
+    } catch (e) {
+      setOtpErr(e instanceof Error ? e.message : 'تعذّر طلب رمز التحقق.');
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const fb = getSparkFirebase();
+    if (!fb || !authUser) return;
+    setOtpBusy(true);
+    setOtpErr('');
+    setOtpMsg('');
+    try {
+      const idToken = await getCurrentFirebaseIdToken();
+      if (!idToken) throw new Error('انتهت الجلسة — أعد تسجيل الدخول.');
+      const workerBase = (await resolveAuthWorkerUrl(fb.db)) || DEFAULT_AUTH_WORKER_URL;
+      const res = await fetch(`${workerBase}/verify-phone-otp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ code: toLatinDigits(otpCode).trim() }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string; phoneVerified?: boolean };
+      if (!res.ok || !json.phoneVerified) throw new Error(json.error || 'رمز التحقق غير صحيح.');
+      setOtpMsg('تم توثيق رقم هاتفك بنجاح ✓');
+      setOtpCode('');
+      setOtpOpen(false);
+      await loadAccountData(authUser);
+    } catch (e) {
+      setOtpErr(e instanceof Error ? e.message : 'تعذّر التحقق من الرمز.');
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
   if (!authUser) {
     return (
       <div className="mx-auto max-w-md space-y-5 px-4 py-6 pb-24">
@@ -579,6 +653,68 @@ export const RealAccountTab: React.FC<RealAccountTabProps> = ({
           </div>
           <Wallet className="h-8 w-8 text-t-brand-ink opacity-80" />
         </div>
+
+        {profile && !profile.phoneVerified && (
+          <div className="mt-3 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs space-y-2.5 dark:border-amber-800 dark:bg-amber-950/30">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-amber-900 dark:text-amber-200">
+                رقم هاتفك غير موثّق — وثّقه لتفعيل الدفع من المحفظة.
+              </span>
+              <button
+                type="button"
+                onClick={() => setOtpOpen((v) => !v)}
+                className="rounded-xl bg-amber-600 px-3 py-1.5 text-[11px] font-black text-white"
+              >
+                {otpOpen ? 'إخفاء' : 'توثيق الهاتف'}
+              </button>
+            </div>
+            {otpOpen && (
+              <div className="space-y-2 border-t border-amber-200 pt-2.5 dark:border-amber-800">
+                {otpErr && <div className="font-bold text-rose-700">{otpErr}</div>}
+                {otpMsg && <div className="font-bold text-emerald-800 dark:text-emerald-300">{otpMsg}</div>}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={otpBusy}
+                    onClick={() => void handleRequestOtp()}
+                    className="rounded-xl border border-amber-400 bg-white px-3 py-1.5 text-[11px] font-bold text-amber-900 dark:bg-slate-900 dark:text-amber-200"
+                  >
+                    إرسال رمز OTP
+                  </button>
+                  <a
+                    href={`https://wa.me/${CUSTOMER_OFFICIAL_CONTACT.primaryWhatsappDigits}?text=${encodeURIComponent(`توثيق رقم الهاتف: ${profile.phone}`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-black text-white"
+                  >
+                    توثيق عبر واتساب
+                  </a>
+                </div>
+                {!manualWaFallback && (
+                  <form onSubmit={handleVerifyOtp} className="flex gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      dir="ltr"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value)}
+                      placeholder="رمز التحقق"
+                      className={`flex-1 rounded-xl border px-3 py-1.5 text-xs ${T.input}`}
+                    />
+                    <button
+                      type="submit"
+                      disabled={otpBusy || otpCode.trim().length < 4}
+                      className="rounded-xl bg-violet-700 px-4 py-1.5 text-[11px] font-black text-white disabled:opacity-50"
+                    >
+                      تحقق
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {showStaffShortcut && (
           <button
